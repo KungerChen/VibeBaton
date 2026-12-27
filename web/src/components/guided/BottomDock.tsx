@@ -160,10 +160,10 @@ export function modelCalls(events: readonly Record<string, unknown>[]): ModelCal
 }
 
 /** Match live-output's actor and target. A retry supersedes an interrupted attempt. */
-function runningCallIds(snapshot: LiveRunSnapshot): Set<number> {
+function runningCallIds(events: LiveRunSnapshot['events'], status: unknown): Set<number> {
   const open = new Map<string, number>();
-  if (!['PLANNING', 'RUNNING', 'WAITING_HUMAN'].includes(String(snapshot.run?.status))) return new Set();
-  for (const event of snapshot.events) {
+  if (!['PLANNING', 'RUNNING', 'WAITING_HUMAN'].includes(String(status))) return new Set();
+  for (const event of events) {
     if (event.kind !== 'role_invoked' && event.kind !== 'role_completed') continue;
     const key = JSON.stringify([text(event.actor), text(event.task_id), text(event.milestone_id)]);
     if (event.kind === 'role_completed') open.delete(key);
@@ -362,7 +362,7 @@ export const BottomDock = memo(function BottomDock({
   const latest = events.at(-1);
   const latestId = latest?.id;
   const runStatus = snapshot.run?.status;
-  const runningIds = useMemo(() => runningCallIds(snapshot), [snapshot]);
+  const runningIds = useMemo(() => runningCallIds(events, runStatus), [events, runStatus]);
   const calls = useMemo(() => {
     const list = modelCalls(events);
     if (runningIds.size) {
@@ -802,7 +802,7 @@ export const BottomDock = memo(function BottomDock({
   const runningCount: Partial<Record<DockTab, number>> = { terminal: runningIds.size, gates: activeGates.length };
   const progress = [reconnecting && messages.inspector.reconnecting, syncStatus === 'loading' && messages.inspector.runSyncing];
 
-  const latestItem = latest ? describeEvent(latest, locale) : null;
+  const latestItem = useMemo(() => latest ? describeEvent(latest, locale) : null, [latest, locale]);
   const latestSummary = !signOff && latest?.kind !== 'gate_receipt' && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
     ? `${latestItem.summary} · ${latestItem.rawDetail}` : latestItem?.summary;
   const maxHeight = maxDockHeight(dockRef.current);

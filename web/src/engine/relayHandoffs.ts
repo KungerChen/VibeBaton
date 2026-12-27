@@ -1,20 +1,14 @@
 import type { Edge } from '@xyflow/react';
 import type { RunHandoff } from '../api/client';
 
-const TASK_NODE_PREFIX = 'live-task-';
-const MILESTONE_NODE_PREFIX = 'live-ms-';
+const REF_KINDS: Record<string, string> = { 'live-task-': 'task', 'live-ms-': 'milestone' };
 
 /** The handoff end (`planner`, `task:<id>`, `milestone:<id>`, `final_gate`) behind a live graph node id. */
 export function handoffRefFromNodeId(nodeId: string): string | null {
   if (nodeId === 'live-planner') return 'planner';
   if (nodeId === 'live-final-gate') return 'final_gate';
-  if (nodeId.startsWith(TASK_NODE_PREFIX) && nodeId.length > TASK_NODE_PREFIX.length) {
-    return `task:${nodeId.slice(TASK_NODE_PREFIX.length)}`;
-  }
-  if (nodeId.startsWith(MILESTONE_NODE_PREFIX) && nodeId.length > MILESTONE_NODE_PREFIX.length) {
-    return `milestone:${nodeId.slice(MILESTONE_NODE_PREFIX.length)}`;
-  }
-  return null;
+  const [, prefix, id] = /^(live-task-|live-ms-)(.+)$/s.exec(nodeId) ?? [];
+  return id ? `${REF_KINDS[prefix]}:${id}` : null;
 }
 
 /** The server handoff id (`<from>><to>`) for a live graph edge; panel edges have none. */
@@ -46,23 +40,21 @@ export function relayEdges(
   traversedEdgeIds: ReadonlySet<string>,
   failedEdgeIds: ReadonlySet<string>,
 ): { edges: Edge[]; activeEdgeIds: Set<string>; traversedEdgeIds: Set<string>; failedEdgeIds: Set<string> } {
-  const active = new Set<string>();
-  const traversed = new Set<string>();
-  const failed = new Set<string>();
+  // One pass over the list; the first entry for an id wins, as in handoffForEdge.
+  const recordedById = new Map<string, boolean>();
+  for (const { id, recorded } of handoffs ?? []) if (!recordedById.has(id)) recordedById.set(id, recorded);
+  const recordedEdgeIds = new Set<string>();
   const styled = edges.map((edge) => {
-    const recorded = handoffForEdge(edge, handoffs)?.recorded === true;
-    if (recorded) {
-      if (activeEdgeIds.has(edge.id)) active.add(edge.id);
-      if (traversedEdgeIds.has(edge.id)) traversed.add(edge.id);
-      if (failedEdgeIds.has(edge.id)) failed.add(edge.id);
-      return { ...edge, data: { ...edge.data, recorded: true } };
-    }
-    return {
-      ...edge,
-      className: 'guided-relay__edge--unrecorded',
-      style: { ...edge.style, ...UNRECORDED_EDGE_STYLE },
-      data: { ...edge.data, recorded: false },
-    };
+    const id = handoffIdForEdge(edge.source, edge.target);
+    const recorded = id !== null && recordedById.get(id) === true;
+    if (recorded) recordedEdgeIds.add(edge.id);
+    const shown = { ...edge, data: { ...edge.data, recorded } };
+    return recorded ? shown
+      : { ...shown, className: 'guided-relay__edge--unrecorded', style: { ...edge.style, ...UNRECORDED_EDGE_STYLE } };
   });
-  return { edges: styled, activeEdgeIds: active, traversedEdgeIds: traversed, failedEdgeIds: failed };
+  const keepRecorded = (ids: ReadonlySet<string>) => new Set([...ids].filter((id) => recordedEdgeIds.has(id)));
+  return {
+    edges: styled, activeEdgeIds: keepRecorded(activeEdgeIds),
+    traversedEdgeIds: keepRecorded(traversedEdgeIds), failedEdgeIds: keepRecorded(failedEdgeIds),
+  };
 }

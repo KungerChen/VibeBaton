@@ -2242,6 +2242,7 @@ export class BatonApiClient {
   transportAllowed = true;
   remoteAuthInfo: RemoteAuthHealthInfo | null = null;
   private desktopExchangeFailed = false;
+  private runEventsQuery = '';
 
   private readonly baseUrl: string;
   private demoBudgetProfile: BudgetProfile = 'balanced';
@@ -2277,6 +2278,14 @@ export class BatonApiClient {
     client.desktopExchangeFailed = this.desktopExchangeFailed;
     client.transportAllowed = this.transportAllowed;
     client.remoteAuthInfo = this.remoteAuthInfo;
+    return client;
+  }
+
+  /** This client reading runs with only their recent events; older services still send all of them. */
+  withRecentRunEvents(): BatonApiClient {
+    // The run store is created before init() settles the mode, so share the live state instead of copying it.
+    const client = Object.create(this) as BatonApiClient;
+    client.runEventsQuery = '?events=recent';
     return client;
   }
 
@@ -2686,7 +2695,7 @@ export class BatonApiClient {
 
   async getLatestRun(): Promise<RunSnapshot> {
     if (this.mode === 'demo') return { run: null, milestones: [], tasks: [], events: [], quotas: [], telemetry: null };
-    return this.requestJson('/api/runs/latest');
+    return this.requestJson(`/api/runs/latest${this.runEventsQuery}`);
   }
 
   async getMergeTarget(runId: string): Promise<MergeTargetInfo> {
@@ -2702,7 +2711,12 @@ export class BatonApiClient {
   }
 
   getRun(id: string): Promise<RunSnapshot> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(id)}`);
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}${this.runEventsQuery}`);
+  }
+
+  /** Every scope deferral and plan check of the run, in order; older services send the whole snapshot. */
+  getRunOverviewEvents(id: string): Promise<Pick<RunSnapshot, 'events'>> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}?events=overview`);
   }
 
   listLineageRuns(): Promise<LineageRunListItem[]> {
@@ -3295,9 +3309,7 @@ export class BatonApiClient {
     if (!expectedWorkspace) {
       return Promise.reject(new ApiError(400, 'Workspace identity is required for node model preview', { code: 'BAD_REQUEST' }));
     }
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models/preview`, {
-      method: 'POST', body: { changes, expected_workspace: expectedWorkspace },
-    });
+    return this.writeRun(runId, 'POST', 'node-models/preview', { changes, expected_workspace: expectedWorkspace });
   }
 
   putConfigReviewSeparation(policy: ReviewSeparationPolicy, expectedWorkspace = this.runWorkspace): Promise<{ review_separation: ReviewSeparationPolicy }> {
@@ -3339,15 +3351,11 @@ export class BatonApiClient {
 
   /** `mode: 'plain'` asks for plain-language explanations instead; an empty string means none is needed. */
   translateRunTexts(runId: string, locale: 'zh' | 'en', texts: string[], mode?: 'plain'): Promise<RunTranslationsResponse> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/translations`, {
-      method: 'POST', body: mode ? { locale, texts, mode } : { locale, texts },
-    });
+    return this.writeRun(runId, 'POST', 'translations', mode ? { locale, texts, mode } : { locale, texts });
   }
 
   resolveRunTask(runId: string, { taskId, choice, note = '' }: ResolveRunTaskRequest): Promise<ResolveRunTaskResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/resolve`, {
-      method: 'POST', body: { task_id: taskId, choice, note },
-    });
+    return this.writeRun(runId, 'POST', 'resolve', { task_id: taskId, choice, note });
   }
 
   finalizeRun(
@@ -3416,27 +3424,19 @@ export class BatonApiClient {
   }
 
   rollbackRun(runId: string, mode: RollbackMode, note = ''): Promise<RollbackResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/rollback`, {
-      method: 'POST', body: { mode, note },
-    });
+    return this.writeRun(runId, 'POST', 'rollback', { mode, note });
   }
 
   stopAndReplan(runId: string, timeoutSec?: number): Promise<StopAndReplanResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/stop-and-replan`, {
-      method: 'POST', body: timeoutSec === undefined ? {} : { timeout_sec: timeoutSec },
-    });
+    return this.writeRun(runId, 'POST', 'stop-and-replan', timeoutSec === undefined ? {} : { timeout_sec: timeoutSec });
   }
 
   archiveRun(runId: string, reason?: string): Promise<ArchiveRunResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/archive`, {
-      method: 'POST', body: reason === undefined ? {} : { reason },
-    });
+    return this.writeRun(runId, 'POST', 'archive', reason === undefined ? {} : { reason });
   }
 
   unarchiveRun(runId: string): Promise<ArchiveRunResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/unarchive`, {
-      method: 'POST', body: {},
-    });
+    return this.writeRun(runId, 'POST', 'unarchive', {});
   }
 
   streamUrl(): string {

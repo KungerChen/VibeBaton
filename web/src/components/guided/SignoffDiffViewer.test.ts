@@ -1,11 +1,9 @@
 import { act, createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffLine, type RunDiffMilestone, type RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, findAncestor, memoryStorage, mount, propsOf, TestDocument, type TestElement, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, memoryStorage, mount, propsOf, TestDocument, TestElement, unmountAll } from '../../testSupport/reactDom';
 import { SignoffDiffViewer, groupFilesByTask, type SignoffDiffViewerProps } from './SignoffDiffViewer';
-import { V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import {
   MAX_ANNOTATION_CHARS,
   MAX_ANNOTATIONS,
@@ -24,23 +22,23 @@ const EN = MESSAGES.en.guided.signOff.diff;
 const ZH = MESSAGES.zh.guided.signOff.diff;
 const HEAD = 'c'.repeat(40);
 
-const CORE_LINES: RunDiffFile['hunks'] = [{
-  old_start: 10, old_lines: 5, new_start: 10, new_lines: 4, header: '@@ -10,5 +10,4 @@',
-  lines: [
-    { type: 'context', old: 10, new: 10, text: 'def run():' },
-    { type: 'del', old: 11, new: null, text: '    old_call()' },
-    { type: 'context', old: 12, new: 11, text: '    keep()' },
-    { type: 'del', old: 13, new: null, text: '    old_other()' },
-    { type: 'add', old: null, new: 12, text: '    new_call()' },
-    { type: 'context', old: 14, new: 13, text: '    return 1' },
-  ],
-}];
+/** The viewer reads only the header and the lines of a hunk. */
+function hunk(header: string, lines: RunDiffLine[]): NonNullable<RunDiffFile['hunks']>[number] {
+  return { old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, header, lines };
+}
+const added = (line: number, text: string): RunDiffLine => ({ type: 'add', old: null, new: line, text });
+
+const CORE_LINES = [hunk('@@ -10,5 +10,4 @@', [
+  { type: 'context', old: 10, new: 10, text: 'def run():' },
+  { type: 'del', old: 11, new: null, text: '    old_call()' },
+  { type: 'context', old: 12, new: 11, text: '    keep()' },
+  { type: 'del', old: 13, new: null, text: '    old_other()' },
+  added(12, '    new_call()'),
+  { type: 'context', old: 14, new: 13, text: '    return 1' },
+])];
 
 function small(path: string): RunDiffFile['hunks'] {
-  return [{
-    old_start: 1, old_lines: 1, new_start: 1, new_lines: 1, header: '@@ -1 +1 @@',
-    lines: [{ type: 'del', old: 1, new: null, text: `old ${path}` }, { type: 'add', old: null, new: 1, text: `new ${path}` }],
-  }];
+  return [hunk('@@ -1 +1 @@', [{ type: 'del', old: 1, new: null, text: `old ${path}` }, added(1, `new ${path}`)])];
 }
 
 function file(path: string, overrides: Partial<RunDiffFile> = {}): RunDiffFile {
@@ -51,10 +49,7 @@ function file(path: string, overrides: Partial<RunDiffFile> = {}): RunDiffFile {
   };
 }
 
-const BIG_HUNKS: RunDiffFile['hunks'] = [{
-  old_start: 0, old_lines: 0, new_start: 1, new_lines: 2, header: '@@ -0,0 +1,2 @@',
-  lines: [{ type: 'add', old: null, new: 1, text: 'first big line' }, { type: 'add', old: null, new: 2, text: 'second big line' }],
-}];
+const BIG_HUNKS = [hunk('@@ -0,0 +1,2 @@', [added(1, 'first big line'), added(2, 'second big line')])];
 
 const FILES: RunDiffFile[] = [
   file('src/core.py', {
@@ -94,13 +89,9 @@ function diffOf(files: RunDiffFile[] = FILES, milestones: RunDiffMilestone[] = M
   };
 }
 
-const TWO_HUNKS: RunDiffFile['hunks'] = [
-  { old_start: 1, old_lines: 1, new_start: 1, new_lines: 2, header: '@@ -1 +1,2 @@', lines: [
-    { type: 'context', old: 1, new: 1, text: 'top' }, { type: 'add', old: null, new: 2, text: 'added near the top' },
-  ] },
-  { old_start: 20, old_lines: 1, new_start: 21, new_lines: 2, header: '@@ -20 +21,2 @@', lines: [
-    { type: 'context', old: 20, new: 21, text: 'bottom' }, { type: 'add', old: null, new: 22, text: 'added near the bottom' },
-  ] },
+const TWO_HUNKS = [
+  hunk('@@ -1 +1,2 @@', [{ type: 'context', old: 1, new: 1, text: 'top' }, added(2, 'added near the top')]),
+  hunk('@@ -20 +21,2 @@', [{ type: 'context', old: 20, new: 21, text: 'bottom' }, added(22, 'added near the bottom')]),
 ];
 
 function seeded(annotations: LineAnnotation[]) {
@@ -110,6 +101,8 @@ function seeded(annotations: LineAnnotation[]) {
 function note(overrides: Partial<LineAnnotation> = {}): LineAnnotation {
   return { id: 'n1', path: 'src/core.py', side: 'new', start: 12, end: 12, text: 'Why the new call?', quote: '+    new_call()', ...overrides };
 }
+
+const bigLoader = () => vi.fn(async (path: string) => diffOf([file(path, { additions: 900, deletions: 0, hunks: BIG_HUNKS })]));
 
 type HarnessProps = Omit<SignoffDiffViewerProps, 'annotations'>;
 
@@ -147,8 +140,7 @@ function hasFocus(element: TestElement | undefined) {
 async function mountDiffViewer(overrides: Partial<HarnessProps> = {}, storage?: object) {
   let props: HarnessProps = {
     diff: diffOf(), locale: 'en', canAnnotate: true,
-    loadFile: vi.fn(async (path: string) => diffOf([file(path, { additions: 900, deletions: 0, hunks: BIG_HUNKS })])),
-    ...overrides,
+    loadFile: bigLoader(), ...overrides,
   };
   const { container, render } = await mount(createElement(Harness, props), {
     setup: ({ win }) => { Object.assign(win, { localStorage: storage }); },
@@ -200,8 +192,25 @@ async function mountDiffViewer(overrides: Partial<HarnessProps> = {}, storage?: 
     await click(lineButton(path, side, line));
     await type(text);
   };
-  return { container, props, write, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
+  const typeAndSave = async (text: string) => {
+    await type(text);
+    await click(button('save'));
+  };
+  const writeAndSave = async (path: string, side: string, line: number, text: string) => {
+    await write(path, side, line, text);
+    await click(button('save'));
+  };
+  const radio = (name: 'priority' | 'task') => all((el) => el.attributes.role === 'radio')[name === 'priority' ? 0 : 1];
+  const rows = (path: string) => inside(section(path), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
+  const badges = (path: string) => inside(section(path), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
+  return { container, props, write, typeAndSave, writeAndSave, radio, rows, badges, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
     hasField: () => textarea() !== undefined, button, editorTitle, isOpen, open, text: () => container.textContent };
+}
+
+async function openDiff(path: string, ...args: Parameters<typeof mountDiffViewer>) {
+  const view = await mountDiffViewer(...args);
+  await view.open(path);
+  return view;
 }
 
 describe('views', () => {
@@ -214,11 +223,9 @@ describe('views', () => {
     expect(view.text()).toContain(EN.fileCount(FILES.length));
     expect(view.text()).toContain(EN.lineCounts(totals.additions, totals.deletions));
     expect(view.text()).toContain(`+${totals.additions} -${totals.deletions}`);
-    const badges = view.inside(view.section('src/core.py'), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
-    expect(badges).toEqual([EN.reasons.reviewFlaggedTask('M1-T1', 'Parse patches'), EN.reasons.reworkedMilestone('M2', 2, '')]);
-    expect(badges).toEqual(['Flagged in review: task M1-T1 - Parse patches', 'Reworked: milestone M2, round 2']);
-    const bigBadges = view.inside(view.section('src/big.py'), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
-    expect(bigBadges).toEqual(['Core task: M1-T2']);
+    expect(view.badges('src/core.py')).toEqual([EN.reasons.reviewFlaggedTask('M1-T1', 'Parse patches'), EN.reasons.reworkedMilestone('M2', 2, '')]);
+    expect(view.badges('src/core.py')).toEqual(['Flagged in review: task M1-T1 - Parse patches', 'Reworked: milestone M2, round 2']);
+    expect(view.badges('src/big.py')).toEqual(['Core task: M1-T2']);
     const radios = view.all((el) => el.attributes.role === 'radio');
     expect(radios.map((el) => [el.textContent, el.attributes['aria-checked']])).toEqual([
       [EN.viewPriority, 'true'], [EN.viewTask, 'false'],
@@ -227,8 +234,8 @@ describe('views', () => {
 
   test('the task view groups by milestone and task, repeats shared files and keeps fixes and the rest apart', async () => {
     const view = await mountDiffViewer();
-    await view.click(view.all((el) => el.attributes['data-view'] === 'task')[0]);
-    expect(view.all((el) => el.attributes['data-view'] === 'task')[0].attributes['aria-checked']).toBe('true');
+    await view.click(view.radio('task'));
+    expect(view.radio('task').attributes['aria-checked']).toBe('true');
     const groups = view.all((el) => 'data-group' in el.attributes).map((el) => [
       el.attributes['data-group'],
       collectElements(el, (child) => child.tagName === 'SECTION' && 'data-diff-file' in child.attributes
@@ -276,6 +283,19 @@ describe('views', () => {
     expect(grouped.other.map(({ path }) => path)).toEqual(['e.py', 'f.py']);
   });
 
+  test('a repeated id lists a file once, and each file is read a fixed number of times however long the plan is', () => {
+    let reads = 0;
+    const files = Array.from({ length: 50 }, (_, index) => Object.defineProperty(file(`f${index}.py`, { milestone_ids: ['M1', 'M1'] }),
+      'task_ids', { get: () => { reads += 1; return [`T${index}`, `T${index}`]; } }));
+    const plan = (count: number) => [{ id: 'M1', title: '', tasks: Array.from({ length: count }, (_, index) => ({ id: `T${index}`, title: '' })) }];
+    const { milestones: [group], other } = groupFilesByTask(files, plan(49));
+    expect(group.tasks.map((task) => task.files.map(({ path }) => path))).toEqual(files.slice(0, 49).map(({ path }) => [path]));
+    expect([group.fixes.map(({ path }) => path), other]).toEqual([['f49.py'], []]);
+    const short = reads;
+    groupFilesByTask(files, plan(5000));
+    expect(reads - short).toBeLessThanOrEqual(short);
+  });
+
   test('without a plan every file is another change', () => {
     const grouped = groupFilesByTask(FILES, []);
     expect(grouped.milestones).toEqual([]);
@@ -283,31 +303,23 @@ describe('views', () => {
   });
 
   test('renders in Chinese', async () => {
-    const markup = renderToStaticMarkup(createElement(SignoffDiffViewer, {
-      diff: diffOf(), locale: 'zh', canAnnotate: false, loadFile: vi.fn(),
-      annotations: { annotations: [], add: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(),
-        readEdit: () => null, latestEdit: () => null, writeEdit: vi.fn(), removeEdit: vi.fn(), clearEdits: vi.fn(), stagedEdits: 0, storageAvailable: true, limitReached: false },
-    }));
-    expect(markup).toContain(ZH.viewPriority);
-    expect(markup).toContain(ZH.viewTask);
-    expect(markup).toContain(ZH.reasons.reworkedMilestone('M2', 2, ''));
-    expect(markup).toContain('返修：里程碑 M2，第 2 轮');
-    expect(markup).toContain('评审标记：任务 M1-T1 · Parse patches');
+    const view = await mountDiffViewer({ locale: 'zh', canAnnotate: false });
+    for (const text of [ZH.viewPriority, ZH.viewTask, ZH.reasons.reworkedMilestone('M2', 2, ''), '返修：里程碑 M2，第 2 轮',
+      '评审标记：任务 M1-T1 · Parse patches']) expect(view.text()).toContain(text);
   });
 
   test('the view switch moves with the arrow keys', async () => {
     const view = await mountDiffViewer();
-    const radio = (name: string) => view.all((el) => el.attributes['data-view'] === name)[0];
-    await view.keyDown(radio('priority'), 'Enter');
-    expect(radio('priority').attributes['aria-checked']).toBe('true');
-    await view.keyDown(radio('priority'), 'ArrowRight');
-    expect([radio('priority').attributes['aria-checked'], radio('task').attributes['aria-checked']]).toEqual(['false', 'true']);
-    expect([radio('priority').attributes.tabindex, radio('task').attributes.tabindex]).toEqual(['-1', '0']);
-    expect(hasFocus(radio('task'))).toBe(true);
+    await view.keyDown(view.radio('priority'), 'Enter');
+    expect(view.radio('priority').attributes['aria-checked']).toBe('true');
+    await view.keyDown(view.radio('priority'), 'ArrowRight');
+    expect([view.radio('priority').attributes['aria-checked'], view.radio('task').attributes['aria-checked']]).toEqual(['false', 'true']);
+    expect([view.radio('priority').attributes.tabindex, view.radio('task').attributes.tabindex]).toEqual(['-1', '0']);
+    expect(hasFocus(view.radio('task'))).toBe(true);
     expect(view.all((el) => el.attributes['data-group'] === 'other')).toHaveLength(1);
-    await view.keyDown(radio('task'), 'ArrowUp');
-    expect(radio('priority').attributes['aria-checked']).toBe('true');
-    expect(hasFocus(radio('priority'))).toBe(true);
+    await view.keyDown(view.radio('task'), 'ArrowUp');
+    expect(view.radio('priority').attributes['aria-checked']).toBe('true');
+    expect(hasFocus(view.radio('priority'))).toBe(true);
   });
 
   test('a run without code changes says so', async () => {
@@ -325,8 +337,7 @@ describe('repair risk at sign-off (AC23, AC34, AC35)', () => {
       task_ids: ['M1-T1'], milestone_ids: ['M1'],
     });
     const view = await mountDiffViewer({ diff: diffOf([flagged]) });
-    const badges = view.inside(view.section('src/flagged.py'), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
-    expect(badges).toEqual([EN.reasons.reviewFlaggedTask('M1-T1', 'Parse patches'), 'evidence_gap']);
+    expect(view.badges('src/flagged.py')).toEqual([EN.reasons.reviewFlaggedTask('M1-T1', 'Parse patches'), 'evidence_gap']);
   });
 });
 
@@ -347,9 +358,8 @@ describe('files', () => {
   });
 
   test('shows the lines with both numbers, a sign and a type for each line', async () => {
-    const view = await mountDiffViewer();
-    await view.open('src/core.py');
-    const rows = view.inside(view.section('src/core.py'), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
+    const view = await openDiff('src/core.py');
+    const rows = view.rows('src/core.py');
     expect(rows.map((row) => row.attributes['data-line-type'])).toEqual(['context', 'del', 'context', 'del', 'add', 'context']);
     expect(rows[1].textContent).toBe('11-    old_call()');
     expect(rows[4].textContent).toBe('12+    new_call()');
@@ -366,29 +376,21 @@ describe('files', () => {
     const deep = ' '.repeat(20);
     lines.push({ type: 'context', old: 3, new: 4, text: '' }, { type: 'del', old: 4, new: null, text: `${deep}total = price * count` }, { type: 'add', old: null, new: 5, text: `${deep}amount = quote(item)` },
       { type: 'context', old: 5, new: 6, text: '' }, { type: 'del', old: 6, new: null, text: 'for item in items:' }, { type: 'add', old: null, new: 7, text: 'if not items:' });
-    const hunks = [{ old_start: 1, old_lines: 6, new_start: 1, new_lines: 7, header: '', lines }];
-    const view = await mountDiffViewer({ diff: diffOf([file('src/wait.py', { additions: 5, deletions: 4, hunks })]) });
-    await view.open('src/wait.py');
-    const rows = view.inside(view.section('src/wait.py'), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
+    const view = await openDiff('src/wait.py', { diff: diffOf([file('src/wait.py', { additions: 5, deletions: 4, hunks: [hunk('', lines)] })]) });
+    const rows = view.rows('src/wait.py');
     const changed = rows.map((row) => view.inside(row, (el) => el.className === 'signoff-diff__change').map((el) => el.textContent));
     expect(changed).toEqual([['3000'], [], ['300'], ...Array(8).fill([])]);
     expect(rows.every((row, index) => row.textContent.endsWith(lines[index].text))).toBe(true);
   });
 
   test('loads a deferred file on request and offers a retry when loading fails', async () => {
-    let fail = true;
-    const loadFile = vi.fn(async (path: string) => {
-      if (fail) throw new ApiError(500, 'boom');
-      return diffOf([file(path, { hunks: BIG_HUNKS })]);
-    });
-    const view = await mountDiffViewer({ loadFile });
-    await view.click(view.action(view.section('src/big.py'), 'toggle'));
+    const loadFile = bigLoader().mockRejectedValueOnce(new ApiError(500, 'boom'));
+    const view = await openDiff('src/big.py', { loadFile });
     expect(view.section('src/big.py').textContent).toContain(EN.deferred);
     expect(loadFile).not.toHaveBeenCalled();
     await view.click(view.action(view.section('src/big.py'), 'load'));
     expect(loadFile).toHaveBeenCalledExactlyOnceWith('src/big.py');
     expect(view.section('src/big.py').textContent).toContain(EN.loadFailed);
-    fail = false;
     await view.click(view.action(view.section('src/big.py'), 'retry'));
     expect(loadFile).toHaveBeenCalledTimes(2);
     expect(view.section('src/big.py').textContent).toContain('second big line');
@@ -396,10 +398,9 @@ describe('files', () => {
   });
 
   test('a deferred file from another commit cannot be mixed into the current diff', async () => {
-    const view = await mountDiffViewer({
+    const view = await openDiff('src/big.py', {
       loadFile: async (path) => ({ ...diffOf([file(path, { hunks: BIG_HUNKS })]), head_sha: 'a'.repeat(40) }),
     });
-    await view.click(view.action(view.section('src/big.py'), 'toggle'));
     await view.click(view.action(view.section('src/big.py'), 'load'));
     expect(view.section('src/big.py').textContent).toContain(EN.loadFailed);
     expect(view.section('src/big.py').textContent).not.toContain('second big line');
@@ -408,9 +409,7 @@ describe('files', () => {
   test('explains binary, hunk-less and truncated files, and offers no open actions on a deleted file', async () => {
     const onOpenPath = vi.fn(async () => undefined);
     const view = await mountDiffViewer({ onOpenPath });
-    for (const path of ['assets/logo.png', 'scripts/run.sh', 'docs/guide.md']) {
-      await view.click(view.action(view.section(path), 'toggle'));
-    }
+    for (const path of ['assets/logo.png', 'scripts/run.sh', 'docs/guide.md']) await view.open(path);
     expect(view.section('assets/logo.png').textContent).toContain(EN.binary);
     expect(view.section('scripts/run.sh').textContent).toContain(EN.noHunks);
     expect(view.section('docs/guide.md').textContent).toContain(EN.truncated);
@@ -425,27 +424,271 @@ describe('files', () => {
   });
 
   test('marks a shortened line', async () => {
-    const view = await mountDiffViewer({ diff: diffOf([file('src/long.py', { priority: 1, hunks: [{
-      old_start: 0, old_lines: 0, new_start: 1, new_lines: 1, header: '@@ -0,0 +1 @@',
-      lines: [{ type: 'add', old: null, new: 1, text: 'x'.repeat(2000), clipped: true }],
-    }] })]) });
-    await view.open('src/long.py');
+    const hunks = [hunk('@@ -0,0 +1 @@', [{ ...added(1, 'x'.repeat(2000)), clipped: true }])];
+    const view = await openDiff('src/long.py', { diff: diffOf([file('src/long.py', { priority: 1, hunks })]) });
     expect(view.section('src/long.py').textContent).toContain(EN.lineClipped);
+  });
+});
+
+describe('going to a file or a note', () => {
+  const ODD = ['src/签收 "页".tsx', "docs/it's [x].md", 'win\\Dir\\a.ts'];
+  let scrolled: [TestElement, ScrollIntoViewOptions][] = [];
+  beforeEach(() => {
+    scrolled = [];
+    Object.assign(TestElement.prototype, { scrollIntoView(this: TestElement, options: ScrollIntoViewOptions) { scrolled.push([this, options]); } });
+  });
+  afterEach(() => { delete (TestElement.prototype as { scrollIntoView?: unknown }).scrollIntoView; });
+
+  async function mountLocator(overrides: Partial<HarnessProps> = {}, storage?: object) {
+    const view = await mountDiffViewer({ diff: diffOf([...FILES, ...ODD.map((path) => file(path))]), ...overrides }, storage);
+    const input = () => view.all((el) => el.tagName === 'INPUT')[0];
+    const find = (value: string) => act(async () => { (propsOf(input()).onChange as (event: object) => void)({ currentTarget: { value } }); });
+    const press = async (key: string, native: object = {}) => {
+      const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key, keyCode: 0, isComposing: false, ...native });
+      await act(async () => { input().dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const hits = () => view.all((el) => el.attributes['data-action'] === 'locate-file');
+    return { ...view, input, find, press, hits, status: () => view.all((el) => el.attributes.role === 'status')[0].textContent };
+  }
+
+  test('part of a path in any case and with either separator finds the file; Enter and a click open it and focus its header', async () => {
+    const view = await mountLocator();
+    const paths = () => view.hits().map((el) => el.textContent);
+    await view.find('  SRC\\P2_ ');
+    expect([paths(), view.status()]).toEqual([['src/p2_a.py', 'src/p2_b.py', 'src/p2_c.py'], EN.locateCount(3, 20)]);
+    expect(await view.press('Enter')).toBe(true);
+    await view.click(view.hits()[2]);
+    expect(FILES.filter(({ path }) => view.isOpen(path)).map(({ path }) => path)).toEqual(['src/p2_a.py', 'src/p2_c.py']);
+    for (const [index, path] of ODD.entries()) {
+      await view.find(path.replaceAll('\\', '/'));
+      expect(paths()).toEqual([path]);
+      await view.press('Enter');
+      const toggle = view.action(view.section(path), 'toggle');
+      expect([view.isOpen(path), hasFocus(toggle), scrolled.length]).toEqual([true, true, index + 3]);
+      expect(scrolled.at(-1)![0] === toggle).toBe(true);
+    }
+    await view.find('nowhere');
+    expect([paths(), view.status(), await view.press('Enter')]).toEqual([[], EN.locateCount(0, 20), false]);
+    // Every file is still listed, in its order.
+    expect(view.all((el) => 'data-diff-file' in el.attributes)).toHaveLength(FILES.length + ODD.length);
+  });
+
+  test('Enter and Esc leave a word being composed alone; Esc clears a query and otherwise passes on', async () => {
+    const view = await mountLocator();
+    await view.find('core');
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of ['Enter', 'Escape']) expect(await view.press(key, composing)).toBe(false);
+    }
+    expect([propsOf(view.input()).value, view.isOpen('src/core.py')]).toEqual(['core', false]);
+    expect(await view.press('Escape')).toBe(true);
+    expect([propsOf(view.input()).value, view.hits(), hasFocus(view.input())]).toEqual(['', [], true]);
+    expect(await view.press('Escape')).toBe(false);
+    await view.find('core');
+    await view.click(view.button('locate-clear'));
+    expect([propsOf(view.input()).value, view.button('locate-clear')]).toEqual(['', undefined]);
+  });
+
+  test('at most 20 files are listed, a whole path first; few files need no search and another start commit clears it', async () => {
+    const many = [...Array.from({ length: 30 }, (_, index) => file(`lib/${index}/index.ts`)), file('index.ts')];
+    const view = await mountLocator({ diff: diffOf(many) });
+    await view.find('index.ts');
+    expect([view.hits().length, view.hits()[0].textContent, view.status()]).toEqual([20, 'index.ts', EN.locateCount(31, 20)]);
+    await view.rerender({ diff: { ...diffOf(many), base_sha: 'a'.repeat(40) } });
+    expect(propsOf(view.input()).value).toBe('');
+    await view.rerender({ diff: diffOf(FILES.slice(0, 10)) });
+    expect(view.input()).toBeUndefined();
+  });
+
+  test('searching and going to a file render no diff while typing and keep an unsaved note', async () => {
+    const storage = memoryStorage();
+    const view = await mountLocator({}, storage);
+    await view.write('src/core.py', 'new', 12, 'Half written');
+    const [before, saved] = [viewerReads, [...storage.data]];
+    await view.find('retry');
+    expect(viewerReads).toBe(before);
+    await view.press('Enter');
+    await view.press('Escape');
+    expect([propsOf(view.textarea()).value, [...storage.data], controller.annotations]).toEqual(['Half written', saved, []]);
+  });
+
+  test('a listed note scrolls to its own line in the first place its file shows, also while it is edited', async () => {
+    const id = 'odd"]\\id';
+    const view = await mountLocator({}, seeded([note({ id }), note({ id: 'n2', path: ODD[0], side: 'old', start: 1, end: 1 })]));
+    await view.click(view.radio('task'));
+    const go = (index: number) => view.click(view.all((el) => el.attributes['data-action'] === 'locate')[index]);
+    await go(0);
+    expect(scrolled.at(-1)![0] === view.inside(view.section('src/core.py'), (el) => el.attributes['data-annotation'] === id)[0]).toBe(true);
+    expect([scrolled.at(-1)![1].block, hasFocus(view.action(view.section('src/core.py'), 'toggle'))]).toEqual(['center', true]);
+    await view.click(view.action(view.section('src/core.py'), 'edit'));
+    await go(0);
+    expect(scrolled.at(-1)![0] === view.lineButton('src/core.py', 'new', 12)).toBe(true);
+    await go(1);
+    expect(view.section(ODD[0]).contains(scrolled.at(-1)![0])).toBe(true);
+  });
+
+  test.each([
+    ['still loads', note({ path: 'src/big.py' })], ['lost the line', note({ start: 99, end: 99 })],
+  ])('a note whose file %s goes to the header of that file', async (_name, target) => {
+    const view = await mountLocator({ loadFile: () => new Promise(() => {}) }, seeded([target]));
+    await view.click(view.button('locate'));
+    const toggle = view.action(view.section(target.path), 'toggle');
+    expect([hasFocus(toggle), scrolled.length, scrolled[0][0] === toggle, scrolled[0][1].block]).toEqual([true, 1, true, 'start']);
+  });
+});
+
+describe('rendering', () => {
+  test('only a change to a file renders its lines again, and what it calls is never out of date', async () => {
+    let reads = 0;
+    const watched = { ...CORE_LINES[0], get lines() { reads += 1; return CORE_LINES[0].lines; } };
+    const diff = diffOf(FILES.map((item) => item.path === 'src/core.py' ? { ...item, hunks: [watched] } : item));
+    const stale = vi.fn(async () => { throw new Error('An old handler ran.'); });
+    const view = await openDiff('src/core.py', { diff, loadFile: stale, onOpenPath: stale }, seeded([note()]));
+    const before = reads;
+    await view.open('src/retry.py');
+    await view.click(view.action(view.section('src/big.py'), 'toggle'));
+    await view.writeAndSave('src/retry.py', 'new', 1, 'Elsewhere');
+    const [loadFile, onOpenPath] = [bigLoader(), vi.fn(async () => undefined)];
+    await view.rerender({ loadFile, onOpenPath });
+    await view.click(view.action(view.section('src/big.py'), 'load'));
+    await view.click(view.action(view.section('src/core.py'), 'open'));
+    expect([reads, loadFile.mock.calls.length, onOpenPath.mock.calls.length, stale.mock.calls.length]).toEqual([before, 1, 1, 0]);
+    await view.writeAndSave('src/core.py', 'new', 10, 'Here');
+    expect(reads).toBeGreaterThan(before);
+    expect(controller.annotations.map(({ text }) => text)).toEqual([note().text, 'Elsewhere', 'Here']);
+  });
+});
+
+describe('a long file', () => {
+  const LONG = 'src/long.py';
+  /** One replaced block, whose removed lines come first, and then as many one-line blocks as asked for. */
+  function long(pairs: number, singles = 0) {
+    const pair = Array.from({ length: pairs }, (_, index) => index);
+    const lines = [...pair.map((index): RunDiffLine => ({ type: 'del', old: index + 1, new: null, text: `call(before, ${index})` })),
+      ...pair.map((index) => added(index + 1, `call(after, ${index})`))];
+    return [hunk('@@ replaced @@', lines),
+      ...Array.from({ length: singles }, (_, index) => hunk(`@@ ${index} @@`, [added(pairs + index + 1, `single ${index}`)]))];
+  }
+
+  /** Frames run only when asked for, so each batch can be looked at. */
+  async function openLong(hunks: RunDiffFile['hunks'], storage?: object) {
+    const frames = new Map<number, () => void>();
+    vi.stubGlobal('requestAnimationFrame', (run: () => void) => { frames.set(frames.size + 1, run); return frames.size; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    const view = await openDiff(LONG, { diff: diffOf([file(LONG, { hunks }), file('src/retry.py')]) }, storage);
+    const frame = () => act(async () => { const due = [...frames.values()]; frames.clear(); due.forEach((run) => run()); });
+    const finish = async () => { for (let left = 100; frames.size > 0 && left > 0; left -= 1) await frame(); };
+    return { ...view, frames, frame, finish };
+  }
+
+  test('up to 800 lines show at once; more follow in order, a few blocks per frame, until every line is there', async () => {
+    const short = await openLong(long(400));
+    expect([short.rows(LONG).length, short.frames.size, short.text().includes(EN.linesShown(800))]).toEqual([800, 0, false]);
+    unmountAll();
+    const hunks = long(1000, 600);
+    const view = await openLong(hunks);
+    const texts = () => view.rows(LONG).map((row) => row.textContent.replace(/^\d+[+-]/, ''));
+    const all = hunks.flatMap(({ lines }) => lines.map(({ text }) => text));
+    const first = view.rows(LONG)[0];
+    for (let before = 0; view.frames.size > 0; await view.frame()) {
+      const shown = texts();
+      expect(shown.length - before).toBeGreaterThan(0);
+      expect(shown.length - before).toBeLessThanOrEqual(512);
+      expect(shown).toEqual(all.slice(0, shown.length));
+      expect([view.text().includes(EN.linesLoading(2600)), view.text().includes(EN.linesShown(2600))]).toEqual([true, false]);
+      before = shown.length;
+    }
+    expect(texts()).toEqual(all);
+    expect(view.text()).toContain(EN.linesShown(2600));
+    expect(view.rows(LONG)[0] === first).toBe(true);
+    expect(view.inside(view.section(LONG), (el) => el.className === 'signoff-diff__hunk').map((el) => el.textContent)).toEqual(hunks.map(({ header }) => header));
+    // A removed line and its replacement sit in different blocks.
+    const marked = [0, 1000].map((index) => view.inside(view.rows(LONG)[index], (el) => el.className === 'signoff-diff__change').map((el) => el.textContent));
+    expect(marked).toEqual([['before'], ['after']]);
+  });
+
+  test('folding the file stops the work, and lines already shown are not rendered again', async () => {
+    let reads = 0;
+    const hunks = long(1000);
+    Object.defineProperty(hunks[0].lines[0], 'clipped', { get: () => { reads += 1; return false; } });
+    const view = await openLong(hunks);
+    const before = reads;
+    await view.finish();
+    await view.click(view.lineButton(LONG, 'new', 900));
+    expect([view.rows(LONG).length, reads]).toEqual([2000, before]);
+    await view.click(view.action(view.section(LONG), 'toggle'));
+    await view.open(LONG);
+    expect(view.frames.size).toBe(1);
+    await view.click(view.action(view.section(LONG), 'toggle'));
+    expect(view.frames.size).toBe(0);
+  });
+
+  test('a range over several blocks is noted while the rest loads, and the focus returns to its line in another block', async () => {
+    const view = await openLong(long(1000), memoryStorage());
+    await view.frame();
+    await view.write(LONG, 'old', 500, 'Whole range');
+    await view.click(view.lineButton(LONG, 'old', 100), { shiftKey: true });
+    expect([view.editorTitle(), propsOf(view.textarea()).value]).toEqual([EN.range('old', 100, 500), 'Whole range']);
+    const field = view.textarea();
+    await view.finish();
+    expect([view.textarea() === field, hasFocus(field), view.rows(LONG).filter((row) => row.attributes['data-selected']).length]).toEqual([true, true, 401]);
+    await view.click(view.button('save'));
+    expect(hasFocus(view.lineButton(LONG, 'old', 100))).toBe(true);
+    expect(controller.annotations[0].quote).toMatch(/^-call\(before, 99\)\n[^]*\n\.\.\. \(395 more lines\)$/);
+  });
+
+  test('a range picked upwards gives the focus back to its first line, also while the file, opened again, still loads', async () => {
+    const view = await openLong(long(1000), memoryStorage());
+    for (const close of [
+      () => view.click(view.button('cancel')), () => view.keyDown(view.textarea(), 'Escape'), () => view.click(view.button('save')),
+    ]) {
+      await view.finish();
+      await view.write(LONG, 'old', 900, 'Upwards');
+      await view.click(view.lineButton(LONG, 'old', 300), { shiftKey: true });
+      await view.click(view.action(view.section(LONG), 'toggle'));
+      await view.open(LONG);
+      expect([propsOf(view.textarea()).value, view.lineButton(LONG, 'old', 600) === undefined]).toEqual(['Upwards', true]);
+      await close();
+      expect(hasFocus(view.lineButton(LONG, 'old', 300))).toBe(true);
+    }
+  });
+
+  test.each([
+    ['wide characters', { text: '汉'.repeat(1000) }, 2000], ['tabs', { text: '\t'.repeat(300) }, 1200], ['emoji', { text: '\u2705'.repeat(100) }, 250],
+    ['the clipped mark', { text: 'x'.repeat(2000), clipped: true }, 2000 + EN.lineClipped.length],
+  ])('the width kept for the longest line counts %s', async (_label, line, columns) => {
+    const view = await openLong([hunk('', [{ ...added(1, ''), ...line }]), ...long(500)]);
+    const blocks = view.inside(view.section(LONG), (el) => el.className === 'signoff-diff__blocks')[0];
+    expect(Number(blocks.style['--columns'])).toBeGreaterThanOrEqual(columns);
+  });
+
+  test('an unsaved edit and a followed note show before their turn, keep their place, and later batches leave the focus alone', async () => {
+    const far = (line: number) => note({ path: LONG, start: line, end: line, quote: `+call(after, ${line - 1})` });
+    const storage = seeded([far(600)]);
+    storage.data.set(draftKey('/repo', 'run-42', EDITS_PREFIX), JSON.stringify({ head_sha: HEAD, annotations: [{ ...far(990), id: null, text: 'Half' }] }));
+    const view = await openLong(long(1000), storage);
+    expect([propsOf(view.textarea()).value, view.lineButton(LONG, 'new', 600) === undefined]).toEqual(['Half', true]);
+    await view.click(view.button('locate'));
+    expect(view.inside(view.section(LONG), (el) => el.attributes['data-annotation'] === 'n1').length).toBe(1);
+    await view.click(view.button('cancel'));
+    expect(hasFocus(view.lineButton(LONG, 'new', 990))).toBe(true);
+    const elsewhere = view.action(view.section('src/retry.py'), 'toggle');
+    elsewhere.focus();
+    await view.finish();
+    expect([hasFocus(elsewhere), view.rows(LONG).length]).toEqual([true, 2000]);
   });
 });
 
 describe('line notes', () => {
   test('a click on a line number writes a note on that line, quoted with its sign', async () => {
     const storage = memoryStorage();
-    const view = await mountDiffViewer({}, storage);
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, storage);
     expect(view.text()).toContain(EN.notesHint);
     const button = view.lineButton('src/core.py', 'new', 12);
-    expect(button.attributes['aria-label']).toBe(EN.annotateLineNew(12));
+    expect(button.attributes['aria-label']).toBe(EN.annotateLine('new', 12));
     await view.click(button);
-    expect(view.text()).toContain(EN.rangeNew(12, 12));
-    await view.type('  Why the new call?  ');
-    await view.click(view.button('save'));
+    expect(view.text()).toContain(EN.range('new', 12, 12));
+    await view.typeAndSave('  Why the new call?  ');
     expect(controller.annotations).toEqual([expect.objectContaining({
       path: 'src/core.py', side: 'new', start: 12, end: 12, text: 'Why the new call?', quote: '+    new_call()',
     })]);
@@ -458,22 +701,19 @@ describe('line notes', () => {
   });
 
   test('Shift and a click on another line of the same side and block covers the lines between', async () => {
-    const view = await mountDiffViewer();
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py');
     await view.open('src/retry.py');
     await view.click(view.lineButton('src/core.py', 'old', 11));
     await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
-    expect(view.text()).toContain(EN.rangeOld(11, 13));
-    await view.type('Both calls were removed.');
-    await view.click(view.button('save'));
+    expect(view.text()).toContain(EN.range('old', 11, 13));
+    await view.typeAndSave('Both calls were removed.');
     expect(controller.annotations[0]).toMatchObject({
       side: 'old', start: 11, end: 13, quote: '-    old_call()\n     keep()\n-    old_other()',
     });
 
     await view.click(view.lineButton('src/core.py', 'new', 12));
     await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
-    await view.type('Whole function.');
-    await view.click(view.button('save'));
+    await view.typeAndSave('Whole function.');
     expect(controller.annotations[1]).toMatchObject({
       side: 'new', start: 10, end: 12, quote: ' def run():\n     keep()\n+    new_call()',
     });
@@ -481,38 +721,35 @@ describe('line notes', () => {
     // Another side, or another file, starts a new selection instead of extending one.
     await view.click(view.lineButton('src/core.py', 'old', 11));
     await view.click(view.lineButton('src/core.py', 'new', 13), { shiftKey: true });
-    expect(view.text()).toContain(EN.rangeNew(13, 13));
+    expect(view.text()).toContain(EN.range('new', 13, 13));
     await view.click(view.lineButton('src/retry.py', 'new', 1), { shiftKey: true });
-    expect(view.text()).toContain(EN.rangeNew(1, 1));
+    expect(view.text()).toContain(EN.range('new', 1, 1));
   });
 
   test('Shift and a click in another block of the same file starts a new one-line selection', async () => {
-    const view = await mountDiffViewer({ diff: diffOf([file('src/two.py', { priority: 1, hunks: TWO_HUNKS })]) });
-    await view.open('src/two.py');
+    const view = await openDiff('src/two.py', { diff: diffOf([file('src/two.py', { priority: 1, hunks: TWO_HUNKS })]) });
     await view.click(view.lineButton('src/two.py', 'new', 2));
     await view.click(view.lineButton('src/two.py', 'new', 22), { shiftKey: true });
-    expect(view.editorTitle()).toBe(EN.rangeNew(22, 22));
+    expect(view.editorTitle()).toBe(EN.range('new', 22, 22));
     await view.click(view.lineButton('src/two.py', 'new', 21), { shiftKey: true });
-    expect(view.editorTitle()).toBe(EN.rangeNew(21, 22));
+    expect(view.editorTitle()).toBe(EN.range('new', 21, 22));
   });
 
   test('saving, cancelling or opening a note to edit forgets where a Shift range would start', async () => {
-    const view = await mountDiffViewer({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Retry note.' })]));
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Retry note.' })]));
     await view.open('src/retry.py');
-    await view.write('src/core.py', 'old', 11, 'First.');
-    await view.click(view.button('save'));
+    await view.writeAndSave('src/core.py', 'old', 11, 'First.');
     await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
-    expect(view.editorTitle()).toBe(EN.rangeOld(13, 13));
+    expect(view.editorTitle()).toBe(EN.range('old', 13, 13));
 
     await view.click(view.button('cancel'));
     await view.click(view.lineButton('src/core.py', 'old', 11), { shiftKey: true });
-    expect(view.editorTitle()).toBe(EN.rangeOld(11, 11));
+    expect(view.editorTitle()).toBe(EN.range('old', 11, 11));
 
     await view.click(view.action(view.section('src/retry.py'), 'edit'));
     await view.click(view.button('cancel'));
     await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
-    expect(view.editorTitle()).toBe(EN.rangeOld(13, 13));
+    expect(view.editorTitle()).toBe(EN.range('old', 13, 13));
   });
 
   test('cancel closes the field without a note; Esc does the same; both hand focus back to the line', async () => {
@@ -536,25 +773,21 @@ describe('line notes', () => {
   });
 
   test('saving hands focus back to the line that opened the field, or to the end of an edited note', async () => {
-    const view = await mountDiffViewer();
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py');
     await view.click(view.lineButton('src/core.py', 'new', 12));
     await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
-    await view.type('Whole function.');
-    await view.click(view.button('save'));
+    await view.typeAndSave('Whole function.');
     expect(hasFocus(view.lineButton('src/core.py', 'new', 10))).toBe(true);
 
     await view.click(view.action(view.section('src/core.py'), 'edit'));
     expect(hasFocus(view.textarea())).toBe(true);
-    await view.type('Whole function, again.');
-    await view.click(view.button('save'));
+    await view.typeAndSave('Whole function, again.');
     expect(controller.annotations.map(({ text }) => text)).toEqual(['Whole function, again.']);
     expect(hasFocus(view.lineButton('src/core.py', 'new', 12))).toBe(true);
   });
 
   test('a note being written hides while notes are not allowed and comes back with its text', async () => {
-    const view = await mountDiffViewer({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Earlier note.' })]));
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Earlier note.' })]));
     await view.open('src/retry.py');
     await view.write('src/core.py', 'new', 12, 'Half written');
     await view.rerender({ canAnnotate: false });
@@ -566,7 +799,7 @@ describe('line notes', () => {
 
     await view.rerender({ canAnnotate: true });
     expect(propsOf(view.textarea()).value).toBe('Half written');
-    expect(view.editorTitle()).toBe(EN.rangeNew(12, 12));
+    expect(view.editorTitle()).toBe(EN.range('new', 12, 12));
     await view.click(view.button('save'));
     expect(controller.annotations.map(({ text, start }) => [text, start])).toEqual([['Earlier note.', 1], ['Half written', 12]]);
 
@@ -579,8 +812,7 @@ describe('line notes', () => {
   });
 
   test('typing a note does not render the viewer again; saving does', async () => {
-    const view = await mountDiffViewer();
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py');
     await view.click(view.lineButton('src/core.py', 'new', 12));
     const before = viewerReads;
     await view.type('W');
@@ -597,26 +829,23 @@ describe('line notes', () => {
   });
 
   test('line numbers say which side they count, and a line with a note says so in words', async () => {
-    const view = await mountDiffViewer({}, seeded([note()]));
-    await view.open('src/core.py');
-    expect(view.lineButton('src/core.py', 'new', 12).attributes['aria-label']).toBe(EN.annotateLineNew(12));
-    expect(view.lineButton('src/core.py', 'old', 11).attributes['aria-label']).toBe(EN.annotateLineOld(11));
-    expect(EN.annotateLineNew(12)).not.toBe(EN.annotateLineOld(12));
-    const rows = view.inside(view.section('src/core.py'), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
+    const view = await openDiff('src/core.py', {}, seeded([note()]));
+    expect(view.lineButton('src/core.py', 'new', 12).attributes['aria-label']).toBe(EN.annotateLine('new', 12));
+    expect(view.lineButton('src/core.py', 'old', 11).attributes['aria-label']).toBe(EN.annotateLine('old', 11));
+    expect(EN.annotateLine('new', 12)).not.toBe(EN.annotateLine('old', 12));
+    const rows = view.rows('src/core.py');
     expect(rows.map((row) => row.textContent.includes(EN.lineAnnotated))).toEqual([false, false, false, false, true, false]);
   });
 
   test('a note can be edited from its line and deleted from the list, which also finds its file', async () => {
-    const view = await mountDiffViewer({}, seeded([note(), note({ id: 'n2', path: 'src/retry.py', start: 1, end: 1, text: 'Second.' })]));
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, seeded([note(), note({ id: 'n2', path: 'src/retry.py', start: 1, end: 1, text: 'Second.' })]));
     expect(controller.annotations).toHaveLength(2);
     const items = view.all((el) => el.attributes['data-annotation-item'] !== undefined);
     expect(items.map((el) => el.attributes['data-annotation-item'])).toEqual(['n1', 'n2']);
 
     await view.click(view.inside(view.section('src/core.py'), (el) => el.attributes['data-action'] === 'edit')[0]);
     expect(propsOf(view.textarea()).value).toBe('Why the new call?');
-    await view.type('Why not keep the old call?');
-    await view.click(view.button('save'));
+    await view.typeAndSave('Why not keep the old call?');
     expect(controller.annotations[0].text).toBe('Why not keep the old call?');
 
     await view.click(view.action(view.section('src/core.py'), 'toggle'));
@@ -625,13 +854,12 @@ describe('line notes', () => {
     expect(view.isOpen('src/core.py')).toBe(true);
     expect((document as unknown as TestDocument).activeElement).toBe(view.action(view.section('src/core.py'), 'toggle'));
 
-    await view.click(view.inside(view.all((el) => el.attributes['data-annotation-item'] === 'n2')[0],
-      (el) => el.attributes['data-action'] === 'remove')[0]);
+    await view.click(view.action(view.all((el) => el.attributes['data-annotation-item'] === 'n2')[0], 'remove'));
     expect(controller.annotations.map(({ id }) => id)).toEqual(['n1']);
   });
 
   test('a deferred file with a note loads by itself so the note sits on its line', async () => {
-    const loadFile = vi.fn(async (path: string) => diffOf([file(path, { hunks: BIG_HUNKS })]));
+    const loadFile = bigLoader();
     const view = await mountDiffViewer({ loadFile }, seeded([note({ path: 'src/big.py', start: 2, end: 2, quote: '+second big line' })]));
     expect(loadFile).toHaveBeenCalledExactlyOnceWith('src/big.py');
     await view.click(view.action(view.section('src/big.py'), 'toggle'));
@@ -640,17 +868,12 @@ describe('line notes', () => {
   });
 
   test('when loading a deferred file with a note fails by itself, it can be tried again by hand', async () => {
-    let fail = true;
-    const loadFile = vi.fn(async (path: string) => {
-      if (fail) throw new ApiError(500, 'boom');
-      return diffOf([file(path, { hunks: BIG_HUNKS })]);
-    });
+    const loadFile = bigLoader().mockRejectedValueOnce(new ApiError(500, 'boom'));
     const view = await mountDiffViewer({ loadFile }, seeded([note({ path: 'src/big.py', start: 2, end: 2, quote: '+second big line' })]));
     expect(loadFile).toHaveBeenCalledOnce();
     await view.click(view.action(view.section('src/big.py'), 'toggle'));
     expect(view.section('src/big.py').textContent).toContain(EN.loadFailed);
     expect(loadFile).toHaveBeenCalledOnce();
-    fail = false;
     await view.click(view.action(view.section('src/big.py'), 'retry'));
     expect(loadFile).toHaveBeenCalledTimes(2);
     expect(view.inside(view.section('src/big.py'), (el) => el.attributes['data-annotated'] === 'true')).toHaveLength(1);
@@ -658,8 +881,7 @@ describe('line notes', () => {
 
   test('at 100 notes no line takes another and the reason is shown', async () => {
     const full = Array.from({ length: MAX_ANNOTATIONS }, (_, index) => note({ id: `n${index}`, start: 12, end: 12 }));
-    const view = await mountDiffViewer({}, seeded(full));
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, seeded(full));
     expect(view.text()).toContain(EN.limitCount(MAX_ANNOTATIONS));
     const button = view.lineButton('src/core.py', 'new', 10);
     expect(button.hasAttribute('disabled')).toBe(true);
@@ -668,8 +890,7 @@ describe('line notes', () => {
   });
 
   test('a note over 2,000 characters cannot be saved and says why', async () => {
-    const view = await mountDiffViewer();
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py');
     await view.click(view.lineButton('src/core.py', 'new', 10));
     const save = () => view.button('save');
     expect(save().hasAttribute('disabled')).toBe(true);
@@ -706,24 +927,19 @@ describe('line notes', () => {
 
   test('without revision rights line numbers are plain text, no draft shows and storage is untouched', async () => {
     const storage = seeded([note()]);
-    const view = await mountDiffViewer({ canAnnotate: false }, storage);
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', { canAnnotate: false }, storage);
     expect(view.all((el) => 'data-line-side' in el.attributes)).toEqual([]);
     expect(view.section('src/core.py').textContent).toContain('12+    new_call()');
     expect(view.text()).not.toContain(note().text);
     expect(view.text()).not.toContain(EN.notesTitle(1));
     expect(view.text()).not.toContain(EN.notesHint);
-    expect(storage.getItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
-    expect(storage.removeItem).not.toHaveBeenCalled();
+    for (const method of [storage.getItem, storage.setItem, storage.removeItem]) expect(method).not.toHaveBeenCalled();
   });
 
   test('without local storage the viewer still works and says drafts stay on this page', async () => {
-    const view = await mountDiffViewer();
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py');
     expect(view.text()).toContain(EN.storageUnavailable);
-    await view.write('src/core.py', 'new', 12, 'Kept in memory.');
-    await view.click(view.button('save'));
+    await view.writeAndSave('src/core.py', 'new', 12, 'Kept in memory.');
     expect(controller.annotations).toHaveLength(1);
     const withStorage = await mountDiffViewer({}, memoryStorage());
     expect(withStorage.text()).not.toContain(EN.storageUnavailable);
@@ -731,19 +947,16 @@ describe('line notes', () => {
 
   test('when saving a draft fails, the viewer says drafts are not kept on this computer', async () => {
     const storage = { ...memoryStorage(), setItem: vi.fn(() => { throw new Error('quota'); }) };
-    const view = await mountDiffViewer({}, storage);
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, storage);
     expect(view.text()).not.toContain(EN.storageUnavailable);
-    await view.write('src/core.py', 'new', 12, 'Not saved here.');
-    await view.click(view.button('save'));
+    await view.writeAndSave('src/core.py', 'new', 12, 'Not saved here.');
     expect(storage.setItem).toHaveBeenCalled();
     expect(view.text()).toContain(EN.storageUnavailable);
     expect(view.text()).toContain('Not saved here.');
   });
 
   test('every line button is a real button reachable by keyboard', async () => {
-    const view = await mountDiffViewer();
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py');
     const buttons = view.inside(view.section('src/core.py'), (el) => 'data-line-side' in el.attributes);
     expect(buttons.map((el) => [el.tagName, el.attributes.type, el.attributes['data-line-side'], el.attributes['data-line-number']]))
       .toEqual([
@@ -770,9 +983,7 @@ describe('unsaved edits', () => {
   }
 
   test('each line, file and view keeps its own text and shows it again without taking the focus', async () => {
-    const view = await mountDiffViewer({}, memoryStorage());
-    const radio = (name: string) => view.all((el) => el.attributes['data-view'] === name)[0];
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, memoryStorage());
     await view.open('src/retry.py');
     await view.click(view.lineButton('src/core.py', 'new', 12));
     expect(hasFocus(view.textarea())).toBe(true);
@@ -789,13 +1000,13 @@ describe('unsaved edits', () => {
     await view.click(view.lineButton('src/core.py', 'new', 10));
     expect(typed(view)).toBe('On ten');
 
-    await view.keyDown(radio('priority'), 'ArrowRight');
+    await view.keyDown(view.radio('priority'), 'ArrowRight');
     expect(view.hasField()).toBe(false);
-    await view.keyDown(radio('task'), 'ArrowLeft');
+    await view.keyDown(view.radio('task'), 'ArrowLeft');
     expect(typed(view)).toBe('On ten');
-    expect(hasFocus(radio('priority'))).toBe(true);
+    expect(hasFocus(view.radio('priority'))).toBe(true);
     // The same line in the other view is the same place.
-    await view.keyDown(radio('priority'), 'ArrowRight');
+    await view.keyDown(view.radio('priority'), 'ArrowRight');
     await view.click(view.lineButton('src/core.py', 'new', 12));
     expect(typed(view)).toBe('On twelve');
   });
@@ -804,7 +1015,7 @@ describe('unsaved edits', () => {
     const view = await mountDiffViewer({}, withEdits([pending({ start: 10, end: 13, text: 'Its own' }), pending()]));
     await view.write('src/core.py', 'new', 11, 'Moves');
     await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
-    expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(10, 11), 'Moves']);
+    expect([view.editorTitle(), typed(view)]).toEqual([EN.range('new', 10, 11), 'Moves']);
     expect(controller.readEdit(pending({ start: 11, end: 11 }))).toBeNull();
     expect(controller.readEdit(pending({ start: 10, end: 11 }))).toMatchObject({ text: 'Moves', quote: ' def run():\n     keep()' });
 
@@ -819,8 +1030,7 @@ describe('unsaved edits', () => {
     ['an existing note', pending({ id: 'n1', text: 'Reworded' }), [note()]],
   ] as [string, PendingEdit, LineAnnotation[]][])('after a remount %s shows again and leaves the focus alone', async (_label, edit, notes) => {
     const storage = withEdits([pending({ path: 'src/retry.py', start: 1, end: 1 })], notes);
-    const first = await mountDiffViewer({}, storage);
-    await first.open('src/core.py');
+    const first = await openDiff('src/core.py', {}, storage);
     await first.click(edit.id ? first.action(first.section('src/core.py'), 'edit') : first.lineButton('src/core.py', 'new', 12));
     await first.type(edit.text);
     unmountAll();
@@ -830,7 +1040,7 @@ describe('unsaved edits', () => {
     // The page section around the files starts folded, so it is told to open.
     expect(onEditShown).toHaveBeenCalled();
     expect(FILES.filter(({ path }) => view.isOpen(path)).map(({ path }) => path)).toEqual(['src/core.py']);
-    expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(12, 12), edit.text]);
+    expect([view.editorTitle(), typed(view)]).toEqual([EN.range('new', 12, 12), edit.text]);
     expect(focusOnBody()).toBe(true);
     await view.click(view.button('save'));
     expect(controller.annotations.map(({ text }) => text)).toEqual([edit.text.trim()]);
@@ -841,14 +1051,12 @@ describe('unsaved edits', () => {
 
   test('saving, cancelling, Esc and deleting the note each forget the text', async () => {
     const storage = seeded([note()]);
-    const view = await mountDiffViewer({}, storage);
-    await view.open('src/core.py');
+    const view = await openDiff('src/core.py', {}, storage);
     const line = () => view.lineButton('src/core.py', 'new', 10);
     for (const finish of [
       () => view.click(view.button('cancel')), () => view.keyDown(view.textarea(), 'Escape'), () => view.click(view.button('save')),
     ]) {
-      await view.click(line());
-      await view.type('Going');
+      await view.write('src/core.py', 'new', 10, 'Going');
       await view.keyDown(view.textarea(), 'Escape', { nativeEvent: { isComposing: true } });
       expect(controller.latestEdit()?.text).toBe('Going');
       expect(storage.data.has(EDITS_KEY)).toBe(true);
@@ -893,7 +1101,7 @@ describe('unsaved edits', () => {
     expect(loadFile).toHaveBeenCalledExactlyOnceWith('src/big.py');
     expect(view.hasField()).toBe(false);
     await act(async () => finish(diffOf([file('src/big.py', { hunks: BIG_HUNKS })])));
-    expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(2, 2), 'Half written']);
+    expect([view.editorTitle(), typed(view)]).toEqual([EN.range('new', 2, 2), 'Half written']);
     expect(focusOnBody()).toBe(true);
   });
 
@@ -905,29 +1113,28 @@ describe('unsaved edits', () => {
   ] as [string, Partial<PendingEdit>][])('an edit whose %s shows nowhere and breaks nothing', async (_label, overrides) => {
     const view = await mountDiffViewer({}, withEdits([pending(overrides)]));
     expect(view.hasField()).toBe(false);
-    await view.write('src/core.py', 'new', 10, 'Still works');
-    await view.click(view.button('save'));
+    await view.writeAndSave('src/core.py', 'new', 10, 'Still works');
     expect(controller.annotations.map(({ text }) => text)).toEqual(['Still works']);
   });
 
   test('a staged suggestion shows at once in either view, joins text at its place and never takes over typing elsewhere', async () => {
     const scope = { workspace: '/repo', runId: 'run-42', headSha: HEAD };
     const stage = (edit: PendingEdit) => act(async () => { stageAssistantSignoffEdit(scope, edit); });
-    const lines = Array.from('abcdefghi', (text, index) => ({ type: 'add' as const, old: null, new: index + 1, text }));
-    const view = await mountDiffViewer({ diff: diffOf([...FILES, file('src/long.py', { hunks: [{ ...BIG_HUNKS![0], lines }] })]) }, memoryStorage());
-    await view.click(view.all((el) => el.attributes['data-view'] === 'task')[0]);
+    const lines = Array.from('abcdefghi', (text, index) => added(index + 1, text));
+    const view = await mountDiffViewer({ diff: diffOf([...FILES, file('src/long.py', { hunks: [{ ...BIG_HUNKS[0], lines }] })]) }, memoryStorage());
+    await view.click(view.radio('task'));
     await stage(pending({ text: 'Suggested' }));
     expect([typed(view), focusOnBody(), controller.annotations]).toEqual(['Suggested', true, []]);
     await view.type('Mine');
     await stage(pending({ text: 'Suggested' }));
     expect(typed(view)).toBe('Mine\n\nSuggested');
     await stage(pending({ path: 'src/retry.py', start: 1, end: 1, quote: '+new src/retry.py', text: 'Elsewhere' }));
-    expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(12, 12), 'Mine\n\nSuggested']);
+    expect([view.editorTitle(), typed(view)]).toEqual([EN.range('new', 12, 12), 'Mine\n\nSuggested']);
     await view.click(view.button('save'));
     expect([typed(view), controller.annotations.map(({ text }) => text)]).toEqual(['Elsewhere', ['Mine\n\nSuggested']]);
     await view.click(view.button('save'));
     await stage(pending({ path: 'src/long.py', start: 1, end: 9, quote: '+a\n+b\n+c\n+d\n+e\n+f\n... (3 more lines)', text: 'Long' }));
-    expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(1, 9), 'Long']);
+    expect([view.editorTitle(), typed(view)]).toEqual([EN.range('new', 1, 9), 'Long']);
   });
 
   test('at 100 notes an unsaved new note shows but cannot be saved', async () => {
@@ -980,6 +1187,12 @@ describe('copy', () => {
       expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain(`M2${separator}Viewer`);
       expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain('3');
     });
+
+  test('the search says how many files match and when it lists only some of them', () => {
+    expect([EN.locateCount(1, 20), EN.locateCount(31, 20)]).toEqual([
+      '1 file matches. Press Enter to go to the first.', '31 files match, first 20 listed. Press Enter to go to the first.']);
+    expect([ZH.locateCount(0, 20), ZH.locateCount(31, 20)]).toEqual(['没有匹配的文件。', '匹配 31 个文件，列出前 20 个。按回车跳到第一个。']);
+  });
 
   test('the English line counts say line for one and lines otherwise', () => {
     expect(EN.lineCounts(1, 3)).toBe('1 line added, 3 lines removed');

@@ -249,11 +249,19 @@ export function CanvasWorkspace({
   const { providerHealth, doctorTargets } = useWorkspaceReadiness(!readOnly);
   const readinessTime = useReadinessTime(readOnly ? undefined : providerHealth);
   const reactFlowInstance = useRef<ReactFlowInstance<BatonFlowNode> | null>(null);
+  // React Flow drops a size its controlled nodes do not carry; a focused canvas keeps it for the camera and minimap.
+  const [sizes, setSizes] = useState<ReadonlyMap<string, BatonFlowNode['measured']>>(() => new Map());
+  const keepSizes = useCallback<OnNodesChange<BatonFlowNode>>((changes) => {
+    onNodesChange(changes);
+    const measured = changes.flatMap((change) => change.type === 'dimensions' ? [[change.id, change.dimensions] as const] : []);
+    if (measured.length) setSizes((current) => new Map([...current, ...measured]));
+  }, [onNodesChange]);
 
   const styledNodes = useMemo(() => nodes.map((node) => {
     const timing = liveTiming?.nodeTimings.get(node.id);
     return {
       ...node,
+      measured: sizes.get(node.id) ?? node.measured,
       data: {
         ...node.data,
         ...timing,
@@ -265,7 +273,7 @@ export function CanvasWorkspace({
         readinessTime: readOnly ? undefined : readinessTime,
       },
     };
-  }), [nodes, liveTiming, readOnly, providerHealth, doctorTargets, readinessTime]);
+  }), [nodes, sizes, liveTiming, readOnly, providerHealth, doctorTargets, readinessTime]);
 
   useLayoutEffect(() => {
     const drop = pendingPaletteDrops.get(onNodesChange);
@@ -387,7 +395,7 @@ export function CanvasWorkspace({
           onMoveStart={holdCamera && ((event) => { if (event) holdCamera(); })}
           {...canvasEditingProps(readOnly)}
           onInit={handleInit}
-          onNodesChange={onNodesChange}
+          onNodesChange={focus ? keepSizes : onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}
           onSelectionChange={handleSelectionChange}

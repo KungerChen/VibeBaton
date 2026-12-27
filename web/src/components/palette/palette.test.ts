@@ -9,6 +9,7 @@ import App from '../../App';
 import { BatonApiClient, type GuidedSession, type InboxItem } from '../../api/client';
 import { loadGlossary } from '../../data/glossary';
 import { MESSAGES } from '../../i18n/messages';
+import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
 import { closeAllOverlays, openExclusiveOverlay } from '../../lib/overlay';
 import { TestDocument, type TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
@@ -38,7 +39,7 @@ import {
   type PaletteInboxItem,
   type PaletteRunItem,
 } from './index';
-import { PALETTE_LOCATION_IDS } from './registry';
+import { PALETTE_LOCATION_IDS, buildTaskCommands, type PaletteTasks } from './registry';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 
@@ -172,6 +173,24 @@ function clickElement(target: TestElement) {
   });
 }
 
+/** The panel as a cold import that arrives when released. */
+function heldPalette() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  return { content: lazy(async () => { await wait; return { default: CommandPalette }; }), release };
+}
+
+async function typeInto(input: TestElement, value: string) {
+  await act(async () => (propsOf(input).onChange as (event: unknown) => void)({ target: { value }, currentTarget: { value } }));
+}
+
+function runItem(id: string, status: string): RunListItem {
+  return {
+    id, status, mode: 'overnight', created_at: null, updated_at: null, finished_at: null, elapsed_sec: 12,
+    passed_tasks: 1, total_tasks: 1, passed_milestones: 1, total_milestones: 1,
+  };
+}
+
 describe('single settings', () => {
   test.each([['主题', 'appearance'], ['免打扰', 'notifications'], ['do not disturb', 'notifications'], ['模型单价', 'workflow'], ['无人值守', 'workflow'], ['数据存储目录', 'preferences']])(
     '%s is found by name and opens its group', (query, section) => {
@@ -187,7 +206,7 @@ describe('single settings', () => {
 
 describe('1. Command inventory & bilingual labels', () => {
   test('declares the unique static commands in fixed order with valid groups and bilingual labels', () => {
-    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms']);
+    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'settings', 'switches', 'tasks', 'runs', 'terms']);
     expect(PALETTE_COMMAND_DEFS).toHaveLength(EXPECTED_COMMAND_IDS.length);
 
     const ids = PALETTE_COMMAND_DEFS.map((def) => def.id);
@@ -540,9 +559,7 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
   test.each(['confirm', 'down', 'up', 'ime', 'escape', 'close', 'edit'])('cold palette keyboard: %s', async (action) => {
     const env = setupDomEnv();
     root = env.root;
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => { release = resolve; });
-    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const { content, release } = heldPalette();
     const run = vi.fn();
     const commands: PaletteCommand[] = ['home', 'alerts', 'other'].map((id) => ({
       id, group: 'navigation', keywords: [], label: { en: id, zh: id }, run: () => run(id),
@@ -575,9 +592,7 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
   ])('cold palette inbox: $scenario', async ({ before, after, down, expected }) => {
     const env = setupDomEnv();
     root = env.root;
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => { release = resolve; });
-    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const { content, release } = heldPalette();
     const handlers = makeHandlers();
     const onClose = vi.fn(() => env.root.render(null));
     const renderInbox = (ids: number[]) => {
@@ -606,9 +621,7 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
   test.each(['load', 'click', 'inbox click', 'enter then click'])('cold palette results: %s', async (action) => {
     const env = setupDomEnv();
     root = env.root;
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => { release = resolve; });
-    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const { content, release } = heldPalette();
     const handlers = makeHandlers();
     const commands = buildPaletteCommands(makeContext({
       inboxItems: ['run-200', 'run-201'].map((run_id) => ({
@@ -690,18 +703,9 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
     ];
     const onClose = vi.fn(() => trace.push('close'));
 
-    const renderPalette = (open: boolean) =>
-      act(async () => {
-        root!.render(
-          createElement(CommandPalette, {
-            open,
-            commands: cmds,
-            locale: 'en',
-            exclusive: true,
-            onClose,
-          }),
-        );
-      });
+    const renderPalette = (open: boolean) => act(async () => root!.render(
+      createElement(CommandPalette, { open, commands: cmds, locale: 'en', exclusive: true, onClose }),
+    ));
 
     await renderPalette(false);
     expect(collectElements(env.container, (el) => el.getAttribute('data-command-palette') === 'true')).toHaveLength(0);
@@ -770,12 +774,7 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
     expect(env.doc.activeElement).toBe(input);
 
     // Typing an unmatched query renders empty status and sets aria-expanded="false"
-    await act(async () => {
-      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
-        target: { value: 'zzz-nothing-matches' },
-        currentTarget: { value: 'zzz-nothing-matches' },
-      });
-    });
+    await typeInto(input, 'zzz-nothing-matches');
     expect(options()).toHaveLength(0);
     expect(input.getAttribute('aria-expanded')).toBe('false');
     const emptyStatus = collectElements(dialog, (el) => el.getAttribute('role') === 'status' && el.getAttribute('data-palette-empty') === 'true');
@@ -997,53 +996,69 @@ async function clickPanelControl(target: TestElement) {
   await settlePanel();
 }
 
+async function mountApp({ hash = '#/blueprint', runId = null, runs = [], inboxItems = [], storage = {}, tasks = [] }: {
+  hash?: string;
+  runId?: string | null;
+  runs?: RunListItem[] | Promise<RunListItem[]>;
+  inboxItems?: InboxItem[];
+  storage?: Record<string, string>;
+  tasks?: Record<string, unknown>[];
+} = {}) {
+  const env = setupDomEnv({ 'vibebaton.locale': 'en', 'vibebaton.motion': 'system', ...storage });
+  const location = { hash, search: '' };
+  Object.assign(window, { location, setInterval, clearInterval, history: {
+    state: null as unknown,
+    replaceState(state: unknown, _: string, next: string) { this.state = state; location.hash = next; },
+  } });
+  vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
+  const session: GuidedSession = {
+    schema_version: 1, active_stage: runId ? 'build' : 'blueprint', active_run_id: runId, workspace_path: '/repo',
+    open_human_gate: null, open_drawer: null,
+    brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
+    workflow: { mode: 'overnight', lineup: { roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {} },
+      preset: null, panel_enabled: false, launch_request_id: null },
+  };
+  const api = BatonApiClient.prototype;
+  vi.spyOn(api, 'init').mockResolvedValue('local');
+  vi.spyOn(api, 'getGuidedSession').mockResolvedValue({ ...session, workspace: { path: '/repo', generation: 1 } });
+  vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
+  vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+  vi.spyOn(api, 'getInboxBriefing').mockResolvedValue({
+    workspace: { path: '/repo', generation: 1 }, workspace_key: 'wk',
+    inbox: { items: inboxItems, window: 20 },
+    briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+  });
+  vi.spyOn(api, 'getInbox').mockResolvedValue({ items: inboxItems, window: 20 });
+  vi.spyOn(api, 'listRuns').mockImplementation(async () => runs);
+  vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({ path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true });
+  vi.spyOn(api, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [], tags: [] });
+  vi.spyOn(api, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: [], scanned_at: 1 },
+    lineup: { ready: false, source: 'cli', roles: {}, notes_en: '', notes_zh: '' } });
+  vi.spyOn(api, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
+  vi.spyOn(api, 'getRun').mockImplementation(async (id) => ({
+    run: { id, status: (Array.isArray(runs) && runs.find((item) => item.id === id)?.status) || 'RUNNING',
+      parent_run_id: null, base_ref: null, start_sha: null, result_sha: null },
+    milestones: [], tasks, events: [], quotas: [],
+  }));
+  vi.spyOn(api, 'getRunHandoffs').mockImplementation(async (id) => ({ run_id: id, handoffs: [], receipts: [] }));
+  await act(async () => env.root.render(createElement(App)));
+  const find = (selector: string, within = env.container) => {
+    const element = collectElements(within, (el) => el.closest(selector) === el)[0];
+    assert(element, 'Missing ' + selector);
+    return element;
+  };
+  const palette = () => collectElements(env.container, (el) => el.hasAttribute('data-command-palette'));
+  return { ...env, find, palette };
+}
+
 describe('App navigation palette', () => {
   let root: Root | undefined;
 
-  type RunHistory = Awaited<ReturnType<BatonApiClient['listRuns']>>;
-
-  async function mount(hash: string, runId: string | null = null, history: Promise<RunHistory> = Promise.resolve([])) {
-    const env = setupDomEnv({ 'vibebaton.locale': 'en', 'vibebaton.motion': 'system' });
+  async function mount(hash: string, runId: string | null = null, runs: RunListItem[] | Promise<RunListItem[]> = []) {
+    const env = await mountApp({ hash, runId, runs });
     root = env.root;
-    const location = { hash, search: '' };
-    Object.assign(window, { location, setInterval, clearInterval, history: {
-      state: null as unknown,
-      replaceState(state: unknown, _: string, next: string) { this.state = state; location.hash = next; },
-    } });
-    vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
-    const session: GuidedSession = {
-      schema_version: 1, active_stage: runId ? 'build' : 'blueprint', active_run_id: runId, workspace_path: '/repo',
-      open_human_gate: null, open_drawer: null,
-      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
-      workflow: { mode: 'overnight', lineup: { roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {} },
-        preset: null, panel_enabled: false, launch_request_id: null },
-    };
-    const api = BatonApiClient.prototype;
-    vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getGuidedSession').mockResolvedValue({ ...session, workspace: { path: '/repo', generation: 1 } });
-    vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
-    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
-    vi.spyOn(api, 'getInbox').mockResolvedValue({ items: [], window: 20 });
-    vi.spyOn(api, 'listRuns').mockReturnValue(history);
-    vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({ path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true });
-    vi.spyOn(api, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [], tags: [] });
-    vi.spyOn(api, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: [], scanned_at: 1 },
-      lineup: { ready: false, source: 'cli', roles: {}, notes_en: '', notes_zh: '' } });
-    vi.spyOn(api, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
-    vi.spyOn(api, 'getRun').mockImplementation(async (id) => ({
-      run: { id, status: 'RUNNING', parent_run_id: null, base_ref: null, start_sha: null, result_sha: null },
-      milestones: [], tasks: [], events: [], quotas: [],
-    }));
-    vi.spyOn(api, 'getRunHandoffs').mockImplementation(async (id) => ({ run_id: id, handoffs: [], receipts: [] }));
-    await act(async () => env.root.render(createElement(App)));
     if (hash.startsWith('#/settings/')) await settlePanel();
-    const find = (selector: string, within = env.container) => {
-      const element = collectElements(within, (el) => el.closest(selector) === el)[0];
-      assert(element, 'Missing ' + selector);
-      return element;
-    };
-    const palette = () => collectElements(env.container, (el) => el.hasAttribute('data-command-palette'));
-    return { ...env, find, palette };
+    return env;
   }
 
   afterEach(async () => {
@@ -1164,25 +1179,15 @@ describe('App navigation palette', () => {
   });
 
   test.each(['navigate', 'dock', 'settings', 'cancel', 'loaded navigation'])('first palette click restores focus: %s', async (action) => {
-    let release!: () => void;
-    const wait = new Promise<void>((resolve) => { release = resolve; });
-    const content = lazy(async () => { await wait; return { default: CommandPalette }; });
+    const { content, release } = heldPalette();
     const Launcher = launcherModule.PaletteLauncher;
     const loaded = action === 'loaded navigation';
     const navigate = action === 'navigate' || loaded;
     if (!loaded) vi.spyOn(launcherModule, 'PaletteLauncher').mockImplementation((props) => createElement(Launcher, { ...props, content }));
     const dock = action === 'dock';
-    const history: RunHistory = [{
-      id: 'run-signoff-01', status: 'READY_FOR_FINAL_GATE', mode: 'overnight',
-      created_at: null, updated_at: null, finished_at: null, elapsed_sec: 12,
-      passed_tasks: 1, total_tasks: 1, passed_milestones: 1, total_milestones: 1,
-    }];
+    const history = [runItem('run-signoff-01', 'READY_FOR_FINAL_GATE')];
     const { find, doc, palette } = await mount(dock ? '#/run/run-a/build' : '#/blueprint',
-      dock ? 'run-a' : null, Promise.resolve(history));
-    if (navigate) vi.mocked(BatonApiClient.prototype.getRun).mockImplementation(async (id) => ({
-      run: { id, status: history[0].status, parent_run_id: null, base_ref: null, start_sha: null, result_sha: null },
-      milestones: [], tasks: [], events: [], quotas: [],
-    }));
+      dock ? 'run-a' : null, history);
     const previous = find(dock ? '[data-palette-trigger]' : 'textarea.guided-brainstorm__input');
     previous.focus();
     dispatchKey(previous, 'k', { ctrlKey: true });
@@ -1228,17 +1233,13 @@ describe('App navigation palette', () => {
   });
 
   test('while viewing history, the open palette tracks the followed run as its recorded stage arrives', async () => {
-    let receiveHistory!: (runs: RunHistory) => void;
-    const history = new Promise<RunHistory>((resolve) => { receiveHistory = resolve; });
+    let receiveHistory!: (runs: RunListItem[]) => void;
+    const history = new Promise<RunListItem[]>((resolve) => { receiveHistory = resolve; });
     const { find, container } = await mount('#/run/older/build', 'followed', history);
     find('.bottom-dock[data-run="older"]');
     await clickPanelControl(find('[data-palette-trigger]'));
     find('[data-palette-option="nav.build"]');
-    await act(async () => receiveHistory([{
-      id: 'followed', status: 'READY_FOR_FINAL_GATE', mode: 'overnight',
-      created_at: null, updated_at: null, finished_at: null, elapsed_sec: 0,
-      passed_tasks: 0, total_tasks: 0, passed_milestones: 0, total_milestones: 0,
-    }]));
+    await act(async () => receiveHistory([runItem('followed', 'READY_FOR_FINAL_GATE')]));
     expect(collectElements(container, (el) => el.getAttribute('data-palette-option') === 'nav.build')).toHaveLength(0);
     await act(async () => clickElement(find('[data-palette-option="nav.signoff"]')));
     expect(BatonApiClient.prototype.getRun).toHaveBeenCalledWith('followed');
@@ -1611,93 +1612,10 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
 describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
   let root: Root | undefined;
 
-  async function mountAppM2(options: {
-    hash?: string;
-    runs?: RunListItem[];
-    inboxItems?: InboxItem[];
-    storage?: Record<string, string>;
-  } = {}) {
-    const { hash = '#/blueprint', runs = [], inboxItems = [], storage = {} } = options;
-    const env = setupDomEnv({ 'vibebaton.locale': 'en', 'vibebaton.motion': 'system', ...storage });
+  async function mountAppM2(options: Parameters<typeof mountApp>[0] = {}) {
+    const env = await mountApp(options);
     root = env.root;
-    const location = { hash, search: '' };
-    Object.assign(window, {
-      location,
-      setInterval,
-      clearInterval,
-      history: {
-        state: null as unknown,
-        replaceState(state: unknown, _: string, next: string) {
-          this.state = state;
-          location.hash = next;
-        },
-      },
-    });
-    vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
-    const session: GuidedSession = {
-      schema_version: 1,
-      active_stage: 'blueprint',
-      active_run_id: null,
-      workspace_path: '/repo',
-      open_human_gate: null,
-      open_drawer: null,
-      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
-      workflow: {
-        mode: 'overnight',
-        lineup: { roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {} },
-        preset: null,
-        panel_enabled: false,
-        launch_request_id: null,
-      },
-    };
-    const api = BatonApiClient.prototype;
-    vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getGuidedSession').mockResolvedValue({ ...session, workspace: { path: '/repo', generation: 1 } });
-    vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
-    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
-    vi.spyOn(api, 'getInboxBriefing').mockResolvedValue({
-      workspace: { path: '/repo', generation: 1 }, workspace_key: 'wk',
-      inbox: { items: inboxItems, window: 20 },
-      briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
-    });
-    vi.spyOn(api, 'getInbox').mockResolvedValue({ items: inboxItems, window: 20 });
-    vi.spyOn(api, 'listRuns').mockResolvedValue(runs);
-    vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({
-      path: '/repo',
-      is_git_repo: true,
-      branch: 'main',
-      has_commits: true,
-      has_rfc: true,
-    });
-    vi.spyOn(api, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [], tags: [] });
-    vi.spyOn(api, 'scanCliRegistry').mockResolvedValue({
-      scan: { drivers: [], http_api_keys_present: [], scanned_at: 1 },
-      lineup: { ready: false, source: 'cli', roles: {}, notes_en: '', notes_zh: '' },
-    });
-    vi.spyOn(api, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
-    vi.spyOn(api, 'getRun').mockImplementation(async (id) => ({
-      run: {
-        id,
-        status: runs.find((item) => item.id === id)?.status ?? 'RUNNING',
-        parent_run_id: null,
-        base_ref: null,
-        start_sha: null,
-        result_sha: null,
-      },
-      milestones: [],
-      tasks: [],
-      events: [],
-      quotas: [],
-    }));
-    vi.spyOn(api, 'getRunHandoffs').mockImplementation(async (id) => ({ run_id: id, handoffs: [], receipts: [] }));
-    await act(async () => env.root.render(createElement(App)));
-    const find = (selector: string, within = env.container) => {
-      const element = collectElements(within, (el) => el.closest(selector) === el)[0];
-      assert(element, 'Missing ' + selector);
-      return element;
-    };
-    const palette = () => collectElements(env.container, (el) => el.hasAttribute('data-command-palette'));
-    return { ...env, find, palette };
+    return env;
   }
 
   afterEach(async () => {
@@ -1710,32 +1628,8 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
 
   test('inbox.* and run.* commands navigate to the exact same hash as DecisionInbox and RunHistorySelect', async () => {
     const runs: RunListItem[] = [
-      {
-        id: 'run-build-1',
-        status: 'RUNNING',
-        mode: 'overnight',
-        created_at: null,
-        updated_at: null,
-        finished_at: null,
-        elapsed_sec: 10,
-        passed_tasks: 1,
-        total_tasks: 2,
-        passed_milestones: 0,
-        total_milestones: 1,
-      },
-      {
-        id: 'run-signoff-2',
-        status: 'READY_FOR_FINAL_GATE',
-        mode: 'overnight',
-        created_at: null,
-        updated_at: null,
-        finished_at: null,
-        elapsed_sec: 42,
-        passed_tasks: 2,
-        total_tasks: 2,
-        passed_milestones: 1,
-        total_milestones: 1,
-      },
+      runItem('run-build-1', 'RUNNING'),
+      runItem('run-signoff-2', 'READY_FOR_FINAL_GATE'),
     ];
     const inboxItems: InboxItem[] = [
       {
@@ -1787,12 +1681,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     // Fresh mount for RunHistorySelect vs run.* route parity
     const second = await mountAppM2({ runs, inboxItems: [] });
     const historySelect = second.find('select.context-drawer__select', second.find('.guided-workbench__history'));
-    await act(async () => {
-      (propsOf(historySelect).onChange as (e: { currentTarget: { value: string }; target: { value: string } }) => void)({
-        currentTarget: { value: 'run-signoff-2' },
-        target: { value: 'run-signoff-2' },
-      });
-    });
+    await typeInto(historySelect, 'run-signoff-2');
     const historyUiHash = window.location.hash;
     expect(historyUiHash).toBe('#/run/run-signoff-2/signoff');
 
@@ -1813,12 +1702,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
 
     await clickPanelControl(find('button[data-palette-trigger="true"]'));
     const input = find('[role="combobox"]', palette()[0]);
-    await act(async () => {
-      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
-        target: { value: 'milestone' },
-        currentTarget: { value: 'milestone' },
-      });
-    });
+    await typeInto(input, 'milestone');
 
     await clickPanelControl(find('[data-palette-option="term.milestone"]', palette()[0]));
     expect(palette()).toHaveLength(0);
@@ -1833,12 +1717,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
 
     await clickPanelControl(find('button[data-palette-trigger="true"]'));
     const input2 = find('[role="combobox"]', palette()[0]);
-    await act(async () => {
-      (propsOf(input2).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
-        target: { value: '里程碑' },
-        currentTarget: { value: '里程碑' },
-      });
-    });
+    await typeInto(input2, '里程碑');
     clickElement(find('[data-palette-option="term.milestone"]', palette()[0]));
     expect(palette()).toHaveLength(0);
     expect(glossaryDialog.open).toBe(true);
@@ -1898,12 +1777,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const input = collectElements(dialog, (el) => el.getAttribute('data-palette-input') === 'true')[0];
     assert(input, 'palette input missing');
 
-    await act(async () => {
-      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
-        target: { value: 'rfc' },
-        currentTarget: { value: 'rfc' },
-      });
-    });
+    await typeInto(input, 'rfc');
 
     const termOption = collectElements(dialog, (el) => el.getAttribute('data-palette-option') === 'term.rfc')[0];
     assert(termOption, 'term.rfc option missing');
@@ -1912,12 +1786,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const rfc = entries.find((entry) => entry.id === 'rfc');
     expect(termMeta?.textContent).toBe(rfc!.oneLiner_en);
 
-    await act(async () => {
-      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
-        target: { value: 'zzz-no-match-anywhere' },
-        currentTarget: { value: 'zzz-no-match-anywhere' },
-      });
-    });
+    await typeInto(input, 'zzz-no-match-anywhere');
 
     const emptyStatus = collectElements(dialog, (el) => el.getAttribute('data-palette-empty') === 'true');
     expect(emptyStatus).toHaveLength(1);
@@ -1926,19 +1795,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
 
   test('choosing a run navigation command from a Blueprint textarea anchors focus on the persistent palette trigger instead of dropping to body', async () => {
     const runs: RunListItem[] = [
-      {
-        id: 'run-signoff-01',
-        status: 'READY_FOR_FINAL_GATE',
-        mode: 'overnight',
-        created_at: null,
-        updated_at: null,
-        finished_at: null,
-        elapsed_sec: 12,
-        passed_tasks: 1,
-        total_tasks: 1,
-        passed_milestones: 1,
-        total_milestones: 1,
-      },
+      runItem('run-signoff-01', 'READY_FOR_FINAL_GATE'),
     ];
     const env = await mountAppM2({ hash: '#/blueprint', runs });
 
@@ -1951,12 +1808,7 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const dialog = env.find('dialog[data-command-palette="true"]');
     const input = env.find('input[data-palette-input="true"]', dialog);
 
-    await act(async () => {
-      (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
-        target: { value: 'run-signoff-01' },
-        currentTarget: { value: 'run-signoff-01' },
-      });
-    });
+    await typeInto(input, 'run-signoff-01');
     await act(async () => { dispatchKey(dialog, 'Enter'); });
 
     expect(window.location.hash).toBe('#/run/run-signoff-01/signoff');
@@ -2012,15 +1864,156 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
       expect(spy.mock.calls.length).toBe(afterMountCalls);
 
       // Changing the query should re-run paletteMatches
-      await act(async () => {
-        (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({
-          target: { value: 'rfc' },
-          currentTarget: { value: 'rfc' },
-        });
-      });
+      await typeInto(input, 'rfc');
       expect(spy.mock.calls.length).toBe(afterMountCalls + 1);
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('12. Tasks of the run on screen', () => {
+  let root: Root | undefined;
+
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    root = undefined;
+    closeAllOverlays();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const rows = [
+    { id: 'M1-T1', title: 'Repair login', status: 'PASSED' },
+    { id: 'M1-T2', title: '修复登录页', status: 'IN_PROGRESS' },
+    { id: 'M2-T1', title: 'Repair login', status: 'CUSTOM_STATE' },
+  ];
+  const makeTasks = (overrides: Partial<PaletteTasks> = {}, status: unknown = 'RUNNING', tasks: Record<string, unknown>[] = rows): PaletteTasks => ({
+    route: { view: 'run', runId: 'run-a', stage: 'build' }, snapshot: { run: { id: 'run-a', status }, tasks }, navigate: vi.fn(), ...overrides,
+  });
+  const search = (query: string, tasks: PaletteTasks | null, commands: PaletteCommand[] = []) =>
+    launcherModule.paletteMatches({ commands, tasks, locale: 'en', onOpenTerm: vi.fn() }, query);
+  const foundTasks = (query: string, tasks: PaletteTasks | null) =>
+    search(query, tasks).filter(({ group }) => group === 'tasks').map(({ label }) => label.en);
+
+  test.each([
+    ['m1-t2', ['M1-T2']], ['M1', ['M1-T1', 'M1-T2']], ['repair', ['M1-T1', 'M2-T1']], ['登录', ['M1-T2']],
+    ['in_progress', ['M1-T2']], ['In progress', ['M1-T2']], ['已通过', ['M1-T1']], ['custom_state', ['M2-T1']],
+    ['login 已通过', ['M1-T1']], ['进行中 m1', ['M1-T2']], ['login zzz', []], ['', []], ['  ', []], [' - ', []],
+  ])('query %j finds %j', (query, expected) => {
+    expect(foundTasks(query, makeTasks())).toEqual(expected);
+  });
+
+  test('tasks leave every other result, count and order as it was', () => {
+    const commands = buildPaletteCommands(makeContext({
+      settings: SETTINGS_ENTRIES, dockMounted: true, followedRun: { runId: 'run-a', stage: 'build' },
+      recentRuns: Array.from({ length: 12 }, (_, i) => ({ id: `run-m${i}`, status: 'FAILED' })),
+      inboxItems: [{ id: 'i', run_id: 'run-m1', kind: 'failed', target: { stage: 'build' } }],
+    }), makeHandlers());
+    const tasks = makeTasks({}, 'RUNNING', [...rows, { id: 'run-model', title: 'Settings: gate', status: 'FAILED' }]);
+    for (const query of ['', ' ', 'm', 'run', 'failed', '失败', 'gate', 'settings', '设置']) {
+      const others = search(query, tasks, commands).filter(({ group }) => group !== 'tasks');
+      expect(others.map(({ id }) => id), query).toEqual(search(query, null, commands).map(({ id }) => id));
+    }
+  });
+
+  test('an exact ID comes first and survives the cap', () => {
+    const ids = [...Array.from({ length: 10 }, (_, i) => `M1-T1${i}`), 'M11', 'M1-1', 'M1-T1'];
+    const tasks = makeTasks({}, 'RUNNING', ids.map((id) => ({ id, title: 'Same', status: 'PENDING' })));
+    expect(foundTasks('m1-t1', tasks)).toEqual(['M1-T1', ...ids.slice(0, 7)]);
+    expect(foundTasks('M1-1', tasks)).toEqual(['M1-1', 'M11']);
+    expect(foundTasks('same', tasks)).toEqual(ids.slice(0, PALETTE_LIST_CAP));
+  });
+
+  test.each([['RUNNING', 'build'], ['PAUSED', 'build'], ['READY_FOR_FINAL_GATE', 'signoff'], ['COMPLETED', 'signoff']] as const)(
+    'a %s run opens the task on %s with its workspace and nothing else', (status, stage) => {
+      const tasks = makeTasks({ route: {
+        view: 'run', runId: 'run-a', stage: 'signoff', workspaceKey: 'wk', decisionId: 'old', policyVersion: 3, params: { dialog: 'export-case' },
+      } }, status, [{ id: 'T 1/&?', title: '<b>x</b>', status: null }]);
+      const [command] = buildTaskCommands('t', tasks);
+      expect(command).toMatchObject({ description: { en: '<b>x</b>' }, value: { en: 'Unknown', zh: '未知状态' } });
+      command.run();
+      const [target] = vi.mocked(tasks.navigate).mock.calls[0];
+      expect(formatRoute(target)).toBe(`#/run/run-a/${stage}?ws=wk&task=T+1%2F%26%3F`);
+      expect(parseHash(formatRoute(target))).toEqual({
+        view: 'run', runId: 'run-a', stage, workspaceKey: 'wk', location: `run.${stage}.task`, params: { task: 'T 1/&?' },
+      });
+    });
+
+  test('another run, a missing status and unusable IDs offer nothing', () => {
+    expect(buildTaskCommands('m', null)).toEqual([]);
+    expect(buildTaskCommands('m', makeTasks({ snapshot: { run: null, tasks: rows } }))).toEqual([]);
+    expect(buildTaskCommands('m', makeTasks({ snapshot: { run: { id: 'run-b', status: 'RUNNING' }, tasks: rows } }))).toEqual([]);
+    expect(buildTaskCommands('m', makeTasks({}, undefined))).toHaveLength(3);
+    expect(buildTaskCommands('m', makeTasks({}, null))).toEqual([]);
+    expect(buildTaskCommands('m', makeTasks({}, 'RUNNING', [{ id: ' ' }, { id: 7 }, { title: 'm' }]))).toEqual([]);
+  });
+
+  test.each(['same run', 'other run', 'other workspace'])('a task confirmed while the panel loads: %s', async (after) => {
+    const env = setupDomEnv();
+    root = env.root;
+    const { content, release } = heldPalette();
+    const navigate = vi.fn();
+    const render = (runId: string, workspaceKey: string, tasks: Record<string, unknown>[]) => act(async () => env.root.render(
+      createElement(PaletteLauncher, { content, commands: [], locale: 'en', onClose: vi.fn(), tasks: {
+        route: { view: 'run', runId, stage: 'build', workspaceKey }, snapshot: { run: { id: runId, status: 'RUNNING' }, tasks }, navigate,
+      } })));
+    await render('run-a', 'wk', rows);
+    const [input] = collectElements(env.container, (el) => el.tagName === 'INPUT');
+    await typeInto(input, 'login');
+    dispatchKey(input, 'ArrowDown');
+    dispatchKey(input, 'Enter');
+    await render(after === 'other run' ? 'run-b' : 'run-a', after === 'other workspace' ? 'wk2' : 'wk', [...rows].reverse());
+    await act(async () => { release(); });
+    expect(navigate.mock.calls.map(([route]) => [route.runId, route.params.task])).toEqual(after === 'same run' ? [['run-a', 'M2-T1']] : []);
+  });
+
+  test('the picked task stays picked when live updates reorder the list', async () => {
+    const env = setupDomEnv();
+    root = env.root;
+    const tasks = makeTasks();
+    const render = (next: PaletteTasks) => act(async () => env.root.render(
+      createElement(CommandPalette, { open: true, commands: [], locale: 'zh', onClose: vi.fn(), tasks: next })));
+    await render(tasks);
+    const [input] = collectElements(env.container, (el) => el.tagName === 'INPUT');
+    await typeInto(input, 'login');
+    dispatchKey(input, 'ArrowDown');
+    await render({ ...tasks, snapshot: { ...tasks.snapshot, tasks: [rows[2], rows[0]] } });
+    dispatchKey(input, 'Enter');
+    expect(tasks.navigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ params: { task: 'M2-T1' } }));
+    expect(collectElements(env.container, (el) => el.className === 'command-palette__heading')[0].textContent).toBe('本次运行的任务');
+  });
+
+  test.each([['RUNNING', 'build'], ['READY_FOR_FINAL_GATE', 'signoff']])('App lands on the chosen task of a %s run', async (status, stage) => {
+    const env = await mountApp({ hash: `#/run/run-a/${stage}`, runId: 'run-a', runs: [runItem('run-a', status), runItem('run-b', status)], tasks: rows });
+    root = env.root;
+    const workbench = env.find('.guided-workbench');
+    Object.assign(workbench, { querySelector: (selector: string) => workbench.querySelectorAll(selector)[0] ?? null });
+    const options = () => collectElements(env.container, (el) => el.getAttribute('data-palette-option')?.startsWith('task.') === true);
+    async function open(query: string) {
+      await clickPanelControl(env.find('[data-palette-trigger]'));
+      expect(options()).toHaveLength(0);
+      await typeInto(env.find('[data-palette-input]'), query);
+    }
+    for (const id of ['M1-T2', 'M2-T1']) {
+      await open(id);
+      expect(options()).toHaveLength(1);
+      await act(async () => { dispatchKey(env.find('[data-palette-input]'), 'Enter'); });
+      expect(env.palette()).toHaveLength(0);
+      expect(window.location.hash).toBe(`#/run/run-a/${stage}`);
+      if (stage === 'signoff') expect(env.find('.node-detail-drawer').textContent).toContain(id);
+      else expect(assistantStore.getSnapshot().view).toMatchObject({ run_id: 'run-a', task_id: id });
+    }
+
+    // Settings covers the run. While the next run loads, the previous run's tasks are gone.
+    vi.mocked(BatonApiClient.prototype.getRun).mockReturnValue(new Promise(() => {}));
+    for (const destination of ['settings.notifications', 'run.run-b']) {
+      await open(destination === 'run.run-b' ? 'run-b' : 'notifications');
+      await clickPanelControl(env.find(`[data-palette-option="${destination}"]`));
+      await open('M1');
+      expect(options()).toHaveLength(0);
+      dispatchKey(env.find('[data-palette-input]'), 'Escape');
+    }
+    expect(window.location.hash).toContain('#/run/run-b/');
   });
 });

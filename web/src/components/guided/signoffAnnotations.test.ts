@@ -11,6 +11,7 @@ import {
   compileLineAnnotations,
   compiledAnnotationsTooLong,
   draftKey,
+  groupAnnotations,
   readDraft,
   sortAnnotations,
   stageAssistantSignoffEdit,
@@ -59,6 +60,16 @@ describe('quote', () => {
       '+line 1\n+line 2\n+line 3\n+line 4\n+line 5\n+line 6\n... (3 more lines)');
     expect(annotationQuote(lines, 'new', 1, 6).split('\n')).toHaveLength(6);
   });
+});
+
+test('groupAnnotations keeps the list of every file whose notes did not change', () => {
+  const [first, second, other] = [note(), note({ id: 'a2' }), note({ id: 'b1', path: 'src/b.py' })];
+  const before = groupAnnotations([first, other, second], new Map());
+  expect([...before]).toEqual([[first.path, [first, second]], ['src/b.py', [other]]]);
+  const after = groupAnnotations([first, other, { ...second, text: 'Changed.' }], before);
+  expect(after.get('src/b.py')).toBe(before.get('src/b.py'));
+  expect(after.get(first.path)?.map(({ text }) => text)).toEqual([first.text, 'Changed.']);
+  expect([...groupAnnotations([first], after).keys()]).toEqual([first.path]);
 });
 
 describe('compileLineAnnotations', () => {
@@ -317,9 +328,7 @@ describe('useSignoffAnnotations', () => {
     expect(controller.annotations).toEqual([]);
     await act(async () => controller.add({ ...draft, text: 'ignored' }));
     expect(controller.annotations).toEqual([]);
-    expect(storage.getItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
-    expect(storage.removeItem).not.toHaveBeenCalled();
+    for (const method of [storage.getItem, storage.setItem, storage.removeItem]) expect(method).not.toHaveBeenCalled();
   });
 
   test('restores a saved draft, saves each change and survives a refresh', async () => {

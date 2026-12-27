@@ -101,18 +101,15 @@ export function summarizeRepairFailures(events: readonly Record<string, unknown>
         if (stopped && Array.isArray(payload.unresolved)) entry.unresolved = [...new Set(issueIds(payload.unresolved))];
         break;
       }
-      case 'failure_retried': {
+      case 'failure_retried':
         // A retry or a hand-back names the nodes it reopens; each starts a new cycle.
-        const reopened = [
-          ...(Array.isArray(payload.task_ids) ? payload.task_ids : []).map((id) => `task:${String(id)}`),
-          ...(Array.isArray(payload.milestone_ids) ? payload.milestone_ids : []).map((id) => `milestone:${String(id)}`),
-        ];
-        for (const nodeKey of reopened) {
-          const entry = nodes[nodeKey];
-          if (entry) Object.assign(entry, { repairsUsed: null, repairLimit: null, stopReason: null });
+        for (const [kind, ids] of [['task', payload.task_ids], ['milestone', payload.milestone_ids]] as const) {
+          for (const id of Array.isArray(ids) ? ids : []) {
+            const entry = nodes[`${kind}:${String(id)}`];
+            if (entry) Object.assign(entry, { repairsUsed: null, repairLimit: null, stopReason: null });
+          }
         }
         break;
-      }
     }
   }
   return { contract, nodes };
@@ -124,24 +121,26 @@ type RunHistoryClient = { getRun?(id: string): Promise<Pick<RunSnapshot, 'events
  * The shown run's repair state. The live snapshot keeps only the latest `LIVE_EVENT_LIMIT` events, which can drop
  * `run_created` (the contract version) and early review events; a full window is then re-read from the run history.
  * Until that read lands the result is `null`, so a repair-contract run never falls back to the legacy batch retry.
+ * The history is only read while `needed`, that is while a panel shows the result.
  */
 export function useRepairSummary(
-  runId: string | null | undefined, events: readonly Record<string, unknown>[], client?: RunHistoryClient,
+  runId: string | null | undefined, events: readonly Record<string, unknown>[], client?: RunHistoryClient, needed = true,
 ): RepairFailureSummary | null | undefined {
   const truncated = Boolean(runId && events.length >= LIVE_EVENT_LIMIT && typeof client?.getRun === 'function');
   const latestEventId = events.at(-1)?.id;
   const live = useMemo(() => (runId && !truncated ? summarizeRepairFailures(events) : undefined), [runId, truncated, events]);
-  const [history, setHistory] = useState<{ runId: string; latestEventId: unknown; summary: RepairFailureSummary }>();
+  const [history, setHistory] = useState<{ client: RunHistoryClient; runId: string; latestEventId: unknown; summary: RepairFailureSummary }>();
+  const current = history?.client === client && history?.runId === runId && history?.latestEventId === latestEventId
+    ? history?.summary ?? null : null;
   useEffect(() => {
-    if (!truncated || !runId || !client?.getRun) return;
+    if (!needed || !truncated || current || !runId || !client?.getRun) return;
     let active = true;
     client.getRun(runId).then((snapshot) => {
-      if (active) setHistory({ runId, latestEventId, summary: summarizeRepairFailures(snapshot.events) });
+      if (active) setHistory({ client, runId, latestEventId, summary: summarizeRepairFailures(snapshot.events) });
     }, () => { /* Keep the legacy-safe absence; the next event retries the read. */ });
     return () => { active = false; };
-  }, [truncated, runId, latestEventId, client]);
-  if (!truncated) return live;
-  return history && history.runId === runId && history.latestEventId === latestEventId ? history.summary : null;
+  }, [needed, truncated, current, runId, latestEventId, client]);
+  return truncated ? current : live;
 }
 
 type HandoffRerun = 'auto' | 'verify' | 'rerun';
@@ -291,11 +290,9 @@ function handoffStatus(handoff: RunHandoffInfo, copy: RecoveryCopy['status']): s
 }
 
 function recoveryError(failure: unknown, copy: RecoveryCopy): RecoveryError {
-  const code = typeof failure === 'object' && failure !== null && 'code' in failure && typeof failure.code === 'string'
-    ? failure.code.toUpperCase() : undefined;
-  if (code && Object.hasOwn(copy.errors, code)) return code as RecoveryError;
-  const status = typeof failure === 'object' && failure !== null && 'status' in failure && typeof failure.status === 'number'
-    ? failure.status : undefined;
+  const { code, status } = Object(failure) as { code?: unknown; status?: unknown };
+  const known = typeof code === 'string' ? code.toUpperCase() : '';
+  if (Object.hasOwn(copy.errors, known)) return known as RecoveryError;
   return status === 400 ? 'INVALID_INPUT' : 'UNCONFIRMED';
 }
 

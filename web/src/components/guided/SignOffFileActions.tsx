@@ -28,7 +28,7 @@ export function useOpenPath(onOpenPath?: (options: OpenOptions) => Promise<unkno
 
 /** One changed file's open and reveal buttons. The page shows `openFailed` itself, once for all files. */
 export function SignOffFileActions({ path, locale, opener, className }: {
-  path: string; locale: Locale; opener: ReturnType<typeof useOpenPath>; className?: string;
+  path: string; locale: Locale; opener: Pick<ReturnType<typeof useOpenPath>, 'opening' | 'open'>; className?: string;
 }) {
   const copy = MESSAGES[locale].guided.signOff;
   return (

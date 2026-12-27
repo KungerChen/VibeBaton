@@ -1414,13 +1414,14 @@ function paletteMessages(locale: Locale) {
   const separator = text(': ', '：');
   return {
     open: text('Command palette', '命令面板'),
-    placeholder: text('Search places, runs, switches or terms', '搜索页面、运行、开关或术语'),
+    placeholder: text('Search places, tasks, runs, switches or terms', '搜索页面、任务、运行、开关或术语'),
     results: text('Results', '结果'),
     empty: text('Nothing matches.', '没有匹配项。'),
     groups: {
       inbox: text('Waiting for you', '待处理'),
       navigation: text('Go to', '前往'),
       switches: text('Switches', '开关'),
+      tasks: text('Tasks in this run', '本次运行的任务'),
       runs: text('Recent runs', '最近运行'),
       terms: text('Glossary terms', '术语'),
       settings: text('Settings', '设置项'),
@@ -3393,10 +3394,8 @@ function messages(locale: Locale) {
         /** The code changes of the run on the sign-off page, and line notes on them. */
         diff: {
           title: text('Code changes', '代码改动'),
-          fileCount: (count: number) =>
-            locale === 'en' ? `${count} ${count === 1 ? 'file' : 'files'}` : `${count} 个文件`,
-          lineCounts: (additions: number, deletions: number) =>
-            locale === 'en' ? `${additions} ${additions === 1 ? 'line' : 'lines'} added, ${deletions} ${deletions === 1 ? 'line' : 'lines'} removed` : `增加 ${additions} 行，删除 ${deletions} 行`,
+          fileCount: (count: number) => text(`${count} ${count === 1 ? 'file' : 'files'}`, `${count} 个文件`),
+          lineCounts: (additions: number, deletions: number) => text(`${additions} ${additions === 1 ? 'line' : 'lines'} added, ${deletions} ${deletions === 1 ? 'line' : 'lines'} removed`, `增加 ${additions} 行，删除 ${deletions} 行`),
           noChanges: text('This run made no code changes.', '本轮没有代码改动。'),
           unavailable: {
             legacy_run: text('This run was started by an older version, so its code changes cannot be shown here.', '本次运行由旧版本发起，暂不支持在此展示代码改动。'),
@@ -3407,24 +3406,22 @@ function messages(locale: Locale) {
           viewLabel: text('View', '查看方式'),
           viewPriority: text('By priority', '按优先级'),
           viewTask: text('By task', '按任务'),
+          locate: text('Find a file by path', '按路径查找文件'),
+          locateClear: text('Clear', '清除'),
+          locateCount: (count: number, shown: number) => count === 0 ? text('No files match.', '没有匹配的文件。')
+            : locale === 'en' ? `${count} ${count === 1 ? 'file matches' : 'files match'}${count > shown ? `, first ${shown} listed` : ''}. Press Enter to go to the first.`
+              : `匹配 ${count} 个文件${count > shown ? `，列出前 ${shown} 个` : ''}。按回车跳到第一个。`,
           /** `title` may be empty; then only the ID shows. The same holds for the reasons below. */
-          milestoneHeading: (milestoneId: string, title: string) =>
-            locale === 'en' ? `Milestone ${planItemEn(milestoneId, title)}` : `里程碑 ${planItemZh(milestoneId, title)}`,
-          taskHeading: (taskId: string, title: string) =>
-            locale === 'en' ? `Task ${planItemEn(taskId, title)}` : `任务 ${planItemZh(taskId, title)}`,
+          milestoneHeading: (milestoneId: string, title: string) => text(`Milestone ${planItemEn(milestoneId, title)}`, `里程碑 ${planItemZh(milestoneId, title)}`),
+          taskHeading: (taskId: string, title: string) => text(`Task ${planItemEn(taskId, title)}`, `任务 ${planItemZh(taskId, title)}`),
           milestoneFixes: text('Milestone fixes', '里程碑修复'),
           otherChanges: text('Other changes', '其他改动'),
           reasons: {
-            reviewFlaggedTask: (taskId: string, title: string) =>
-              locale === 'en' ? `Flagged in review: task ${planItemEn(taskId, title)}` : `评审标记：任务 ${planItemZh(taskId, title)}`,
-            reviewFlaggedMilestone: (milestoneId: string, title: string) =>
-              locale === 'en' ? `Flagged in review: milestone ${planItemEn(milestoneId, title)}` : `评审标记：里程碑 ${planItemZh(milestoneId, title)}`,
-            reworkedTask: (taskId: string, title: string) =>
-              locale === 'en' ? `Reworked: task ${planItemEn(taskId, title)}` : `返修：任务 ${planItemZh(taskId, title)}`,
-            reworkedMilestone: (milestoneId: string, round: number, title: string) =>
-              locale === 'en' ? `Reworked: milestone ${planItemEn(milestoneId, title)}, round ${round}` : `返修：里程碑 ${planItemZh(milestoneId, title)}，第 ${round} 轮`,
-            coreTask: (taskId: string, title: string) =>
-              locale === 'en' ? `Core task: ${planItemEn(taskId, title)}` : `核心任务：${planItemZh(taskId, title)}`,
+            reviewFlaggedTask: (taskId: string, title: string) => text(`Flagged in review: task ${planItemEn(taskId, title)}`, `评审标记：任务 ${planItemZh(taskId, title)}`),
+            reviewFlaggedMilestone: (milestoneId: string, title: string) => text(`Flagged in review: milestone ${planItemEn(milestoneId, title)}`, `评审标记：里程碑 ${planItemZh(milestoneId, title)}`),
+            reworkedTask: (taskId: string, title: string) => text(`Reworked: task ${planItemEn(taskId, title)}`, `返修：任务 ${planItemZh(taskId, title)}`),
+            reworkedMilestone: (milestoneId: string, round: number, title: string) => text(`Reworked: milestone ${planItemEn(milestoneId, title)}, round ${round}`, `返修：里程碑 ${planItemZh(milestoneId, title)}，第 ${round} 轮`),
+            coreTask: (taskId: string, title: string) => text(`Core task: ${planItemEn(taskId, title)}`, `核心任务：${planItemZh(taskId, title)}`),
             docs: text('Docs or generated', '文档或生成文件'),
             test: text('Tests', '测试'),
             routine: text('Routine', '常规改动'),
@@ -3437,40 +3434,31 @@ function messages(locale: Locale) {
           loadFailed: text('Could not load changes for this file.', '无法加载该文件的改动。'),
           retry: text('Try again', '重试'),
           truncated: text('This file is too long. Only the first part is shown.', '该文件较长，仅展示前段内容。'),
+          linesLoading: (count: number) => text(`${count} lines, still loading the rest...`, `共 ${count} 行，正在加载其余内容…`),
+          linesShown: (count: number) => text(`${count} lines shown.`, `已显示 ${count} 行。`),
           lineClipped: text('line too long, clipped', '此行过长，已截断'),
-          annotateLineNew: (line: number) =>
-            locale === 'en' ? `Add a note on line ${line} (after the change)` : `为改后第 ${line} 行添加批注`,
-          annotateLineOld: (line: number) =>
-            locale === 'en' ? `Add a note on line ${line} (before the change)` : `为改前第 ${line} 行添加批注`,
+          annotateLine: (side: 'new' | 'old', line: number) => text(`Add a note on line ${line} (${side === 'new' ? 'after' : 'before'} the change)`, `为${side === 'new' ? '改后' : '改前'}第 ${line} 行添加批注`),
           /** Read out on a line that a note covers. */
           lineAnnotated: text('Has a note', '该行已有批注'),
-          rangeNew: (start: number, end: number) =>
-            locale === 'en' ? `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (after the change)` : `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改后）`,
-          rangeOld: (start: number, end: number) =>
-            locale === 'en' ? `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (before the change)` : `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（改前）`,
+          range: (side: 'new' | 'old', start: number, end: number) => text(`${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (${side === 'new' ? 'after' : 'before'} the change)`,
+            `${start === end ? `第 ${start} 行` : `第 ${start}-${end} 行`}（${side === 'new' ? '改后' : '改前'}）`),
           noteLabel: text('Your note', '批注'),
           save: text('Save note', '保存批注'),
           cancel: text('Cancel', '取消'),
           edit: text('Edit', '编辑'),
           remove: text('Delete', '删除'),
-          charCount: (count: number, limit: number) =>
-            locale === 'en' ? `${count}/${limit} characters` : `${count}/${limit} 个字符`,
-          notesTitle: (count: number) =>
-            locale === 'en' ? `Line notes (${count})` : `逐行批注（${count}）`,
+          charCount: (count: number, limit: number) => text(`${count}/${limit} characters`, `${count}/${limit} 个字符`),
+          notesTitle: (count: number) => text(`Line notes (${count})`, `逐行批注（${count}）`),
           notesHint: text('Click a line number to add a note. To select multiple lines, hold Shift and click another line number in the same column (before or after) within the same change block.', '点击行号添加批注，按住 Shift 点击同侧另一行号可多选。'),
           /** In the action bar next to the note count: approving does not send the notes. */
           notesApproveHint: text('Notes are sent only with a change request. Approving does not include them.', '批注仅在要求修改时随意见提交，批准合并时不会附带。'),
           noteOptional: text('Describe the overall change (optional when you have line notes)', '填写总体修改意见（已有批注时可选）'),
           /** In the open revise box: the line notes are sent along with the change request. */
-          notesIncluded: (count: number) =>
-            locale === 'en' ? `Your ${count} line ${count === 1 ? 'note' : 'notes'} will be sent with this change request.` : `已附带 ${count} 条逐行批注，将随修改意见一同提交。`,
+          notesIncluded: (count: number) => text(`Your ${count} line ${count === 1 ? 'note' : 'notes'} will be sent with this change request.`, `已附带 ${count} 条逐行批注，将随修改意见一同提交。`),
           storageUnavailable: text('Cannot save locally. Unsubmitted notes will be lost if you refresh or close this page.', '无法暂存到本机，刷新或关闭页面后未提交的批注会丢失。'),
-          limitCount: (limit: number) =>
-            locale === 'en' ? `You have reached the ${limit}-note limit. Delete a note before adding another.` : `批注已达 ${limit} 条上限，请先删除一条再添加。`,
-          limitText: (limit: number) =>
-            locale === 'en' ? `A note can be at most ${limit} characters.` : `一条批注最多 ${limit} 个字符。`,
-          limitCompiled: (limit: number) =>
-            locale === 'en' ? `All notes together exceed ${limit} characters, so the change request cannot be sent. Shorten or delete some notes.` : `全部批注总计超过 ${limit} 个字符，请精简后再提交。`,
+          limitCount: (limit: number) => text(`You have reached the ${limit}-note limit. Delete a note before adding another.`, `批注已达 ${limit} 条上限，请先删除一条再添加。`),
+          limitText: (limit: number) => text(`A note can be at most ${limit} characters.`, `一条批注最多 ${limit} 个字符。`),
+          limitCompiled: (limit: number) => text(`All notes together exceed ${limit} characters, so the change request cannot be sent. Shorten or delete some notes.`, `全部批注总计超过 ${limit} 个字符，请精简后再提交。`),
         },
       },
       errors: {

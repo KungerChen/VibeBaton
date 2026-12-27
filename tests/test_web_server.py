@@ -187,6 +187,11 @@ class WebServerTestCase(unittest.TestCase):
     ) -> tuple[int, HTTPMessage, Any]:
         return self._send_raw_json(path, json.dumps(payload).encode("utf-8"), method)
 
+    def _ok(self, response: tuple[int, HTTPMessage, Any]) -> Any:
+        status, _, body = response
+        self.assertEqual(status, 200)
+        return body
+
     def _send_raw_json(
         self, path: str, payload: bytes, method: str = "POST"
     ) -> tuple[int, HTTPMessage, Any]:
@@ -314,8 +319,7 @@ class TestWebApi(WebServerTestCase):
         self.assertEqual(set(role["fallback"][0]), {"provider", "model"})
 
     def test_lists_eight_presets_with_graphs_and_validation(self) -> None:
-        status, _, body = self.get("/api/presets")
-        self.assertEqual(status, 200)
+        body = self._ok(self.get("/api/presets"))
         self.assertCountEqual([row["id"] for row in body["presets"]], PRESET_IDS)
         for row in body["presets"]:
             with self.subTest(preset_id=row["id"]):
@@ -343,11 +347,9 @@ class TestWebApi(WebServerTestCase):
             credentials.probe_role_or_provider, health_checker=Mock(return_value=(True, "Logged in")),
         )
 
-        status, _, presets = self.get("/api/presets")
-        self.assertEqual(status, 200)
+        presets = self._ok(self.get("/api/presets"))
         presets_by_id = {row["id"]: row for row in presets["presets"]}
-        status, _, config = self.get("/api/config/roles")
-        self.assertEqual(status, 200)
+        config = self._ok(self.get("/api/config/roles"))
 
         cases = (
             ("claude_sub", "claude_only_3tier", "tactical_planner"),
@@ -363,8 +365,7 @@ class TestWebApi(WebServerTestCase):
                 for row in catalog:
                     self.assertIs(row["ready"], True, row)
 
-                status, _, doctor = self.send_json("/api/doctor/role", {"role": role})
-                self.assertEqual(status, 200)
+                doctor = self._ok(self.send_json("/api/doctor/role", {"role": role}))
                 self.assertEqual(doctor["provider"], provider)
                 self.assertIs(doctor["ok"], True)
                 self.assertEqual(doctor["install_hint"], "")
@@ -401,8 +402,7 @@ class TestWebApi(WebServerTestCase):
             self.assertEqual(probe.call_count, 16)
 
     def test_flagship_preset_details(self) -> None:
-        status, _, body = self.get("/api/presets/flagship_4tier")
-        self.assertEqual(status, 200)
+        body = self._ok(self.get("/api/presets/flagship_4tier"))
         self.assertEqual(body["preset"]["id"], "flagship_4tier")
         self.assertEqual(body["graph"]["id"], "flagship_4tier")
         validation = body["validation"]
@@ -420,16 +420,14 @@ class TestWebApi(WebServerTestCase):
         graph = _graph_payload()
         for payload in ({"graph": graph}, {"graph_json": json.dumps(graph)}):
             with self.subTest(payload=payload):
-                status, _, body = self.send_json("/api/graph/validate", payload)
-                self.assertEqual(status, 200)
+                body = self._ok(self.send_json("/api/graph/validate", payload))
                 self.assertEqual(
                     body,
                     {"valid": True, "errors": [], "warnings": [], "entry_nodes": ["worker"], "has_cycles": False},
                 )
 
     def test_validate_reports_unbounded_cycle(self) -> None:
-        status, _, body = self.send_json("/api/graph/validate", {"graph": _unbounded_cycle()})
-        self.assertEqual(status, 200)
+        body = self._ok(self.send_json("/api/graph/validate", {"graph": _unbounded_cycle()}))
         self.assertIs(body["valid"], False)
         self.assertIs(body["has_cycles"], True)
         self.assertTrue(any("Unbounded cycle" in error for error in body["errors"]), body)
@@ -482,13 +480,11 @@ class TestWebApi(WebServerTestCase):
         graph["edges"].append({"id": "pass", "source": "gate", "sourceHandle": "pass", "target": "final"})
         for field, value in {"graph": graph, "graph_json": json.dumps(graph)}.items():
             with self.subTest(field=field):
-                status, _, body = self.send_json("/api/graph/validate", {field: value})
-                self.assertEqual(status, 200)
+                body = self._ok(self.send_json("/api/graph/validate", {field: value}))
                 self.assertIs(body["valid"], True, body)
                 self.assertIs(body["has_cycles"], True)
 
-        status, _, body = self.send_json("/api/graph/simulate", {"graph": graph, "scenario": "gate_retry"})
-        self.assertEqual(status, 200)
+        body = self._ok(self.send_json("/api/graph/simulate", {"graph": graph, "scenario": "gate_retry"}))
         self.assertEqual(body["status"], "completed")
         self.assertEqual(body["visited_nodes"], ["worker", "gate", "worker", "gate", "final"])
 
@@ -889,8 +885,7 @@ class TestRoleConfigApi(WebServerTestCase):
             ({"model": "codex_sub:gpt-6.2-sol@ultra"}, "codex_sub", "codex_sub:gpt-6.2-sol@high"),
         ):
             with self.subTest(payload=payload):
-                status, _, result = self.send_json(path, payload, method="PUT")
-                self.assertEqual(status, 200)
+                result = self._ok(self.send_json(path, payload, method="PUT"))
                 self.assertEqual((result["role"]["provider"], result["role"]["model"]), (provider, model))
                 saved = HotReloadConfig(self.config_path).current.roles["bulk_worker"]
                 self.assertEqual((saved.provider, saved.model), (provider, model))
@@ -898,8 +893,7 @@ class TestRoleConfigApi(WebServerTestCase):
     def test_put_keeps_a_custom_model_and_its_unverified_effort(self) -> None:
         path = "/api/config/roles/bulk_worker"
         model = "custom/model@provider-specific"
-        status, _, result = self.send_json(path, {"model": f" {model} "}, method="PUT")
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json(path, {"model": f" {model} "}, method="PUT"))
         self.assertEqual(result["role"]["model"], model)
         self.assertEqual(HotReloadConfig(self.config_path).current.roles["bulk_worker"].model, model)
 
@@ -930,8 +924,7 @@ class TestExampleConfigApi(WebServerTestCase):
         self.assertEqual(initial["config_path"], str(self.example_path))
 
         updates = {"provider": "host_native", "model": 'local-"model"#1 🚀'}
-        status, _, result = self.send_json("/api/config/roles/bulk_worker", updates, method="PUT")
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json("/api/config/roles/bulk_worker", updates, method="PUT"))
         self.assertEqual(result["config_path"], str(self.config_path))
         self.assertEqual(result["role"], {**initial["roles"]["bulk_worker"], **updates})
         self.assertIn(b"# VibeBaton Configuration", self.config_path.read_bytes())
@@ -1031,8 +1024,7 @@ class TestDoctorApi(WebServerTestCase):
     def test_doctor_accepts_a_role_or_a_provider_and_reports_probe_failure(self) -> None:
         for request in ({"role": "tactical_planner"}, {"provider": "claude_sub"}):
             with self.subTest(request=request):
-                status, _, result = self.send_json("/api/doctor/role", request)
-                self.assertEqual(status, 200)
+                result = self._ok(self.send_json("/api/doctor/role", request))
                 self.assertEqual(result, {
                     "ok": False,
                     "provider": "claude_sub",
@@ -1096,8 +1088,7 @@ class TestCredentialsApi(WebServerTestCase):
             "OPENAI_API_KEY": raw, "OPENCODE_API_KEY": raw,
         })
 
-        status, _, cleared = self.send_json("/api/credentials", {"OPENCODE_API_KEY": ""})
-        self.assertEqual(status, 200)
+        cleared = self._ok(self.send_json("/api/credentials", {"OPENCODE_API_KEY": ""}))
         self.assertIn({
             "provider_key": "OPENCODE_API_KEY", "configured": False, "source": "none", "masked": "",
         }, cleared)
@@ -1148,8 +1139,7 @@ class TestCredentialsApi(WebServerTestCase):
 
         fp = "run-123|ready_for_final_gate|||99.5"
         for _ in range(2):
-            post_status, _, post_body = self.send_json("/api/attention/dismiss", {"fingerprint": fp})
-            self.assertEqual(post_status, 200)
+            post_body = self._ok(self.send_json("/api/attention/dismiss", {"fingerprint": fp}))
             self.assertEqual(post_body, {"fingerprints": [fp]})
 
         get_status, _, get_body = self._request(Request(self.base + "/api/attention/dismissed"))
@@ -1302,8 +1292,7 @@ class TestCredentialsApi(WebServerTestCase):
     def test_forced_model_sync_refreshes_subscription_cli_lists(self) -> None:
         self.server.pricing_fetcher = lambda _url, _timeout: {"gpt-7.1": {"litellm_provider": "openai", "mode": "chat"}}
         self.server.cli_model_probe = lambda: {"gemini_sub": {"gemini-2.5-pro": []}}
-        status, _, body = self.send_json("/api/models/catalog/sync", {"force": True})
-        self.assertEqual(status, 200)
+        body = self._ok(self.send_json("/api/models/catalog/sync", {"force": True}))
         self.assertTrue(body["ok"])
         gemini_sub = [m["id"] for m in body["catalog"]["models"] if "gemini_sub" in m["providers"]]
         self.assertEqual(gemini_sub, ["gemini-2.5-pro"])
@@ -1360,8 +1349,7 @@ class TestRFCApi(WebServerTestCase):
         self.assertEqual(set(generated), {"rfc_markdown", "readiness"})
         for value in request.values():
             self.assertIn(value, generated["rfc_markdown"])
-        status, _, readiness = self.send_json("/api/rfc/check", {"rfc_markdown": generated["rfc_markdown"]})
-        self.assertEqual(status, 200)
+        readiness = self._ok(self.send_json("/api/rfc/check", {"rfc_markdown": generated["rfc_markdown"]}))
         self.assertEqual(readiness, generated["readiness"])
         self.assertEqual(readiness, {
             "score": 100,
@@ -1372,13 +1360,11 @@ class TestRFCApi(WebServerTestCase):
         })
 
     def test_rfc_routes_accept_incomplete_drafts_and_goal_only_brainstorms(self) -> None:
-        status, _, result = self.send_json("/api/rfc/check", {"rfc_markdown": "# Draft\n\nTODO"})
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json("/api/rfc/check", {"rfc_markdown": "# Draft\n\nTODO"}))
         self.assertIs(result["safe_for_overnight"], False)
         self.assertEqual(result["missing_sections"], ["goal", "constraints", "acceptance"])
 
-        status, _, result = self.send_json("/api/rfc/brainstorm", {"goal": "Add tests"})
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json("/api/rfc/brainstorm", {"goal": "Add tests"}))
         self.assertIn("Add tests", result["rfc_markdown"])
         self.assertIs(result["readiness"]["safe_for_overnight"], False)
 
@@ -1437,9 +1423,13 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual((result["status"], result["daemon_pid"]), ("STARTED", 4242))
         return result["run_id"]
 
+    def _register_milestone(self, run_id: str, *tasks: TaskSpec) -> None:
+        self.server.store.register_plan(run_id, PlanDAG(rfc_version="1.0", complexity_tier="simple", milestones=[
+            MilestoneSpec(id="M1", title="Milestone 1", tasks=list(tasks)),
+        ]))
+
     def test_latest_has_an_empty_snapshot_before_the_first_run(self) -> None:
-        status, _, snapshot = self.get("/api/runs/latest")
-        self.assertEqual(status, 200)
+        snapshot = self._ok(self.get("/api/runs/latest"))
         self.assertEqual(
             snapshot,
             {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
@@ -1451,8 +1441,7 @@ class TestRunApi(WebServerTestCase):
         run_id = self._start_run(mode="interactive", model_overrides=overrides)
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
 
-        status, _, snapshot = self.get(f"/api/runs/{run_id}")
-        self.assertEqual(status, 200)
+        snapshot = self._ok(self.get(f"/api/runs/{run_id}"))
         self.assertEqual(set(snapshot), {
             "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
             "human_interventions", "decision_blocking",
@@ -1553,22 +1542,19 @@ class TestRunApi(WebServerTestCase):
 
     def test_report_returns_battle_report_markdown(self) -> None:
         run_id = self._start_run()
-        status, _, report = self.get(f"/api/runs/{run_id}/report")
-        self.assertEqual(status, 200)
+        report = self._ok(self.get(f"/api/runs/{run_id}/report"))
         self.assertEqual(set(report), {"run_id", "battle_report_markdown"})
         self.assertEqual(report["run_id"], run_id)
         self.assertTrue(report["battle_report_markdown"].startswith("# VibeBaton Run Report"))
 
-        status_zh, _, report_zh = self.get(f"/api/runs/{run_id}/report?lang=zh")
-        self.assertEqual(status_zh, 200)
+        report_zh = self._ok(self.get(f"/api/runs/{run_id}/report?lang=zh"))
         self.assertIn("# VibeBaton 运行战报", report_zh["battle_report_markdown"])
         self.assertIn("## 效率与防线战绩", report_zh["battle_report_markdown"])
 
     def test_list_runs_returns_recent_runs_with_counts_and_elapsed(self) -> None:
         first = self._start_run()
         second = self._start_run()
-        status, _, payload = self.get("/api/runs")
-        self.assertEqual(status, 200)
+        payload = self._ok(self.get("/api/runs"))
         ids = [row["id"] for row in payload["runs"]]
         self.assertIn(first, ids)
         self.assertIn(second, ids)
@@ -1583,16 +1569,14 @@ class TestRunApi(WebServerTestCase):
         run_path = f"/api/runs/{run_id}"
         path = f"{run_path}/control"
 
-        status, _, response = self.send_json(path, {"action": "pause"})
-        self.assertEqual(status, 200)
+        response = self._ok(self.send_json(path, {"action": "pause"}))
         self.assertEqual(response, {"run_id": run_id, "status": "PAUSED"})
         self.assertEqual(self.spawn_calls, [])
         _, _, snapshot = self.get(run_path)
         self.assertEqual(snapshot["run"]["status"], "PAUSED")
         self.assertEqual(snapshot["events"][-1]["kind"], "run_paused")
 
-        status, _, response = self.send_json(path, {"action": "resume"})
-        self.assertEqual(status, 200)
+        response = self._ok(self.send_json(path, {"action": "resume"}))
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
         self.assertEqual(response, {"run_id": run_id, "status": "RUNNING", "daemon_pid": 4242})
         _, _, snapshot = self.get(run_path)
@@ -1631,8 +1615,7 @@ class TestRunApi(WebServerTestCase):
             ["run_resumed", "daemon_spawn_failed"],
         )
 
-        status, _, response = self.send_json(path, {"action": "resume"})
-        self.assertEqual(status, 200)
+        response = self._ok(self.send_json(path, {"action": "resume"}))
         self.assertEqual(response, {"run_id": run_id, "status": "RUNNING", "daemon_pid": 4242})
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
 
@@ -1640,11 +1623,7 @@ class TestRunApi(WebServerTestCase):
         run_id = self._start_run()
         self.spawn_calls.clear()
         store = StateStore(self.repo / ".baton" / "state.sqlite")
-        store.register_plan(run_id, PlanDAG(rfc_version="1.0", complexity_tier="simple", milestones=[
-            MilestoneSpec(id="M1", title="Milestone 1", tasks=[
-                TaskSpec(id="M1-T1", title="Done"), TaskSpec(id="M1-T2", title="Broken"),
-            ]),
-        ]))
+        self._register_milestone(run_id, TaskSpec(id="M1-T1", title="Done"), TaskSpec(id="M1-T2", title="Broken"))
         store.update_task(run_id, "M1-T1", status=TaskStatus.PASSED)
         store.update_task(run_id, "M1-T2", status=TaskStatus.FAILED, attempts=3, self_heal_count=2,
                           review_reject_count=1, last_error="Gate timed out")
@@ -1652,8 +1631,7 @@ class TestRunApi(WebServerTestCase):
         store.update_run_status(run_id, RunStatus.FAILED, summary="Milestone M1 failed.")
         path = f"/api/runs/{run_id}/retry"
 
-        status, _, response = self.send_json(path, {})
-        self.assertEqual(status, 200)
+        response = self._ok(self.send_json(path, {}))
         self.assertEqual(response, {"run_id": run_id, "status": "RUNNING", "retried_tasks": ["M1-T2"],
                                     "daemon_pid": 4242})
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
@@ -1692,8 +1670,7 @@ class TestRunApi(WebServerTestCase):
             with self.subTest(decision=decision):
                 store.update_run_status(run_id, RunStatus.WAITING_HUMAN)
                 note = f"Human chose {decision}"
-                status, _, response = self.send_json(path, {"decision": decision, "note": note})
-                self.assertEqual(status, 200)
+                response = self._ok(self.send_json(path, {"decision": decision, "note": note}))
                 self.assertEqual(response, {"run_id": run_id, "decision": decision, "daemon_pid": pid})
                 _, _, snapshot = self.get(f"/api/runs/{run_id}")
                 self.assertEqual(snapshot["run"]["status"], expected)
@@ -1821,20 +1798,7 @@ class TestRunApi(WebServerTestCase):
     def test_live_stream_emits_on_task_status_and_quota_change_without_tick_churn(self) -> None:
         run_id = self._start_run()
         store = StateStore(self.repo / ".baton" / "state.sqlite")
-        store.register_plan(
-            run_id,
-            PlanDAG(
-                rfc_version="1.0",
-                complexity_tier="simple",
-                milestones=[
-                    MilestoneSpec(
-                        id="M1",
-                        title="Milestone 1",
-                        tasks=[TaskSpec(id="M1-T1", title="Build widget")],
-                    )
-                ],
-            ),
-        )
+        self._register_milestone(run_id, TaskSpec(id="M1-T1", title="Build widget"))
 
         with urlopen(self.base + "/api/runs/stream", timeout=5) as stream:
             event, initial = self._read_sse_frame(stream)

@@ -94,6 +94,8 @@ const STAGE_TERMS = {
 /** Sign-off is only actionable once the backend accepts `/finalize` (or the run already landed). */
 const SIGNOFF_RUN_STATUSES = new Set(['READY_FOR_FINAL_GATE', 'COMPLETED']);
 const NO_EVENTS: readonly Record<string, unknown>[] = [];
+/** Event kinds that `derive_handoffs` and `gate_receipts` in evidence.py never read. Any other kind reads them again. */
+const HANDOFF_PROGRESS = new Set<unknown>(['progress', 'gate_command_claimed', 'gate_started']);
 /** Matches the task node ids produced by `buildLiveRunGraph`. */
 const LIVE_TASK_NODE_PREFIX = 'live-task-';
 const LIVE_MILESTONE_NODE_PREFIX = 'live-ms-';
@@ -821,6 +823,12 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
   onToast?: (message: string, kind?: 'ok' | 'warn' | 'err', options?: ToastOptions) => void;
 }
 
+type OptionalRunCall = 'getRunGateLog' | 'getRunLiveOutput' | 'getRunEvidence' | 'translateRunTexts' | 'getRunApproval' | 'getRunPanelTrace';
+/** One run call of this client; undefined when an older client does not have it. */
+function optionalCall<K extends OptionalRunCall>(client: BatonApiClient, name: K) {
+  return typeof client[name] === 'function' ? client[name].bind(client) as BatonApiClient[K] : undefined;
+}
+
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 const GuidedSignOffPanel = lazy(() => import('./GuidedSignOffPanel').then(({ GuidedSignOffPanel }) => ({ default: GuidedSignOffPanel })));
 // A canvas that cannot load must not take the drawer, the dock and the pending decision down with it.
@@ -886,7 +894,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   useEffect(() => {
     onSelectedTaskChange?.(shownRunId ?? null, detailTaskId);
   }, [detailTaskId, shownRunId, onSelectedTaskChange]);
-  const [handoffs, setHandoffs] = useState<{ runId: string; list: RunHandoff[]; receipts: GateReceipt[] } | null>(null);
+  const [handoffs, setHandoffs] = useState<{ client: BatonApiClient; runId: string; list: RunHandoff[]; receipts: GateReceipt[] } | null>(null);
+  const handoffsRead = useRef<{ client: BatonApiClient; scope: string; eventId: number } | null>(null);
   const [handoffsFailed, setHandoffsFailed] = useState(false);
   const [handoffsAttempt, setHandoffsAttempt] = useState(0);
   const [resolvedDecisionKey, setResolvedDecisionKey] = useState<string | null>(null);
@@ -1086,7 +1095,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   // Only the shown run's own snapshot is shown; another run's snapshot never stands in for it.
   const snapshot = shownRunId && runIdOf(liveSnapshot) === shownRunId ? liveSnapshot : null;
-  const repairSummary = useRepairSummary(shownRunId, snapshot?.events ?? NO_EVENTS, runClient);
   const topQuotas = snapshot ? snapshot.quotas : healthQuotas;
   const hasActiveTopQuotas = activeProviderQuotas(topQuotas, Math.floor(Date.now() / 1000)).length > 0;
   const localQuotaClock = useLiveClock(liveNowSec === undefined && hasActiveTopQuotas, snapshot?.telemetry?.server_now);
@@ -1349,6 +1357,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const closeRecovery = () => setRecovery({ key: recoveryKey, open: false });
   const recoveryOpen = active && shownStep === 'live' && recovery?.key === recoveryKey && recovery.open && !stale && !isArchived && !workspaceSwitchPending;
   useEffect(() => { setRecovery(undefined); }, [recoveryKey, active, isArchived]);
+  // Sign-off stays mounted while it looks back on an earlier stage.
+  const repairSummary = useRepairSummary(shownRunId, snapshot?.events ?? NO_EVENTS, runClient,
+    failedDecisionOpen || recoveryOpen || runStep === 'signoff');
   const [providerConcurrency, setProviderConcurrency] = useState<Record<string, number> | undefined>();
   const showsLiveCanvas = shownStep === 'live';
   // One roles read serves both the limit-pause resume label and the canvas parallel-workers badge.
@@ -1386,18 +1397,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
   const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)
     ? selectedNode.id.slice(LIVE_MILESTONE_NODE_PREFIX.length) || null : null;
-  const loadGateLog = useMemo(
-    () => typeof runClient.getRunGateLog === 'function'
-      ? (id: string, key: string) => runClient.getRunGateLog(id, key) : undefined,
-    [runClient],
-  );
+  const loadGateLog = useMemo(() => optionalCall(runClient, 'getRunGateLog'), [runClient]);
   // An older client has no live output; the drawers and the dock then stay as they were.
-  const loadLiveOutput = useMemo(
-    () => typeof runClient.getRunLiveOutput === 'function'
-      ? (id: string, query: { target?: string; call?: number; offset: number; raw: boolean }) => runClient.getRunLiveOutput(id, query)
-      : undefined,
-    [runClient],
-  );
+  const loadLiveOutput = useMemo(() => optionalCall(runClient, 'getRunLiveOutput'), [runClient]);
   const loadArtifact = useCallback(
     (key: string) => runClient.getRunArtifact(shownRunId ?? '', key),
     [runClient, shownRunId],
@@ -1414,8 +1416,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const planSignoffAside = runDecision?.record?.decision_kind === 'plan_signoff' && relaySelection !== null;
   const owner = drawerOwner(decisionOpen || (runDecisionOpen && !planSignoffAside) || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
-  const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
-  const receipts = handoffs?.runId === shownRunId ? handoffs.receipts : null;
+  const shownHandoffs = handoffs?.client === runClient && handoffs.runId === shownRunId ? handoffs : null;
+  const handoffList = shownHandoffs?.list ?? null;
+  const receipts = shownHandoffs?.receipts ?? null;
   const lastEventId = snapshot?.events[snapshot.events.length - 1]?.id;
   const runStatus = snapshot?.run?.status;
   const panelEventCount = snapshot?.events.reduce(
@@ -1437,15 +1440,27 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }, [shownRunId, liveSnapshotRunId, syncStatus, onSelectRun]);
 
   // Read the handoffs (and with them the run's gate receipts for the dock) again whenever the run, its latest
-  // event or its status changes; late answers are dropped.
+  // event or its status changes; late answers are dropped. A finished read also covers plain progress after it.
   useEffect(() => {
-    if ((shownStep !== 'live' && shownStep !== 'signoff') || !shownRunId || !hasSnapshot
+    const last = handoffsRead.current;
+    handoffsRead.current = null;
+    if ((shownStep !== 'live' && shownStep !== 'signoff') || !shownRunId || !snapshot
       || typeof runClient.getRunHandoffs !== 'function') return;
+    // Handoffs also carry task and milestone fields, which can change without an event.
+    const read = { client: runClient, eventId: Number(lastEventId), scope: JSON.stringify(
+      [shownRunId, shownStep, runStatus, handoffsAttempt, snapshot.tasks, snapshot.milestones]) };
+    if (last?.client === runClient && last.scope === read.scope
+      && snapshot.events.some(({ id }) => id === last.eventId)
+      && snapshot.events.every(({ id, kind }) => Number(id) <= last.eventId || HANDOFF_PROGRESS.has(kind))) {
+      handoffsRead.current = read;
+      return;
+    }
     let active = true;
     runClient.getRunHandoffs(shownRunId).then((response) => {
       if (!active) return;
       // An older server lists no receipts; that is shown as none, never as passed.
-      setHandoffs({ runId: shownRunId, list: response.handoffs, receipts: response.receipts ?? [] });
+      handoffsRead.current = read;
+      setHandoffs({ client: runClient, runId: shownRunId, list: response.handoffs, receipts: response.receipts ?? [] });
       setHandoffsFailed(false);
     }, () => { if (active) setHandoffsFailed(true); });
     return () => { active = false; };
@@ -1777,15 +1792,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     ? runClient.withRunWorkspace(signOffWorkspace) : runClient, [runClient, runStep, signOffWorkspace]);
   const lineageLoader = useCallback((id: string) => loadSignOffLineage(runClient, id, signOffWorkspace),
     [runClient, signOffWorkspace, snapshot?.unattended?.merge_sha]);
-  const evidenceLoader = useMemo(() => typeof runClient.getRunEvidence === 'function'
-    ? (id: string) => runClient.getRunEvidence(id) : undefined, [runClient]);
-  const translationLoader = useMemo(() => typeof runClient.translateRunTexts === 'function'
-    ? (id: string, lang: Locale, texts: string[], mode?: 'plain') => runClient.translateRunTexts(id, lang, texts, mode)
-    : undefined, [runClient]);
-  const approvalLoader = useMemo(() => typeof signOffClient.getRunApproval === 'function'
-    ? (id: string) => signOffClient.getRunApproval(id) : undefined, [signOffClient]);
-  const panelTraceLoader = useMemo(() => typeof runClient.getRunPanelTrace === 'function'
-    ? (id: string) => runClient.getRunPanelTrace(id) : undefined, [runClient]);
+  const evidenceLoader = useMemo(() => optionalCall(runClient, 'getRunEvidence'), [runClient]);
+  const translationLoader = useMemo(() => optionalCall(runClient, 'translateRunTexts'), [runClient]);
+  const approvalLoader = useMemo(() => optionalCall(signOffClient, 'getRunApproval'), [signOffClient]);
+  const panelTraceLoader = useMemo(() => optionalCall(runClient, 'getRunPanelTrace'), [runClient]);
   const panelNodeSelected = Boolean(selectedNode && isPanelNodeId(selectedNode.id));
   useEffect(() => {
     if (!panelNodeSelected || !shownRunId || !panelTraceKey || !panelTraceLoader) return;
@@ -1796,23 +1806,15 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     }
     let active = true;
     setPanelTrace({ key: panelTraceKey, status: 'loading' });
+    const settle = (status: 'ready' | 'error', data?: RunPanelTraceResponse) => {
+      if (!active) return;
+      const settled = { key: panelTraceKey, status, data };
+      panelTraceCache.current.set(panelTraceKey, settled);
+      setPanelTrace(settled);
+    };
     void panelTraceLoader(shownRunId).then(
-      (raw) => {
-        if (!active) return;
-        const ready = {
-          key: panelTraceKey,
-          status: 'ready' as const,
-          data: readPanelTraceResponse(raw, shownRunId),
-        };
-        panelTraceCache.current.set(panelTraceKey, ready);
-        setPanelTrace(ready);
-      },
-      () => {
-        if (!active) return;
-        const failed = { key: panelTraceKey, status: 'error' as const };
-        panelTraceCache.current.set(panelTraceKey, failed);
-        setPanelTrace(failed);
-      },
+      (raw) => settle('ready', readPanelTraceResponse(raw, shownRunId)),
+      () => settle('error'),
     );
     return () => { active = false; };
   }, [panelNodeSelected, panelTraceKey, panelTraceLoader, shownRunId]);
