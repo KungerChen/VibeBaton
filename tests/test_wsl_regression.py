@@ -601,5 +601,5 @@ class NoWindowFlagTests(unittest.TestCase):
     def test_wsl_trial_default_workers_match_linux_cap(self):
         import wsl_trial
 
-        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(14, os.cpu_count() or 14))
+        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(20, os.cpu_count() or 14))
 

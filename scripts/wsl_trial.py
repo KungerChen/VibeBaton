@@ -17,7 +17,7 @@ COMMAND = "python scripts/run_tests_parallel.py"
 MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
 DISTRO = "Ubuntu-24.04"
 BASELINE = "2ee37453"
-DEFAULT_WSL_JOBS = min(14, os.cpu_count() or 14)
+DEFAULT_WSL_JOBS = min(20, os.cpu_count() or 14)
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 # A platform partition can cover the whole inventory. The coordinator already
 # owns the slot. Older checkouts predate the locked_wait entry point.
