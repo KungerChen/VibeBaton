@@ -53,13 +53,36 @@ def _read_run(store: StateStore, run_id: str) -> dict[str, Any] | None:
         return dict(row) if row is not None else None
 
 
-def _failed_milestone(store: StateStore, repo: Path, run_id: str) -> dict[str, Any] | None:
+def _resolve_branch_sha(repo: Path, branch: str) -> str | None:
+    try:
+        return git_ops.resolve_ref_sha(repo, f"refs/heads/{branch}")
+    except git_ops.GitError:
+        return None
+
+
+def _failed_milestone_with_sha(store: StateStore, repo: Path, run_id: str) -> tuple[dict[str, Any], str] | None:
     if not git_ops.is_git_repository(repo):
         return None
     # StateStore returns milestones in idx order.
     milestone = next((m for m in store.get_milestones(run_id) if m["status"] == TaskStatus.FAILED.value), None)
-    if milestone and milestone["branch_name"] and git_ops._branch_exists(repo, milestone["branch_name"]):
-        return milestone
+    if milestone and milestone["branch_name"]:
+        head_sha = _resolve_branch_sha(repo, milestone["branch_name"])
+        if head_sha is not None:
+            return milestone, head_sha
+    return None
+
+
+def _failed_milestone(store: StateStore, repo: Path, run_id: str) -> dict[str, Any] | None:
+    resolved = _failed_milestone_with_sha(store, repo, run_id)
+    return resolved[0] if resolved is not None else None
+
+
+def _worktree_head_sha(fields: list[str] | None) -> str | None:
+    for field in fields or ():
+        if field.startswith("HEAD "):
+            sha = field[5:]
+            if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) and set(sha) != {"0"}:
+                return sha
     return None
 
 
@@ -214,13 +237,13 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
     run = _read_run(store, run_id)
     if run is None or Path(run["repo_path"]).resolve() != repo.resolve() or run["status"] != RunStatus.FAILED.value:
         return None
-    milestone = _failed_milestone(store, repo, run_id)
-    if milestone is None:
+    resolved = _failed_milestone_with_sha(store, repo, run_id)
+    if resolved is None:
         return None
+    milestone, head_sha = resolved
 
     milestone_id, branch_name = milestone["id"], milestone["branch_name"]
     branch_ref = f"refs/heads/{branch_name}"
-    head_sha = git_ops.resolve_ref_sha(repo, branch_ref)
     events = store.get_events(run_id, limit=-1)
     baseline_sha = _baseline_sha(_first_prepared(events, milestone_id), head_sha)
     wt_path, fields, git_dir = _locate_takeover(repo, cfg, run["id"], milestone, events, _linked_worktrees(repo))
@@ -232,13 +255,15 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
         if owner is not None and owner != run["id"]:
             branch_checked_out = False
         else:
-            branch_checked_out = branch_checked_out and git_ops.resolve_ref_sha(wt_path, "HEAD") == head_sha
+            if branch_checked_out:
+                wt_head = _worktree_head_sha(fields)
+                branch_checked_out = (
+                    wt_head if wt_head is not None else git_ops.resolve_ref_sha(wt_path, "HEAD")
+                ) == head_sha
             dirty_files = git_ops.list_uncommitted_files(wt_path)
 
     dev_branch = f"baton/runs/{run_id}" if run["start_sha"] else cfg.daemon.dev_branch
-    dev_sha = (
-        git_ops.resolve_ref_sha(repo, f"refs/heads/{dev_branch}") if git_ops._branch_exists(repo, dev_branch) else None
-    )
+    dev_sha = _resolve_branch_sha(repo, dev_branch)
     is_descendant = dev_sha is None or _is_ancestor(repo, dev_sha, head_sha)
     valid_base = is_descendant and branch_checked_out
     if valid_base and head_sha != baseline_sha:
@@ -293,9 +318,10 @@ def prepare_takeover_worktree(
         if run is None or run["status"] != RunStatus.FAILED.value:
             raise HandoffConflictError("RUN_NOT_FAILED", "Run is not failed.")
         run_id = run["id"]
-        milestone = _failed_milestone(store, repo, run_id) if Path(run["repo_path"]).resolve() == repo.resolve() else None
-        if milestone is None:
+        resolved = _failed_milestone_with_sha(store, repo, run_id) if Path(run["repo_path"]).resolve() == repo.resolve() else None
+        if resolved is None:
             raise HandoffConflictError("HANDOFF_UNAVAILABLE", "No failed milestone branch is available for handoff.")
+        milestone, head_sha = resolved
         milestone_id, branch_name = milestone["id"], milestone["branch_name"]
         branch_ref = f"refs/heads/{branch_name}"
         events = store.get_events(run_id, limit=-1)
@@ -313,7 +339,6 @@ def prepare_takeover_worktree(
                 raise HandoffConflictError(
                     "HANDOFF_UNAVAILABLE", f"Takeover worktree '{wt_path}' belongs to another run.",
                 )
-        head_sha = git_ops.resolve_ref_sha(repo, branch_ref)
         needs_checkout = fields is None or not wt_path.is_dir()
         preset_kwargs = {"worktree_settings": cfg.worktree} if cfg.worktree.explicit else {}
         if needs_checkout:
@@ -473,8 +498,6 @@ def cleanup_takeover_worktrees(
 ) -> None:
     """Release the run's takeover checkouts while retaining their milestone branches."""
     for wt_path, branch_name in _removable_takeovers(store, repo, cfg, run_id, refuse_dirty=refuse_dirty):
-        if refuse_dirty and wt_path.is_dir():
-            _assert_clean(wt_path)
         try:
             options: dict[str, Any] = {"worktree_settings": cfg.worktree} if cfg.worktree.explicit else {}
             if branch_name and not refuse_dirty:

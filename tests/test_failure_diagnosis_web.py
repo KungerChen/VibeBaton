@@ -25,9 +25,10 @@ from typing import Any
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from tests.lineage_fixtures import LineageFixture
+from tests.loopback_http import open_loopback_request
 from tests.readiness_fixtures import all_ready_host
 from tests.timing_diagnostics import Timeline
 from tests.test_failure_diagnosis import EngineCliFake, FailedRun, FakeDiagnostician, ready_probe
@@ -92,9 +93,10 @@ class _ServerCase(unittest.TestCase):
             repo, port=0, config_path=config_path, credentials_path=credentials_dir / "credentials.json",
             provider_probe=ready_probe, **options,
         )
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join, timeout=5)
         self.addCleanup(self.server.shutdown)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
@@ -103,7 +105,7 @@ class _ServerCase(unittest.TestCase):
         request = Request(self.base + path, data=data, method=method,
                           headers={"Content-Type": "application/json"} if data is not None else {})
         try:
-            with urlopen(request, timeout=timeout) as response:
+            with open_loopback_request(request, timeout=timeout) as response:
                 return response.status, json.loads(response.read())
         except HTTPError as exc:
             return exc.code, json.loads(exc.read())
