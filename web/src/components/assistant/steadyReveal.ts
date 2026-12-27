@@ -15,6 +15,14 @@ export interface RevealState {
   credit: number;
 }
 
+export interface RevealPace extends RevealState {
+  key: number;
+}
+
+export function createRevealPace(key = 0): RevealPace {
+  return { key, shown: 0, credit: REVEAL_BURST_CHARS };
+}
+
 /**
  * Advance a paced reveal of ``total`` received characters by ``elapsedMs``. Pass 0 when new text arrives:
  * saved credit shows its first characters at once.
@@ -43,13 +51,20 @@ export function revealedText(text: string, shown: number): string {
  * them at typing speed. ``streamKey`` changes when a new reply starts; ``live`` is true while more text
  * may still arrive. With ``enabled`` false everything received shows at once.
  */
-export function useSteadyReveal(text: string, streamKey: number, enabled: boolean, live: boolean): number {
-  const pace = useRef({ key: streamKey, shown: 0, credit: REVEAL_BURST_CHARS });
+export function useSteadyReveal(
+  text: string,
+  streamKey: number,
+  enabled: boolean,
+  live: boolean,
+  sharedPace?: { current: RevealPace },
+): number {
+  const localPace = useRef<RevealPace>(createRevealPace(streamKey));
+  const pace = sharedPace ?? localPace;
   const received = useRef(0);
   const [, redraw] = useReducer((count: number) => count + 1, 0);
 
   const state = pace.current;
-  if (state.key !== streamKey) Object.assign(state, { key: streamKey, shown: 0, credit: REVEAL_BURST_CHARS });
+  if (state.key !== streamKey) Object.assign(state, createRevealPace(streamKey));
   // Nothing is held back while pacing is off, and nothing replays if it turns on in the middle of a reply.
   if (!enabled) state.shown = text.length;
   else Object.assign(state, advanceReveal(state, text.length, 0));
@@ -64,7 +79,7 @@ export function useSteadyReveal(text: string, streamKey: number, enabled: boolea
       if (pace.current.shown !== before) redraw();
     }, REVEAL_TICK_MS);
     return () => globalThis.clearInterval(timer);
-  }, [ticking]);
+  }, [ticking, pace]);
 
   return state.shown;
 }

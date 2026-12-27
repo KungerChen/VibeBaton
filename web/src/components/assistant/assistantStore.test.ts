@@ -1,12 +1,14 @@
+import { act, createElement } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
-import { deferred } from '../../testSupport/reactDom';
+import { deferred, mount, unmountAll } from '../../testSupport/reactDom';
 import { WORKSPACE_CHANGED_EVENT, WORKSPACE_READINESS_CHANGED_EVENT } from '../../lib/workspaceEvents';
 import { draftKey, EDITS_PREFIX } from '../guided/signoffAnnotations';
 import type { AssistantApiClient, AssistantChat } from './api';
 import {
   autoCompactRatio, canCompact, contextPercent, contextWindowTokens, createAssistantStore, isGenerating,
   latestPendingCard, pendingCards, questionAnswerText, QUOTA_REOPEN_TTL_MS, quotaCooldownSeconds, quotaFreshness,
+  useQuotaCoolingDown,
 } from './assistantStore';
 import type {
   AssistantCompactResult, AssistantProfile, AssistantProfileResponse, AssistantQuota, BoundaryView, CardView,
@@ -1349,5 +1351,67 @@ describe('Assistant question answers', () => {
     await expect(stopped).resolves.toBe('failed');
     expect(shown(store)?.status).toBe('pending');
     expect(roles(store)).toEqual(['user', 'assistant', 'question']);
+  });
+});
+
+describe('useQuotaCoolingDown', () => {
+  afterEach(() => {
+    unmountAll();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  test('re-renders once on cooldown expiry via a single timeout instead of a 1s interval', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const start = 1_800_000_000;
+    vi.setSystemTime(start * 1000);
+    const quota: AssistantQuota = {
+      provider: 'first', remaining_percent: null, reset_at: null,
+      cooldown_until: start + 5, requests: null, monthly_cost_usd: null, unlimited: false,
+    };
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    let renders = 0;
+    let latest = false;
+    function Probe({ value }: { value: AssistantQuota | null }) {
+      renders += 1;
+      latest = useQuotaCoolingDown(value);
+      return createElement('span', null, String(latest));
+    }
+
+    const { unmount } = await mount(createElement(Probe, { value: quota }));
+    expect(latest).toBe(true);
+    expect(renders).toBe(1);
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    await act(async () => { vi.advanceTimersByTime(4999); });
+    expect(latest).toBe(true);
+    expect(renders).toBe(1);
+
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(latest).toBe(false);
+    expect(renders).toBe(2);
+
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(renders).toBe(2);
+    unmount();
+  });
+
+  test('clears its pending timeout on unmount', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const start = 1_800_000_000;
+    vi.setSystemTime(start * 1000);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const quota: AssistantQuota = {
+      provider: 'first', remaining_percent: null, reset_at: null,
+      cooldown_until: start + 10, requests: null, monthly_cost_usd: null, unlimited: false,
+    };
+    function Probe() {
+      return createElement('span', null, String(useQuotaCoolingDown(quota)));
+    }
+
+    const { unmount } = await mount(createElement(Probe));
+    clearTimeoutSpy.mockClear();
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
   });
 });

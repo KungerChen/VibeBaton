@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import Any, Callable
 from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests import repair_fixtures as fx
+from tests.loopback_http import open_loopback_request
 from tests.process_tree_probe import process_tree_kill_blocked
 from tests.readiness_fixtures import all_ready_host
 from tests.timing_diagnostics import Timeline
@@ -115,7 +116,7 @@ while not sentinel.exists():
         with self.timing.diagnose(self.store):
             self.timing.mark(f"HTTP {request.get_method()}")
             try:
-                response = urlopen(request, timeout=30)
+                response = open_loopback_request(request, timeout=30)
             except HTTPError as exc:
                 response = exc
             with response:
@@ -183,7 +184,7 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
                 return approval
             if time.monotonic() >= deadline:
                 self.fail(f"Approval condition not reached for {run_id}: {body}")
-            time.sleep(0.05)
+            time.sleep(0.01)
 
     def test_an_ordinary_run_merges_only_the_commit_that_was_reviewed(self) -> None:
         run_id = self.launch()
@@ -439,10 +440,10 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         head = _git(self.repo, "rev-parse", ref)
         lock = self.repo / ".git" / "refs" / "heads" / "main.lock"
         lock.write_text("held by another process\n", encoding="utf-8")
-        timer = threading.Timer(1.0, lock.unlink)
+        timer = threading.Timer(0.08, lock.unlink)
         timer.start()
         try:
-            with web_server._hold_verified_ref(self.repo, ref, head):
+            with web_server._hold_verified_ref(self.repo, ref, head, lock_timeout_ms=300):
                 pass
         finally:
             timer.join()
@@ -450,7 +451,7 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         lock.write_text("held by another process\n", encoding="utf-8")
         try:
             with self.assertRaises(web_server.GitError):
-                with web_server._hold_verified_ref(self.repo, ref, head):
+                with web_server._hold_verified_ref(self.repo, ref, head, lock_timeout_ms=300):
                     self.fail("A locked ref must not be held")
         finally:
             lock.unlink()
@@ -1000,9 +1001,16 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
         local_file.write_text("my work", encoding="utf-8")
         store = self.server.store
         original_log_event = store.log_event
+        original_connect = store._connect
         failure_started, database_busy = threading.Event(), threading.Event()
         write_blocked, allow_retry = threading.Event(), threading.Event()
         contention_codes: list[int] = []
+
+        @contextmanager
+        def short_busy_connect():
+            with original_connect() as conn:
+                conn.execute("PRAGMA busy_timeout = 100")
+                yield conn
 
         def log_event(rid: str, kind: str, **kwargs: Any) -> None:
             if kind != "final_gate_failed":
@@ -1025,6 +1033,7 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
 
         path = f"/api/runs/{run_id}"
         with (
+            patch.object(store, "_connect", short_busy_connect),
             patch.object(store, "log_event", side_effect=log_event),
             patch.object(web_server, "_restore_approval_stash", wraps=web_server._restore_approval_stash) as restore,
         ):

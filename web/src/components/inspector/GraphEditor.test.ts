@@ -9,7 +9,7 @@ import { mount, unmountAll, type TestElement } from '../../testSupport/reactDom'
 import type { WorkflowNode } from '../../types/graph';
 import { RightInspector } from '../RightInspector';
 import { useLabState } from '../lab/useLabState';
-import { EdgeEditor, NodeEditor } from './GraphEditor';
+import { EdgeEditor, NodeEditor, probeDoctorRole } from './GraphEditor';
 
 const click = (target: TestElement) => act(async () => { target.dispatchEvent(new Event('click', { bubbles: true })); });
 
@@ -487,5 +487,39 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
     });
     expect(container.textContent).not.toContain(MESSAGES.en.nodeReadiness.doctorTimeout);
     expect(onDoctorResult).not.toHaveBeenCalled();
+  });
+
+  test('probeDoctorRole swallows late rejection after timeout while still rejecting early errors', async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    const nodeProcess = (globalThis as {
+      process?: {
+        on(event: 'unhandledRejection', fn: (reason: unknown) => void): void;
+        off(event: 'unhandledRejection', fn: (reason: unknown) => void): void;
+      };
+    }).process;
+    nodeProcess?.on('unhandledRejection', onUnhandled);
+    try {
+      let rejectLate!: (err: Error) => void;
+      const lateClient = {
+        doctorRole: () => new Promise<never>((_, reject) => { rejectLate = reject; }),
+      };
+      const timedOutPromise = probeDoctorRole(lateClient, { provider: 'claude_sub', role: 'worker' });
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(timedOutPromise).resolves.toBeNull();
+
+      rejectLate(new Error('late transport failure'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unhandled).toEqual([]);
+
+      const earlyClient = {
+        doctorRole: () => Promise.reject(new Error('immediate failure')),
+      };
+      await expect(probeDoctorRole(earlyClient, { provider: 'claude_sub', role: 'worker' }))
+        .rejects.toThrow('immediate failure');
+    } finally {
+      nodeProcess?.off('unhandledRejection', onUnhandled);
+    }
   });
 });

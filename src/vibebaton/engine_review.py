@@ -1144,7 +1144,7 @@ class ReviewMixin:
                        review_kind=request.review_kind)
         history = []
         logins = {}
-        for event in self.store.get_events(node.run_id, limit=-1):
+        for event in self.store.get_events_by_kinds(node.run_id, ("role_completed", "review_target_skipped", "waiting_human_decision", "human_decision")):
             if event["kind"] == "role_completed" or (include_skipped and event["kind"] == "review_target_skipped"):
                 payload = json.loads(event["payload_json"])
                 if all(payload.get(k) == v for k, v in binding.items()):

@@ -87,6 +87,27 @@ function isMemoryDrawer(dialog: HTMLDialogElement | null): boolean {
   return dialog?.hasAttribute('data-assistant-memory-drawer') === true;
 }
 
+function containsDialog(nodes: Iterable<Node> | undefined): boolean {
+  if (!nodes) return false;
+  for (const node of nodes) {
+    if (typeof (node as { tagName?: unknown }).tagName !== 'string') continue;
+    const el = node as Element;
+    if (el.tagName === 'DIALOG' || el.querySelector?.('dialog') != null) return true;
+  }
+  return false;
+}
+
+function isDialogMutation(record: MutationRecord): boolean {
+  const target = record.target as Element | null;
+  if (record.type === 'attributes') {
+    return record.attributeName === 'open' && target?.tagName === 'DIALOG';
+  }
+  if (record.type === 'childList') {
+    return containsDialog(record.addedNodes) || containsDialog(record.removedNodes);
+  }
+  return target?.tagName === 'DIALOG' || containsDialog(record.addedNodes) || containsDialog(record.removedNodes);
+}
+
 function focusAssistant(surface: HTMLElement | null) {
   (surface?.querySelector?.<HTMLElement>('textarea:not([disabled]), input[type="search"], button[data-assistant-retry]')
     ?? surface)?.focus({ preventScroll: true });
@@ -604,10 +625,15 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
     setOutlet(host);
     hostSyncListeners.add(sync);
     const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => {
-      if (records.some(({ target }) => !host.contains(target))) {
-        place();
-        scheduleFloatingBounds();
+      let hasExternal = false;
+      let hasDialog = false;
+      for (const record of records) {
+        if (host.contains(record.target)) continue;
+        hasExternal = true;
+        if (isDialogMutation(record)) hasDialog = true;
       }
+      if (hasDialog) place();
+      if (hasExternal && openRef.current) scheduleFloatingBounds();
     });
     observer?.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
     return () => {

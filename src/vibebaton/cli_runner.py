@@ -956,16 +956,19 @@ async def run_provider_cli(
 
     try:
         while not finished.done():
-            await asyncio.sleep(0.1)
-            if finished.done():
-                break
             now = time.monotonic()
-            if now - start > hard_limit:
+            if now - start >= hard_limit:
                 timed_out = True
                 break
-            if now - last_activity > stall_limit:
+            if now - last_activity >= stall_limit:
                 stalled = True
                 break
+            wait_sec = min(
+                0.1,
+                hard_limit - (now - start),
+                stall_limit - (now - last_activity),
+            )
+            await asyncio.wait({finished}, timeout=wait_sec)
         if not timed_out and not stalled:
             await asyncio.shield(finished)
     except BaseException as exc:

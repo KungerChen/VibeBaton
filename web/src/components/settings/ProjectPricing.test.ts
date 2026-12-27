@@ -251,3 +251,29 @@ test('scrolling draws the rows in view, keeps an edit whose row left, and only s
   await fire(button(container, '输出'), 'onClick');
   expect([view.scrollTop, drawn()[0].getAttribute('aria-rowindex')]).toEqual([0, '2']);
 });
+
+test('does not run the live clock for expired cached quotas and stops ticking once active cooldowns expire', async () => {
+  const nowSec = 1_800_000_000;
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  vi.setSystemTime(nowSec * 1000);
+
+  await mountProjectPricing(mockClient({
+    quotas: [{
+      provider: 'openai_http', cooldown_until: nowSec - 10, consecutive_429s: 1, reset_at: null,
+      quota_kind: 'transient_429', rate_limit_summary: 'old 429',
+    }],
+  }));
+  expect(vi.getTimerCount()).toBe(0);
+  unmountAll();
+
+  await mountProjectPricing(mockClient({
+    quotas: [{
+      provider: 'codex_sub', cooldown_until: nowSec + 5, consecutive_429s: 1, reset_at: nowSec + 5,
+      quota_kind: 'window_cooldown', rate_limit_summary: 'plan limit',
+    }],
+  }));
+  expect(vi.getTimerCount()).toBe(1);
+
+  act(() => { vi.advanceTimersByTime(5_000); });
+  expect(vi.getTimerCount()).toBe(0);
+});

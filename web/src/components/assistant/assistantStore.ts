@@ -228,6 +228,21 @@ export function useQuotaCooldown(quota?: AssistantQuota | null): number {
   return quotaCooldownSeconds(quota);
 }
 
+/** Boolean cooldown state backed by a single timeout until expiry, avoiding 1s polling when seconds are not rendered. */
+export function useQuotaCoolingDown(quota?: AssistantQuota | null): boolean {
+  const [tick, setTick] = useState(0);
+  const deadline = positiveNumber(quota?.cooldown_until);
+  useEffect(() => {
+    if (deadline == null) return;
+    const delay = deadline * 1000 - Date.now();
+    if (delay <= 0) return;
+    const MAX_TIMEOUT_MS = 0x7fffffff;
+    const timer = setTimeout(() => setTick((n) => n + 1), Math.min(Math.ceil(delay), MAX_TIMEOUT_MS));
+    return () => clearTimeout(timer);
+  }, [deadline, tick]);
+  return quotaCooldownSeconds(quota) > 0;
+}
+
 function usableSuggestions(suggestions: readonly string[] | undefined): readonly string[] {
   if (!Array.isArray(suggestions)) return [];
   const distinct = new Set<string>();

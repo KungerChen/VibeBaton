@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 const BOTTOM_THRESHOLD = 28;
 const READING_MARGIN = 64;
@@ -131,8 +131,9 @@ export function useAssistantScroll(reducedMotion = false) {
     updateNavigation(body);
   }
 
+  const keepReading = useCallback(() => { pinned.current = false; }, []);
+
   return {
-    viewport, transcript, navigation, scrollToLatest, jumpToPrevious, locateDivider,
-    keepReading: () => { pinned.current = false; },
+    viewport, transcript, navigation, scrollToLatest, jumpToPrevious, locateDivider, keepReading,
   };
 }

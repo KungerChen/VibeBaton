@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 from collections.abc import Callable
@@ -101,12 +102,21 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         return body["run_id"]
 
     def settle(self, run_id: str) -> None:
-        _git(self.repo, "checkout", "-q", f"baton/runs/{run_id}")
-        (self.repo / "feature.txt").write_text(f"feature for {run_id}\n", encoding="utf-8")
-        _git(self.repo, "add", "feature.txt")
-        _git(self.repo, "commit", "-q", "-m", "feature")
-        sha = _git(self.repo, "rev-parse", "HEAD")
-        _git(self.repo, "checkout", "-q", "main")
+        branch = f"refs/heads/baton/runs/{run_id}"
+        payload = f"feature for {run_id}\n".encode("utf-8")
+        stream = (
+            f"commit {branch}\n"
+            "mark :1\n"
+            "committer VibeBaton Test <test@vibebaton.invalid> 1700000000 +0000\n"
+            "data 7\nfeature\n"
+            f"from {branch}^0\n"
+            "M 100644 inline feature.txt\n"
+            f"data {len(payload)}\n"
+        ).encode("utf-8") + payload + b"\nget-mark :1\n"
+        result = subprocess.run(
+            ["git", "fast-import", "--quiet"], cwd=self.repo, input=stream, capture_output=True, check=True,
+        )
+        sha = result.stdout.decode("utf-8").strip()
         self.store.set_run_result_sha(run_id, sha)
         # The delivery is committed by hand rather than by the engine, so this is a legacy-contract run.
         fx.legacy_sample(self.store, run_id)

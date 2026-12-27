@@ -68,6 +68,7 @@ export async function probeDoctorRole(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const probe = client.doctorRole(request);
+    void probe.catch(() => undefined);
     const deadline = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), DOCTOR_DEADLINE_MS);
     });
