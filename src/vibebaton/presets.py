@@ -31,6 +31,7 @@ from vibebaton.model_catalog import (
 )
 
 PRESET_SUFFIX = ".baton.json"
+_MAX_PRESET_BYTES = 2 * 1024 * 1024
 
 
 @dataclass
@@ -98,19 +99,71 @@ def list_presets(directory: str | Path | None = None) -> list[PresetSummary]:
     return [summarize_preset(_load_graph(path), path) for path in _preset_paths(directory)]
 
 
+def _is_reparse_or_symlink(path: Path) -> bool:
+    """Return True when ``path`` itself is a symlink, junction, or Windows reparse point."""
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_reparse_tag", 0))
+
+
+def _relative_parts_under_directory(
+    candidate_abs: Path, raw_dir: Path, resolved_dir: Path
+) -> tuple[str, ...] | None:
+    """Return unresolved path components of ``candidate_abs`` below ``directory``."""
+    for base in (resolved_dir, raw_dir):
+        if candidate_abs.is_relative_to(base):
+            return candidate_abs.relative_to(base).parts
+
+    resolved_norm = os.path.normcase(str(resolved_dir))
+    raw_norm = os.path.normcase(str(raw_dir))
+    parts: list[str] = []
+    cur = candidate_abs
+    while True:
+        cur_norm = os.path.normcase(str(cur))
+        if cur_norm in (resolved_norm, raw_norm):
+            return tuple(reversed(parts))
+        if (
+            not _is_reparse_or_symlink(cur)
+            and cur.exists()
+            and os.path.normcase(str(cur.resolve())) == resolved_norm
+        ):
+            return tuple(reversed(parts))
+        if cur.parent == cur:
+            return None
+        parts.append(cur.name)
+        cur = cur.parent
+
+
 def _validate_preset_in_directory(candidate: Path, directory: str | Path) -> Path:
+    raw_dir = Path(directory).absolute()
     resolved_dir = Path(directory).resolve()
-    if candidate.is_symlink():
+    if _is_reparse_or_symlink(candidate):
         raise ValueError(f"Preset path must not be a symlink: {candidate}")
     resolved = candidate.resolve()
     if not resolved.is_relative_to(resolved_dir):
         raise ValueError(f"Preset path {candidate} resolves outside {resolved_dir}")
-    # Also ensure no intermediate component under resolved_dir is a symlink/junction.
-    rel = resolved.relative_to(resolved_dir)
+    # Walk unresolved components below directory so intermediate symlinks/junctions are caught,
+    # without false positives from symlinks or 8.3 short paths above resolved_dir.
+    rel_parts = _relative_parts_under_directory(candidate.absolute(), raw_dir, resolved_dir)
+    if rel_parts is None:
+        raise ValueError(f"Preset path must not traverse symlinks: {candidate}")
     step = resolved_dir
-    for part in rel.parts:
+    for part in rel_parts:
+        if part == ".":
+            continue
+        if part == "..":
+            step = step.parent
+            if not step.is_relative_to(resolved_dir):
+                raise ValueError(f"Preset path {candidate} traverses outside {resolved_dir}")
+            continue
         step = step / part
-        if step.is_symlink() or os.path.normcase(str(step.resolve())) != os.path.normcase(str(step)):
+        if _is_reparse_or_symlink(step) or (
+            step.exists() and os.path.normcase(str(step.resolve())) != os.path.normcase(str(step))
+        ):
             raise ValueError(f"Preset path must not traverse symlinks: {candidate}")
     return resolved
 
@@ -208,7 +261,7 @@ def _preset_paths(directory: str | Path | None = None) -> list[Path]:
         (
             path
             for path in target.glob(f"*{PRESET_SUFFIX}")
-            if not path.is_symlink() and path.resolve().is_relative_to(resolved_target) and path.is_file()
+            if not _is_reparse_or_symlink(path) and path.resolve().is_relative_to(resolved_target) and path.is_file()
         ),
         key=lambda path: path.name,
     )
@@ -233,7 +286,18 @@ def _raise_preset_not_found(
 
 
 def _load_graph(path: Path) -> WorkflowGraph:
-    return WorkflowGraph.from_dict(json.loads(path.read_text(encoding="utf-8")))
+    with path.open("rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size > _MAX_PRESET_BYTES:
+            raise ValueError(
+                f"Preset file {path} exceeds maximum size of {_MAX_PRESET_BYTES} bytes ({size} bytes)"
+            )
+        raw = handle.read(_MAX_PRESET_BYTES + 1)
+    if len(raw) > _MAX_PRESET_BYTES:
+        raise ValueError(
+            f"Preset file {path} exceeds maximum size of {_MAX_PRESET_BYTES} bytes"
+        )
+    return WorkflowGraph.from_dict(json.loads(raw.decode("utf-8")))
 
 
 def _resolve_preset_models(graph: WorkflowGraph, models: Sequence[ModelCatalogEntry], *, shipped: bool) -> None:

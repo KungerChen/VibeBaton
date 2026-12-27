@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from vibebaton.graph_engine import SCENARIOS, simulate_graph
 from vibebaton.graph_schema import NodeType, WorkflowGraph
-from vibebaton.presets import list_presets, load_preset, validate_all_presets
+from vibebaton.presets import _MAX_PRESET_BYTES, list_presets, load_preset, validate_all_presets
 from vibebaton.report import display_provider_name
 
 PRESET_IDS = (
@@ -305,6 +308,45 @@ class TestPresetsModule(unittest.TestCase):
     def test_review_only_audit_has_no_worker_node(self) -> None:
         graph = load_preset("review_only_audit")
         self.assertNotIn(NodeType.worker_node, {node.type for node in graph.nodes})
+
+    def test_load_preset_rejects_intermediate_directory_symlink(self) -> None:
+        data = load_preset("starter_2tier").to_dict()
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            real_sub = root / "real_sub"
+            real_sub.mkdir()
+            preset_file = real_sub / "sample.baton.json"
+            preset_file.write_text(json.dumps(data), encoding="utf-8")
+
+            link_sub = root / "link_sub"
+            try:
+                os.symlink(real_sub, link_sub, target_is_directory=True)
+            except OSError:
+                if sys.platform != "win32":
+                    self.skipTest("directory symlinks are not permitted in this environment")
+                proc = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link_sub), str(real_sub)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if proc.returncode != 0:
+                    self.skipTest(f"directory junctions unavailable: {proc.stderr.strip()}")
+
+            loaded = load_preset(preset_file, directory=root)
+            self.assertEqual(loaded.id, "starter_2tier")
+
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                load_preset(link_sub / "sample.baton.json", directory=root)
+
+    def test_load_preset_rejects_oversized_file(self) -> None:
+        with TemporaryDirectory() as directory:
+            oversized = Path(directory) / "huge.baton.json"
+            oversized.write_bytes(b" " * (_MAX_PRESET_BYTES + 1))
+            with self.assertRaisesRegex(ValueError, "maximum size"):
+                load_preset(oversized, directory=directory)
+            with self.assertRaisesRegex(ValueError, "maximum size"):
+                load_preset(oversized)
 
 
 if __name__ == "__main__":
