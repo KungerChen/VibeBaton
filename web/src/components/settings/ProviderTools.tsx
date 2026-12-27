@@ -328,6 +328,7 @@ function ChannelModelsPopover({
         anchorRef={triggerRef}
         onClose={() => setOpen(false)}
         className="provider-card__popover"
+        aria-label={copy.modelsPopoverTitle(channelLabel)}
         data-channel-models-popover={summary.provider}
       >
         <div className="provider-card__popover-head">

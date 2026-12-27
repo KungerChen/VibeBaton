@@ -2,9 +2,11 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import * as glossaryModule from '../../data/glossary';
 import {
   GLOSSARY_CATEGORIES,
   loadGlossary,
+  resetGlossaryCacheForTest,
   type GlossaryCategory,
   type GlossaryEntry,
 } from '../../data/glossary';
@@ -84,26 +86,23 @@ describe('GlossaryDrawer', () => {
     expect(results(draw(true))).toBe(GLOSSARY.length);
   });
 
-  test('shows the loading message before the glossary text is loaded', async () => {
-    vi.resetModules();
-    const { GlossaryDrawer: ColdDrawer } = await import('./GlossaryDrawer');
+  test('shows the loading message before the glossary text is loaded', () => {
+    resetGlossaryCacheForTest();
     for (const locale of LOCALES) {
-      const html = renderToStaticMarkup(createElement(ColdDrawer, { open: true, locale, onClose: () => {} }));
+      const html = renderToStaticMarkup(createElement(GlossaryDrawer, { open: true, locale, onClose: () => {} }));
       expect(html).toContain(MESSAGES[locale].glossary.loading);
       expect(html).not.toContain('glossary-drawer__result"');
     }
   });
 
   test('shows the failure message and loads the glossary again from the retry button', async () => {
-    vi.resetModules();
-    const glossary = await import('../../data/glossary');
-    const load = vi.spyOn(glossary, 'loadGlossary').mockRejectedValueOnce(new Error('offline'));
-    const { GlossaryDrawer: ColdDrawer } = await import('./GlossaryDrawer');
+    resetGlossaryCacheForTest();
+    const load = vi.spyOn(glossaryModule, 'loadGlossary').mockRejectedValueOnce(new Error('offline'));
 
     const { doc, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
     root = mounted as unknown as Root;
 
-    const view = (open: boolean) => createElement(ColdDrawer, { open, locale: 'en', onClose: () => {} });
+    const view = (open: boolean) => createElement(GlossaryDrawer, { open, locale: 'en', onClose: () => {} });
     await act(async () => {
       root!.render(view(true));
     });

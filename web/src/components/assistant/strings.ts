@@ -74,7 +74,6 @@ const en = {
     cooldown: 'Rate limited for {time}',
     coolingHeading: 'Rate limited for {time}',
     windowLimit: 'Current window limit reached',
-    switchHint: 'Switch models to continue',
     switchModel: 'Switch model',
     unlimited: 'No budget limit configured',
     month: 'Used {cost} this month',
@@ -280,7 +279,6 @@ const en = {
   navigateCancel: 'Cancel',
   navigateOtherProject: 'Switch back to {project} to open this run.',
   navigateUnknownProject: 'The source project for this run is unavailable.',
-  lightNotice: 'One action proposal was malformed and ignored',
   settings: {
     localOnly: 'This device only',
     modes: { default: 'Automatic', cli: 'Local CLI tool', api: 'HTTP API endpoint' } satisfies Record<AssistantConfig['mode'], string>,
@@ -377,7 +375,6 @@ const zh: typeof en = {
     cooldown: '限流中 · {time}',
     coolingHeading: '冷却中 · {time}',
     windowLimit: '当前窗口已达上限',
-    switchHint: '可切换模型继续',
     switchModel: '切换模型',
     unlimited: '未配置预算上限',
     month: '本月已用 {cost}',
@@ -581,7 +578,6 @@ const zh: typeof en = {
   navigateCancel: '取消',
   navigateOtherProject: '切回项目 {project} 后可打开该运行。',
   navigateUnknownProject: '无法确定该运行所属的项目。',
-  lightNotice: '已忽略一条格式无效的操作建议',
   settings: {
     localOnly: '仅此设备',
     modes: { default: '自动选择', cli: '本机 CLI 工具', api: 'HTTP API 端点' },
