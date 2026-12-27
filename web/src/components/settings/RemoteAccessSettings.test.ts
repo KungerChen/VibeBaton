@@ -13,6 +13,7 @@ let root: Root | undefined;
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -330,6 +331,35 @@ describe('RemoteAccessSettings', () => {
       await Promise.resolve();
     });
     expect(finalizeSwitch().getAttribute('data-remote-finalize')).toBe('true');
+  });
+
+  test('stops the live clock interval once QR pairing expires', async () => {
+    const nowSec = 1_800_000_000;
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(nowSec * 1000);
+
+    const { client, container, render } = setupSettings();
+    client.mode = 'local';
+    vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({ enabled: true }));
+    vi.spyOn(client, 'createRemotePairing').mockResolvedValue({
+      pairing_code: 'WXYZ-6789-ABCD',
+      pair_url: 'http://100.64.0.2:7860/?pair=WXYZ-6789-ABCD',
+      qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"></svg>',
+      expires_at: nowSec + 5,
+      ttl_sec: 5,
+    });
+
+    await render();
+    expect(vi.getTimerCount()).toBe(0);
+
+    const qrBtn = collectElements(container, (el) => el.hasAttribute('data-remote-generate-qr'))[0];
+    await act(async () => { await (propsOf(qrBtn).onClick as () => void)(); });
+    expect(vi.getTimerCount()).toBe(1);
+    expect(container.textContent).not.toContain(MESSAGES.en.guided.remoteAccess.qrExpired);
+
+    act(() => { vi.advanceTimersByTime(5_000); });
+    expect(container.textContent).toContain(MESSAGES.en.guided.remoteAccess.qrExpired);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

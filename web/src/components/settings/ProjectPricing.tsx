@@ -101,7 +101,11 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
   const busy = loading || operation !== null;
   // Pricing rows are model-level; channel billing domains and quota summaries come from cached provider quotas.
   const cooldowns = client.cachedQuotas?.() ?? [];
-  const nowSec = useLiveClock(cooldowns.length > 0);
+  const rawNowSec = Date.now() / 1000;
+  const clockSec = useLiveClock(
+    activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec: rawNowSec })).length > 0,
+  );
+  const nowSec = Math.max(clockSec, rawNowSec);
   const providerQuotas = activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map(entry => ({
     provider: entry.provider,
     subscription: isConfirmedSubscriptionProvider(entry.provider),

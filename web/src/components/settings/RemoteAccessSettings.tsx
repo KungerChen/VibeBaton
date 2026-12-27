@@ -42,8 +42,9 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   const launchId = useId();
   const urlId = useId();
 
-  const hasLivePairing = Boolean(pairing);
-  const nowSec = useLiveClock(hasLivePairing);
+  const rawNowSec = Date.now() / 1000;
+  const hasLivePairing = Boolean(pairing && pairing.expires_at > rawNowSec);
+  const nowSec = Math.max(useLiveClock(hasLivePairing), rawNowSec);
 
   useEffect(() => {
     mountedRef.current = true;
