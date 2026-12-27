@@ -1,7 +1,7 @@
 import { gateResult } from './gateReceipt';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FolderOpen } from 'lucide-react';
 import {
   ApiError,
@@ -567,9 +567,7 @@ export function useGuidedSignOffView({
   // Reverting a revision changes the result commit without changing the run ID.
   const diffHead = context?.lineage.result_sha ?? null;
   const lineagePending = !context && lineageError !== runId;
-  const [diffLoad, setDiffLoad] = useState<(
-    { runId: string; head: string | null } & ({ diff: RunDiffResponse } | { failure: unknown })
-  ) | null>(null);
+  const [diffLoad, setDiffLoad] = useState<{ runId: string; head: string | null; diff?: RunDiffResponse; failure?: unknown } | null>(null);
   const diffLoaderRef = useRef(diffLoader);
   diffLoaderRef.current = diffLoader;
   const hasDiffLoader = Boolean(diffLoader);
@@ -582,21 +580,17 @@ export function useGuidedSignOffView({
     const target = { runId, head: diffHead };
     load(runId).then(
       (diff) => {
-        if (!active) return;
-        if (diff.run_id !== runId || (diffHead && diff.head_sha !== diffHead)) {
-          setDiffLoad({ ...target, failure: new Error('Diff does not match the current run result.') });
-          return;
-        }
-        setDiffLoad({ ...target, diff });
+        const matches = diff.run_id === runId && (!diffHead || diff.head_sha === diffHead);
+        if (active) setDiffLoad({ ...target, ...(matches ? { diff } : { failure: new Error('Diff does not match the current run result.') }) });
       },
       (failure: unknown) => { if (active) setDiffLoad({ ...target, failure }); },
     );
     return () => { active = false; };
   }, [runId, diffHead, lineagePending, hasDiffLoader, diffAttempt]);
   const currentDiffLoad = diffLoader && diffLoad?.runId === runId && diffLoad.head === diffHead ? diffLoad : null;
-  const diff = currentDiffLoad && 'diff' in currentDiffLoad ? currentDiffLoad.diff : null;
-  const diffFailure = currentDiffLoad && 'failure' in currentDiffLoad ? currentDiffLoad.failure : undefined;
-  const diffNotice = currentDiffLoad && 'failure' in currentDiffLoad ? diffFailureNotice(diffFailure, locale) : null;
+  const diff = currentDiffLoad?.diff ?? null;
+  const diffFailure = currentDiffLoad?.failure;
+  const diffNotice = currentDiffLoad && !diff ? diffFailureNotice(diffFailure, locale) : null;
   // Another read can help after a general failure; an unavailable diff stays unavailable.
   const diffRetryable = Boolean(diffNotice)
     && !(diffFailure instanceof ApiError && diffFailure.code === 'DIFF_UNAVAILABLE');
@@ -609,8 +603,8 @@ export function useGuidedSignOffView({
   const canAnnotate = canRevise && diff !== null;
   const annotations = useSignoffAnnotations({ workspace: summary.workspacePath ?? '', runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
   const lineNotes = canAnnotate ? annotations.annotations : NO_ANNOTATIONS;
-  const diffFileOrder = diff ? diff.files.map((file) => file.path) : [];
-  const lineNotesTooLong = compiledAnnotationsTooLong(lineNotes, diffFileOrder);
+  const diffFileOrder = useMemo(() => diff?.files.map((file) => file.path) ?? [], [diff]);
+  const lineNotesTooLong = useMemo(() => compiledAnnotationsTooLong(lineNotes, diffFileOrder), [lineNotes, diffFileOrder]);
   const canRollback = !busy && !isStale && !archived && Boolean(context?.lineage.result_sha)
     && (effectiveStatus === 'READY_FOR_FINAL_GATE' || effectiveStatus === 'PAUSED')
     && (context?.status === 'READY_FOR_FINAL_GATE' || context?.status === 'PAUSED');
@@ -653,9 +647,13 @@ export function useGuidedSignOffView({
     target: rfcByRun.get(preview.rfcCompareRunId) ?? pendingRfc,
   } : null;
   const reportHref = sanitizeReportUrl(digest.reportUrl) || runReportPath(runId, locale);
-  const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
-  const costCoverage = usageCoverage(summary.usage, locale);
   const interventions = context?.human_interventions;
+  const kpis: [label: string, value: ReactNode, note?: string | null][] = [
+    [copy.kpiTests, `${summary.testsPassed}/${summary.testsTotal}`],
+    [copy.kpiFiles, summary.changedFiles.length],
+    [copy.kpiCost, formatReportedUsd(summary.totalCostUsd, locale), usageCoverage(summary.usage, locale)],
+  ];
+  if (interventions) kpis.push([copy.kpiHumanInterventions, interventions.total, humanInterventionNote(interventions, locale)]);
   const waivers = context?.waivedAnnotations ?? [];
   // Clear the previous verdict before painting a new status or returning to a run.
   useLayoutEffect(() => { setEvidenceState(null); }, [runId, evidenceLoader, receiptStatus, receiptRevision]);
@@ -766,7 +764,8 @@ export function useGuidedSignOffView({
       content: <SignOffOriginals records={originals} locale={locale} /> },
   ] as const;
   const shownDetail = details.find(({ id, shown }) => shown && id === openDetail);
-  const reportNotice = reportError ? <p className="guided-sign-off__error" role="alert">{copy.battleReportFailed}</p>
+  const errorLine = (text: string | null | false, role = 'alert') => text && <p className="guided-sign-off__error" role={role}>{text}</p>;
+  const reportNotice = reportError ? errorLine(copy.battleReportFailed)
     : reportLoading && <p className="guided-sign-off__report-state" role="status">{copy.battleReportLoading}</p>;
 
   useEffect(() => {
@@ -1122,6 +1121,13 @@ export function useGuidedSignOffView({
     });
   }
 
+  function openRevise() {
+    setConfirmation(null);
+    setError(null);
+    setUnsavedEditsBlock(false);
+    setReviseOpen(true);
+  }
+
   function closeRevise() {
     returnFocus.current = true;
     setReviseOpen(false);
@@ -1221,18 +1227,12 @@ export function useGuidedSignOffView({
       if (currentRun.current === runId) setStashRestoreState({ runId, status: 'restored' });
     } catch (failure) {
       if (currentRun.current !== runId) return;
-      if (failure instanceof ApiError && failure.code === 'STASH_CONFLICT') {
-        const conflicts = Array.isArray(failure.data?.conflicts)
-          ? failure.data.conflicts.filter((path): path is string => typeof path === 'string')
-          : [];
-        setStashRestoreState({ runId, status: 'conflict', conflicts });
-      } else if (failure instanceof ApiError && failure.code === 'STASH_NOT_FOUND') {
-        setStashRestoreState({ runId, status: 'not_found' });
-      } else if (failure instanceof ApiError && failure.code === 'STASH_CHECKOUT_CHANGED') {
-        setStashRestoreState({ runId, status: 'blocked', errorMessage: stringField(failure.data?.guidance) ?? failure.message });
-      } else {
-        setStashRestoreState({ runId, status: 'error', errorMessage: localizeGuidedError(failure, locale) });
-      }
+      const { code = '', data = undefined, message = '' } = failure instanceof ApiError ? failure : {};
+      setStashRestoreState({ runId, ...(code === 'STASH_CONFLICT'
+        ? { status: 'conflict', conflicts: Array.isArray(data?.conflicts) ? data.conflicts.filter((path) => typeof path === 'string') : [] }
+        : code === 'STASH_NOT_FOUND' ? { status: 'not_found' }
+          : code === 'STASH_CHECKOUT_CHANGED' ? { status: 'blocked', errorMessage: stringField(data?.guidance) ?? message }
+            : { status: 'error', errorMessage: localizeGuidedError(failure, locale) }) });
     } finally {
       inFlight.current.delete(runId);
     }
@@ -1285,26 +1285,13 @@ export function useGuidedSignOffView({
           structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />
 
         <div className="guided-sign-off__kpis" id="signoff-kpis">
-          <div className="guided-sign-off__kpi" data-passed={digest.allPassed ? 'true' : 'false'}>
-            <span className="guided-sign-off__kpi-label">{copy.kpiTests}</span>
-            <strong className="guided-sign-off__kpi-value">{summary.testsPassed}/{summary.testsTotal}</strong>
-          </div>
-          <div className="guided-sign-off__kpi">
-            <span className="guided-sign-off__kpi-label">{copy.kpiFiles}</span>
-            <strong className="guided-sign-off__kpi-value">{summary.changedFiles.length}</strong>
-          </div>
-          <div className="guided-sign-off__kpi">
-            <span className="guided-sign-off__kpi-label">{copy.kpiCost}</span>
-            <strong className="guided-sign-off__kpi-value">{costDisplay}</strong>
-            {costCoverage ? <span className="guided-sign-off__kpi-note">{costCoverage}</span> : null}
-          </div>
-          {interventions ? (
-            <div className="guided-sign-off__kpi">
-              <span className="guided-sign-off__kpi-label">{copy.kpiHumanInterventions}</span>
-              <strong className="guided-sign-off__kpi-value">{interventions.total}</strong>
-              <span className="guided-sign-off__kpi-note">{humanInterventionNote(interventions, locale)}</span>
+          {kpis.map(([label, value, note], index) => (
+            <div key={label} className="guided-sign-off__kpi" data-passed={index === 0 ? digest.allPassed : undefined}>
+              <span className="guided-sign-off__kpi-label">{label}</span>
+              <strong className="guided-sign-off__kpi-value">{value}</strong>
+              {note ? <span className="guided-sign-off__kpi-note">{note}</span> : null}
             </div>
-          ) : null}
+          ))}
         </div>
 
         {waivers.length > 0 ? (
@@ -1350,10 +1337,7 @@ export function useGuidedSignOffView({
             if (!canRevise || !rows.length) return;
             const addition = criteriaChangeNote(rows, MESSAGES[locale].guided.evidence.changeNoteHeader);
             setNote((previous) => previous.trim() ? `${previous}\n\n${addition}` : addition);
-            setConfirmation(null);
-            setError(null);
-            setUnsavedEditsBlock(false);
-            setReviseOpen(true);
+            openRevise();
           }} /> : null}
 
         {details.map(({ id, title, shown, content }) => shown && (
@@ -1379,7 +1363,7 @@ export function useGuidedSignOffView({
               </Button></> : null}
             </p>
           ) : null}
-          {opener.openFailed && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
+          {errorLine(opener.openFailed && copy.openFailed)}
           {/* Notices and open repair items stay in sight while the files are folded. */}
           <RepairOpenItems repair={repair} locale={locale} />
           <details key={runId} id="signoff-files" ref={filesRef}>
@@ -1398,7 +1382,7 @@ export function useGuidedSignOffView({
                 {summary.changedFiles.map((file) => (
                   <li key={file} className="guided-sign-off__file">
                     <code data-term-skip="true">{file}</code>
-                    {onOpenPath && <SignOffFileActions className="guided-sign-off__file-actions" path={file}
+                    {onOpenPath && <SignOffFileActions className="signoff-diff__file-actions" path={file}
                       locale={locale} opener={opener} />}
                   </li>
                 ))}
@@ -1451,14 +1435,9 @@ export function useGuidedSignOffView({
 
       <div className="guided-sign-off__bar" role="region" aria-label={bar.label} ref={barRef}>
         <div className="guided-sign-off__tray">
-          {lineageError === runId ? (
-            <p className="guided-sign-off__error" role="alert">
-              {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
-            </p>
-          ) : null}
-          {changed && !isApproved && <p role="alert" className="guided-sign-off__error">
-            {MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED}
-          </p>}
+          {errorLine(lineageError === runId
+            && (locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'))}
+          {errorLine(changed && !isApproved && MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED)}
           {trackedRun ? (
             <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
               aria-label={m3.signOff.background.progressLabel}>
@@ -1615,13 +1594,8 @@ export function useGuidedSignOffView({
           {completedResult?.action === 'rollback' ? (
             <p className="guided-sign-off__done" role="status">{m3.rollback.restored}: <code data-term-skip="true">{completedResult.restored_to}</code></p>
           ) : null}
-          {isStale ? (
-            <p className="guided-sign-off__error" role="status">{isSuperseded ? m3.errors.RUN_SUPERSEDED : m3.errors.RUN_STALE}</p>
-          ) : null}
-
-          {error ? (
-            <p className="guided-sign-off__error" role="alert">{error}</p>
-          ) : null}
+          {errorLine(isStale && (isSuperseded ? m3.errors.RUN_SUPERSEDED : m3.errors.RUN_STALE), 'status')}
+          {errorLine(error)}
           {reviseOpen ? (
             <div
               className="guided-sign-off__revise"
@@ -1685,24 +1659,17 @@ export function useGuidedSignOffView({
                 {evidenceStatus === 'loading' ? <span>{m3.signOff.outcome.evidencePending}</span>
                   : !tally ? <span>{m3.signOff.outcome.evidenceUnavailable}</span> : (
                     <>
-                      {tally.failed > 0 ? (
-                        <button type="button" className="guided-sign-off__jump" data-tone="failed"
-                          onClick={() => jumpToEvidence('[data-cell="receipt_failed"][data-criterion]')}>
-                          {bar.failed(tally.failed)}
+                      {([
+                        [tally.failed > 0, bar.failed(tally.failed), '[data-cell="receipt_failed"][data-criterion]', 'failed'],
+                        [runGates === 'failed', bar.gateFailed, '[data-field="run-level"]', 'failed'],
+                        [tally.pending > 0, bar.pending(tally.pending),
+                          '[data-criterion]:not([data-cell="receipt_passed"], [data-cell="receipt_failed"])'],
+                      ] as const).map(([shown, label, target, tone]) => shown && (
+                        <button key={target} type="button" className="guided-sign-off__jump" data-tone={tone}
+                          onClick={() => jumpToEvidence(target)}>
+                          {label}
                         </button>
-                      ) : null}
-                      {runGates === 'failed' ? (
-                        <button type="button" className="guided-sign-off__jump" data-tone="failed"
-                          onClick={() => jumpToEvidence('[data-field="run-level"]')}>
-                          {bar.gateFailed}
-                        </button>
-                      ) : null}
-                      {tally.pending > 0 ? (
-                        <button type="button" className="guided-sign-off__jump"
-                          onClick={() => jumpToEvidence('[data-criterion]:not([data-cell="receipt_passed"], [data-cell="receipt_failed"])')}>
-                          {bar.pending(tally.pending)}
-                        </button>
-                      ) : null}
+                      ))}
                       {criteriaTotal === 0 ? <span>{bar.noCriteria}</span>
                         : tally.passed === criteriaTotal ? <span>{bar.allPassed(criteriaTotal)}</span> : null}
                       {noGateFailed ? <span>{bar.noGateFailed}</span> : null}
@@ -1741,12 +1708,7 @@ export function useGuidedSignOffView({
                   variant="secondary"
                   size="sm"
                   disabled={!canRevise}
-                  onClick={() => {
-                    setError(null);
-                    setUnsavedEditsBlock(false);
-                    setConfirmation(null);
-                    setReviseOpen(true);
-                  }}
+                  onClick={openRevise}
                 >
                   {copy.revise}
                 </Button>

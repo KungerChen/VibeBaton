@@ -1,9 +1,9 @@
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, type RunDiffFile, type RunDiffLine, type RunDiffMilestone, type RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, findAncestor, memoryStorage, mount, propsOf, TestDocument, type TestElement, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, memoryStorage, mount, propsOf, TestDocument, TestElement, unmountAll } from '../../testSupport/reactDom';
 import { SignoffDiffViewer, groupFilesByTask, type SignoffDiffViewerProps } from './SignoffDiffViewer';
 import { V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import {
@@ -276,6 +276,19 @@ describe('views', () => {
     expect(grouped.other.map(({ path }) => path)).toEqual(['e.py', 'f.py']);
   });
 
+  test('a repeated id lists a file once, and each file is read a fixed number of times however long the plan is', () => {
+    let reads = 0;
+    const files = Array.from({ length: 50 }, (_, index) => Object.defineProperty(file(`f${index}.py`, { milestone_ids: ['M1', 'M1'] }),
+      'task_ids', { get: () => { reads += 1; return [`T${index}`, `T${index}`]; } }));
+    const plan = (count: number) => [{ id: 'M1', title: '', tasks: Array.from({ length: count }, (_, index) => ({ id: `T${index}`, title: '' })) }];
+    const { milestones: [group], other } = groupFilesByTask(files, plan(49));
+    expect(group.tasks.map((task) => task.files.map(({ path }) => path))).toEqual(files.slice(0, 49).map(({ path }) => [path]));
+    expect([group.fixes.map(({ path }) => path), other]).toEqual([['f49.py'], []]);
+    const short = reads;
+    groupFilesByTask(files, plan(5000));
+    expect(reads - short).toBeLessThanOrEqual(short);
+  });
+
   test('without a plan every file is another change', () => {
     const grouped = groupFilesByTask(FILES, []);
     expect(grouped.milestones).toEqual([]);
@@ -288,11 +301,8 @@ describe('views', () => {
       annotations: { annotations: [], add: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(),
         readEdit: () => null, latestEdit: () => null, writeEdit: vi.fn(), removeEdit: vi.fn(), clearEdits: vi.fn(), stagedEdits: 0, storageAvailable: true, limitReached: false },
     }));
-    expect(markup).toContain(ZH.viewPriority);
-    expect(markup).toContain(ZH.viewTask);
-    expect(markup).toContain(ZH.reasons.reworkedMilestone('M2', 2, ''));
-    expect(markup).toContain('返修：里程碑 M2，第 2 轮');
-    expect(markup).toContain('评审标记：任务 M1-T1 · Parse patches');
+    for (const text of [ZH.viewPriority, ZH.viewTask, ZH.reasons.reworkedMilestone('M2', 2, ''), '返修：里程碑 M2，第 2 轮',
+      '评审标记：任务 M1-T1 · Parse patches']) expect(markup).toContain(text);
   });
 
   test('the view switch moves with the arrow keys', async () => {
@@ -431,6 +441,138 @@ describe('files', () => {
     }] })]) });
     await view.open('src/long.py');
     expect(view.section('src/long.py').textContent).toContain(EN.lineClipped);
+  });
+});
+
+describe('going to a file or a note', () => {
+  const ODD = ['src/签收 "页".tsx', "docs/it's [x].md", 'win\\Dir\\a.ts'];
+  let scrolled: [TestElement, ScrollIntoViewOptions][] = [];
+  beforeEach(() => {
+    scrolled = [];
+    Object.assign(TestElement.prototype, { scrollIntoView(this: TestElement, options: ScrollIntoViewOptions) { scrolled.push([this, options]); } });
+  });
+  afterEach(() => { delete (TestElement.prototype as { scrollIntoView?: unknown }).scrollIntoView; });
+
+  async function mountLocator(overrides: Partial<HarnessProps> = {}, storage?: object) {
+    const view = await mountDiffViewer({ diff: diffOf([...FILES, ...ODD.map((path) => file(path))]), ...overrides }, storage);
+    const input = () => view.all((el) => el.tagName === 'INPUT')[0];
+    const find = (value: string) => act(async () => { (propsOf(input()).onChange as (event: object) => void)({ currentTarget: { value } }); });
+    const press = async (key: string, native: object = {}) => {
+      const event = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key, keyCode: 0, isComposing: false, ...native });
+      await act(async () => { input().dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const hits = () => view.all((el) => el.attributes['data-action'] === 'locate-file');
+    return { ...view, input, find, press, hits, status: () => view.all((el) => el.attributes.role === 'status')[0].textContent };
+  }
+
+  test('part of a path in any case and with either separator finds the file; Enter and a click open it and focus its header', async () => {
+    const view = await mountLocator();
+    const paths = () => view.hits().map((el) => el.textContent);
+    await view.find('  SRC\\P2_ ');
+    expect([paths(), view.status()]).toEqual([['src/p2_a.py', 'src/p2_b.py', 'src/p2_c.py'], EN.locateCount(3, 20)]);
+    expect(await view.press('Enter')).toBe(true);
+    await view.click(view.hits()[2]);
+    expect(FILES.filter(({ path }) => view.isOpen(path)).map(({ path }) => path)).toEqual(['src/p2_a.py', 'src/p2_c.py']);
+    for (const [index, path] of ODD.entries()) {
+      await view.find(path.replaceAll('\\', '/'));
+      expect(paths()).toEqual([path]);
+      await view.press('Enter');
+      const toggle = view.action(view.section(path), 'toggle');
+      expect([view.isOpen(path), hasFocus(toggle), scrolled.length]).toEqual([true, true, index + 3]);
+      expect(scrolled.at(-1)![0] === toggle).toBe(true);
+    }
+    await view.find('nowhere');
+    expect([paths(), view.status(), await view.press('Enter')]).toEqual([[], EN.locateCount(0, 20), false]);
+    // Every file is still listed, in its order.
+    expect(view.all((el) => 'data-diff-file' in el.attributes)).toHaveLength(FILES.length + ODD.length);
+  });
+
+  test('Enter and Esc leave a word being composed alone; Esc clears a query and otherwise passes on', async () => {
+    const view = await mountLocator();
+    await view.find('core');
+    for (const composing of [{ isComposing: true }, { keyCode: 229 }]) {
+      for (const key of ['Enter', 'Escape']) expect(await view.press(key, composing)).toBe(false);
+    }
+    expect([propsOf(view.input()).value, view.isOpen('src/core.py')]).toEqual(['core', false]);
+    expect(await view.press('Escape')).toBe(true);
+    expect([propsOf(view.input()).value, view.hits(), hasFocus(view.input())]).toEqual(['', [], true]);
+    expect(await view.press('Escape')).toBe(false);
+    await view.find('core');
+    await view.click(view.button('locate-clear'));
+    expect([propsOf(view.input()).value, view.button('locate-clear')]).toEqual(['', undefined]);
+  });
+
+  test('at most 20 files are listed, a whole path first; few files need no search and another start commit clears it', async () => {
+    const many = [...Array.from({ length: 30 }, (_, index) => file(`lib/${index}/index.ts`)), file('index.ts')];
+    const view = await mountLocator({ diff: diffOf(many) });
+    await view.find('index.ts');
+    expect([view.hits().length, view.hits()[0].textContent, view.status()]).toEqual([20, 'index.ts', EN.locateCount(31, 20)]);
+    await view.rerender({ diff: { ...diffOf(many), base_sha: 'a'.repeat(40) } });
+    expect(propsOf(view.input()).value).toBe('');
+    await view.rerender({ diff: diffOf(FILES.slice(0, 10)) });
+    expect(view.input()).toBeUndefined();
+  });
+
+  test('searching and going to a file render no diff while typing and keep an unsaved note', async () => {
+    const storage = memoryStorage();
+    const view = await mountLocator({}, storage);
+    await view.write('src/core.py', 'new', 12, 'Half written');
+    const [before, saved] = [viewerReads, [...storage.data]];
+    await view.find('retry');
+    expect(viewerReads).toBe(before);
+    await view.press('Enter');
+    await view.press('Escape');
+    expect([propsOf(view.textarea()).value, [...storage.data], controller.annotations]).toEqual(['Half written', saved, []]);
+  });
+
+  test('a listed note scrolls to its own line in the first place its file shows, also while it is edited', async () => {
+    const id = 'odd"]\\id';
+    const view = await mountLocator({}, seeded([note({ id }), note({ id: 'n2', path: ODD[0], side: 'old', start: 1, end: 1 })]));
+    await view.click(view.all((el) => el.attributes['data-view'] === 'task')[0]);
+    const go = (index: number) => view.click(view.all((el) => el.attributes['data-action'] === 'locate')[index]);
+    await go(0);
+    expect(scrolled.at(-1)![0] === view.inside(view.section('src/core.py'), (el) => el.attributes['data-annotation'] === id)[0]).toBe(true);
+    expect([scrolled.at(-1)![1].block, hasFocus(view.action(view.section('src/core.py'), 'toggle'))]).toEqual(['center', true]);
+    await view.click(view.action(view.section('src/core.py'), 'edit'));
+    await go(0);
+    expect(scrolled.at(-1)![0] === view.lineButton('src/core.py', 'new', 12)).toBe(true);
+    await go(1);
+    expect(view.section(ODD[0]).contains(scrolled.at(-1)![0])).toBe(true);
+  });
+
+  test.each([
+    ['still loads', note({ path: 'src/big.py' })], ['lost the line', note({ start: 99, end: 99 })],
+  ])('a note whose file %s goes to the header of that file', async (_name, target) => {
+    const view = await mountLocator({ loadFile: () => new Promise(() => {}) }, seeded([target]));
+    await view.click(view.button('locate'));
+    const toggle = view.action(view.section(target.path), 'toggle');
+    expect([hasFocus(toggle), scrolled.length, scrolled[0][0] === toggle, scrolled[0][1].block]).toEqual([true, 1, true, 'start']);
+  });
+});
+
+describe('rendering', () => {
+  test('only a change to a file renders its lines again, and what it calls is never out of date', async () => {
+    let reads = 0;
+    const watched = { ...CORE_LINES![0], get lines() { reads += 1; return CORE_LINES![0].lines; } };
+    const diff = diffOf(FILES.map((item) => item.path === 'src/core.py' ? { ...item, hunks: [watched] } : item));
+    const stale = vi.fn(async () => { throw new Error('An old handler ran.'); });
+    const view = await mountDiffViewer({ diff, loadFile: stale, onOpenPath: stale }, seeded([note()]));
+    await view.open('src/core.py');
+    const before = reads;
+    await view.open('src/retry.py');
+    await view.click(view.action(view.section('src/big.py'), 'toggle'));
+    await view.write('src/retry.py', 'new', 1, 'Elsewhere');
+    await view.click(view.button('save'));
+    const [loadFile, onOpenPath] = [vi.fn(async (path: string) => diffOf([file(path, { hunks: BIG_HUNKS })])), vi.fn(async () => undefined)];
+    await view.rerender({ loadFile, onOpenPath });
+    await view.click(view.action(view.section('src/big.py'), 'load'));
+    await view.click(view.action(view.section('src/core.py'), 'open'));
+    expect([reads, loadFile.mock.calls.length, onOpenPath.mock.calls.length, stale.mock.calls.length]).toEqual([before, 1, 1, 0]);
+    await view.write('src/core.py', 'new', 10, 'Here');
+    await view.click(view.button('save'));
+    expect(reads).toBeGreaterThan(before);
+    expect(controller.annotations.map(({ text }) => text)).toEqual([note().text, 'Elsewhere', 'Here']);
   });
 });
 
@@ -713,9 +855,7 @@ describe('line notes', () => {
     expect(view.text()).not.toContain(note().text);
     expect(view.text()).not.toContain(EN.notesTitle(1));
     expect(view.text()).not.toContain(EN.notesHint);
-    expect(storage.getItem).not.toHaveBeenCalled();
-    expect(storage.setItem).not.toHaveBeenCalled();
-    expect(storage.removeItem).not.toHaveBeenCalled();
+    for (const method of [storage.getItem, storage.setItem, storage.removeItem]) expect(method).not.toHaveBeenCalled();
   });
 
   test('without local storage the viewer still works and says drafts stay on this page', async () => {
@@ -980,6 +1120,12 @@ describe('copy', () => {
       expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain(`M2${separator}Viewer`);
       expect(copy.reasons.reworkedMilestone('M2', 3, 'Viewer')).toContain('3');
     });
+
+  test('the search says how many files match and when it lists only some of them', () => {
+    expect([EN.locateCount(1, 20), EN.locateCount(31, 20)]).toEqual([
+      '1 file matches. Press Enter to go to the first.', '31 files match, first 20 listed. Press Enter to go to the first.']);
+    expect([ZH.locateCount(0, 20), ZH.locateCount(31, 20)]).toEqual(['没有匹配的文件。', '匹配 31 个文件，列出前 20 个。按回车跳到第一个。']);
+  });
 
   test('the English line counts say line for one and lines otherwise', () => {
     expect(EN.lineCounts(1, 3)).toBe('1 line added, 3 lines removed');

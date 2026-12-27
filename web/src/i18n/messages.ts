@@ -3407,6 +3407,11 @@ function messages(locale: Locale) {
           viewLabel: text('View', '查看方式'),
           viewPriority: text('By priority', '按优先级'),
           viewTask: text('By task', '按任务'),
+          locate: text('Find a file by path', '按路径查找文件'),
+          locateClear: text('Clear', '清除'),
+          locateCount: (count: number, shown: number) => count === 0 ? text('No files match.', '没有匹配的文件。')
+            : locale === 'en' ? `${count} ${count === 1 ? 'file matches' : 'files match'}${count > shown ? `, first ${shown} listed` : ''}. Press Enter to go to the first.`
+              : `匹配 ${count} 个文件${count > shown ? `，列出前 ${shown} 个` : ''}。按回车跳到第一个。`,
           /** `title` may be empty; then only the ID shows. The same holds for the reasons below. */
           milestoneHeading: (milestoneId: string, title: string) =>
             locale === 'en' ? `Milestone ${planItemEn(milestoneId, title)}` : `里程碑 ${planItemZh(milestoneId, title)}`,

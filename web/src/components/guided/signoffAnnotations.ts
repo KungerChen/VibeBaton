@@ -60,6 +60,23 @@ export function sortAnnotations(annotations: readonly LineAnnotation[], fileOrde
     || a.start - b.start || a.end - b.end || byName(a.side, b.side));
 }
 
+/** Adds the item to the list kept under `key`. */
+export function addTo<T>(groups: Map<string, T[]>, key: string, item: T): void {
+  const group = groups.get(key);
+  if (group) group.push(item);
+  else groups.set(key, [item]);
+}
+
+/** Notes by file. A file whose notes are the same as in `previous` keeps that array, so it need not render again. */
+export function groupAnnotations(annotations: readonly LineAnnotation[], previous: ReadonlyMap<string, readonly LineAnnotation[]>) {
+  const groups = new Map<string, LineAnnotation[]>();
+  for (const annotation of annotations) addTo(groups, annotation.path, annotation);
+  return new Map(Array.from(groups, ([path, group]) => {
+    const known = previous.get(path);
+    return [path, known?.length === group.length && known.every((item, index) => item === group[index]) ? known : group] as const;
+  }));
+}
+
 function codeFence(quote: string): string {
   const longest = Math.max(0, ...Array.from(quote.matchAll(/`+/g), (match) => match[0].length));
   return '`'.repeat(Math.max(3, longest + 1));

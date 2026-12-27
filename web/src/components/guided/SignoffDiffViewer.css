@@ -1,27 +1,59 @@
 /* The run's code changes and line notes on the sign-off page. */
 
-.signoff-diff {
+.signoff-diff,
+.signoff-diff__files,
+.signoff-diff__group,
+.signoff-diff__subgroup,
+.signoff-diff__file-body,
+.signoff-diff__notes,
+.signoff-diff__locator {
   display: grid;
   gap: 0.5rem;
   min-width: 0;
 }
 
-.signoff-diff__bar {
+.signoff-diff__bar,
+.signoff-diff__totals,
+.signoff-diff__file-head,
+.signoff-diff__deferred,
+.signoff-diff__annotation-actions,
+.signoff-diff__editor-foot,
+.signoff-diff__locator-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
 }
 
-.signoff-diff__totals {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.5rem;
+.signoff-diff__totals,
+.signoff-diff__subgroup-title,
+.signoff-diff__notice,
+.signoff-diff__view,
+.signoff-diff__editor-count,
+.signoff-diff__annotation-range,
+.signoff-diff__editor-title {
   margin: 0;
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
+}
+
+.signoff-diff__view,
+.signoff-diff__toggle,
+.signoff-diff__line-button,
+.signoff-diff__note-link {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+
+.signoff-diff__bar {
+  justify-content: space-between;
+}
+
+.signoff-diff__totals {
+  align-items: baseline;
 }
 
 .signoff-diff__count {
@@ -47,13 +79,7 @@
 
 .signoff-diff__view {
   padding: 0.25rem 0.5rem;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   font-weight: var(--fw-medium);
-  cursor: pointer;
 }
 
 .signoff-diff__view[aria-checked='true'] {
@@ -70,14 +96,6 @@
   outline-offset: 1px;
 }
 
-.signoff-diff__files,
-.signoff-diff__group,
-.signoff-diff__subgroup {
-  display: grid;
-  gap: 0.5rem;
-  min-width: 0;
-}
-
 .signoff-diff__subgroup {
   padding-left: 0.75rem;
   border-left: 2px solid var(--border);
@@ -92,9 +110,6 @@
 }
 
 .signoff-diff__subgroup-title {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   font-weight: var(--fw-medium);
 }
 
@@ -106,9 +121,6 @@
 }
 
 .signoff-diff__file-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 0.375rem 0.5rem;
   min-width: 0;
   padding: 0.375rem 0.5rem;
@@ -120,13 +132,8 @@
   align-items: center;
   gap: 0.25rem;
   min-width: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
   color: var(--text-strong);
   text-align: left;
-  cursor: pointer;
 }
 
 /* A long path must not squeeze the arrow. */
@@ -141,13 +148,11 @@
   font-size: var(--fs-meta);
 }
 
-.signoff-diff__badges {
+.signoff-diff__badges,
+.signoff-diff__file-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
 .signoff-diff__badge {
@@ -166,31 +171,11 @@
   color: var(--text-strong);
 }
 
-.signoff-diff__file-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
 .signoff-diff__file-body {
-  display: grid;
-  gap: 0.5rem;
-  min-width: 0;
   padding: 0 0.5rem 0.5rem;
 }
 
-.signoff-diff__deferred {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.signoff-diff__notice,
-.signoff-diff__empty {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
+.signoff-diff__notice {
   line-height: 1.5;
 }
 
@@ -239,12 +224,8 @@
 
 .signoff-diff__line-button {
   padding: 0 0.25rem;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
   color: inherit;
   font: inherit;
-  cursor: pointer;
 }
 
 .signoff-diff__line-button:hover:not(:disabled) {
@@ -324,13 +305,6 @@
   background: var(--card);
 }
 
-.signoff-diff__annotation-range,
-.signoff-diff__editor-title {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-}
-
 .signoff-diff__annotation-text,
 .signoff-diff__note-text {
   margin: 0;
@@ -343,16 +317,11 @@
 
 .signoff-diff__annotation-actions,
 .signoff-diff__editor-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 0.25rem 0.5rem;
 }
 
 .signoff-diff__editor-count {
   margin-right: auto;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
 }
 
@@ -361,8 +330,6 @@
 }
 
 .signoff-diff__notes {
-  display: grid;
-  gap: 0.5rem;
   padding-top: 0.5rem;
   border-top: 1px solid var(--border);
 }
@@ -370,9 +337,20 @@
 .signoff-diff__note-list {
   display: grid;
   gap: 0.25rem;
+}
+
+.signoff-diff__badges,
+.signoff-diff__note-list {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* The padding keeps the focus ring inside the scrolling list. */
+.signoff-diff__hits {
+  max-height: 14rem;
+  padding: 3px;
+  overflow-y: auto;
 }
 
 .signoff-diff__note-item {
@@ -390,19 +368,9 @@
   flex-wrap: wrap;
   gap: 0.25rem 0.5rem;
   min-width: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
   color: var(--text-strong);
   font-size: var(--fs-meta);
   text-align: left;
-  cursor: pointer;
-}
-
-.signoff-diff__note-link code {
-  overflow-wrap: anywhere;
-  font-family: var(--font-mono);
 }
 
 .signoff-diff__note-link:hover {
