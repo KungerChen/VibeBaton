@@ -14,6 +14,22 @@ from vibebaton.report import compute_run_telemetry, display_provider_name, gener
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus, TaskTier
 
 
+class _CountedEvents(list[dict[str, Any]]):
+    """Count every event handed out through indexing, slicing or iteration."""
+
+    reads = 0
+
+    def __getitem__(self, key: Any) -> Any:
+        found = super().__getitem__(key)
+        self.reads += len(found) if isinstance(key, slice) else 1
+        return found
+
+    def __iter__(self) -> Any:
+        for event in super().__iter__():
+            self.reads += 1
+            yield event
+
+
 class TestReportTelemetry(unittest.TestCase):
     def setUp(self) -> None:
         self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -338,6 +354,48 @@ class TestReportTelemetry(unittest.TestCase):
         self.store.pause_run(self.run_id)
         paused = compute_run_telemetry(self.store, self.run_id, now_ts=123)["models"]
         self.assertTrue(all("active_calls" not in m and m["active_started_at"] is None for m in paused))
+
+    def test_unpaired_invocations_end_at_the_next_matching_event_in_log_order(self) -> None:
+        self._start_sample_milestone()
+        self.store.update_task(self.run_id, "M1-T2", status=TaskStatus.RUNNING)
+        for created_at, kind, actor, task_id, milestone_id in (
+            (100, "role_invoked", "tactical_planner:a", None, None),
+            (101, "role_invoked", "tactical_planner:b", None, None),
+            (90, "role_invoked", "tactical_planner:a", None, None),  # The clock moved back.
+            (110, "plan_registered", "engine", None, None),
+            (115, "role_invoked", "tactical_planner:b", None, None),
+            (120, "role_invoked", "milestone_reviewer:r", None, "M1"),
+            (121, "role_invoked", "critical_executor:x", "M1-T1", "M1"),
+            (123, "role_invoked", "micro_orchestrator:o", "M1-T1", "M1"),
+            (124, "role_invoked", "bulk_worker:w", "M1-T2", "M1"),
+            (127, "task_review_rejected", "engine", "M1-T1", "M1"),
+            (122, "role_fallback", "engine", "M1-T2", "M1"),
+            (130, "milestone_rejected", "engine", None, "M1"),
+            (131, "role_invoked", "critical_executor:fix", None, "M1"),
+            (136, "milestone_fix_applied", "engine", None, "M1"),
+            (137, "role_invoked", "bulk_worker:live", "M1-T2", "M1"),
+        ):
+            self._log_timed_event(created_at, kind, actor=actor, task_id=task_id, milestone_id=milestone_id)
+
+        models = compute_run_telemetry(self.store, self.run_id, now_ts=150)["models"]
+
+        self.assertEqual({m["actor"]: (m["duration_sec"], m["active_started_at"]) for m in models}, {
+            "tactical_planner:a": (20, None), "tactical_planner:b": (44, 115), "milestone_reviewer:r": (10, None),
+            "critical_executor:x": (2, None), "micro_orchestrator:o": (4, None), "bulk_worker:w": (0, None),
+            "critical_executor:fix": (5, None), "bulk_worker:live": (13, 137),
+        })
+
+    def test_unpaired_invocations_do_not_each_reread_the_later_history(self) -> None:
+        self._start_sample_milestone()
+        events = _CountedEvents(
+            {"id": index, "kind": kind, "actor": f"tactical_planner:{index}", "created_at": index}
+            for index, kind in enumerate(["role_invoked"] * 200 + ["role_progress"] * 800)
+        )
+
+        model_calls = compute_run_telemetry(self.store, self.run_id, now_ts=2000, events=events)["models"]
+
+        self.assertEqual(len(model_calls), 200)
+        self.assertLess(events.reads, 40 * len(events))
 
     def test_unpaired_invocation_with_legacy_end_event_has_no_live_anchor(self) -> None:
         self._register_sample_plan()

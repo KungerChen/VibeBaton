@@ -6,6 +6,7 @@ import json
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from vibebaton.interventions import INTERVENTION_CATEGORIES, count_human_interventions
 
@@ -174,6 +175,16 @@ class HumanInterventionsContractTests(unittest.TestCase):
 class HumanInterventionsRuleTests(unittest.TestCase):
     """Rule-level coverage: categories, pairing, exclusions, sign-offs and windows."""
 
+    def _assert_counts(
+        self, events: list[dict[str, Any]], *, signoffs: int = 0, since: int | None = None, **categories: int,
+    ) -> None:
+        """Check the whole summary. Categories that are not named must be zero."""
+        self.assertEqual(count_human_interventions(events, since_event_id=since), {
+            "total": sum(categories.values()),
+            "by_category": {**dict.fromkeys(INTERVENTION_CATEGORIES, 0), **categories},
+            "required_signoffs": signoffs,
+        })
+
     def test_human_decision_counts_approve_reject_and_revise(self) -> None:
         events = [
             _make_event(1, "human_decision", payload={"decision": "approve", "source": "human"}),
@@ -181,19 +192,12 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(3, "human_decision", payload={"decision": "revise", "source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 3)
-        self.assertEqual(summary["by_category"]["decision"], 3)
-        self.assertEqual(summary["required_signoffs"], 0)
+        self._assert_counts(events, decision=3)
 
     def test_failure_retried_counts_once_as_failure_action(self) -> None:
         events = [_make_event(1, "failure_retried", payload={"source": "human"})]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["by_category"]["failure_action"], 1)
+        self._assert_counts(events, failure_action=1)
 
     def test_run_control_counts_pause_resume_escalation_and_stop_for_replan(self) -> None:
         events = [
@@ -203,10 +207,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(4, "run_stopped_for_replan", payload={"source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 4)
-        self.assertEqual(summary["by_category"]["run_control"], 4)
+        self._assert_counts(events, run_control=4)
 
     def test_outcome_events_each_count_once(self) -> None:
         events = [
@@ -215,10 +216,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(3, "lineage_rolled_back", payload={"source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 3)
-        self.assertEqual(summary["by_category"]["outcome"], 3)
+        self._assert_counts(events, outcome=3)
 
     def test_policy_counts_only_run_baseline_versions_above_one(self) -> None:
         events = [
@@ -239,18 +237,12 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             ),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["by_category"]["policy"], 1)
+        self._assert_counts(events, policy=1)
 
     def test_unmerged_scope_extension_counts_as_scope_extension(self) -> None:
         events = [_make_event(1, "task_scope_extended", payload={"source": "human"})]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["by_category"]["scope_extension"], 1)
+        self._assert_counts(events, scope_extension=1)
 
     def test_scope_extension_merges_into_decision_across_tasks(self) -> None:
         events = [
@@ -263,11 +255,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             ),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["by_category"]["decision"], 1)
-        self.assertEqual(summary["by_category"]["scope_extension"], 0)
+        self._assert_counts(events, decision=1)
 
     def test_failure_retried_absorbs_applied_scope_extension_and_following_run_resumed(self) -> None:
         events = [
@@ -282,12 +270,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(13, "run_resumed", payload={"source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["by_category"]["failure_action"], 1)
-        self.assertEqual(summary["by_category"]["run_control"], 0)
-        self.assertEqual(summary["by_category"]["scope_extension"], 0)
+        self._assert_counts(events, failure_action=1)
 
     def test_retry_owned_scope_extension_is_not_merged_into_decision(self) -> None:
         events = [
@@ -300,12 +283,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             ),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 2)
-        self.assertEqual(summary["by_category"]["decision"], 1)
-        self.assertEqual(summary["by_category"]["failure_action"], 1)
-        self.assertEqual(summary["by_category"]["scope_extension"], 0)
+        self._assert_counts(events, decision=1, failure_action=1)
 
     def test_scope_extension_merges_into_decision_across_engine_events(self) -> None:
         events = [
@@ -315,11 +293,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(4, "human_decision", payload={"decision": "approve", "source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["by_category"]["decision"], 1)
-        self.assertEqual(summary["by_category"]["scope_extension"], 0)
+        self._assert_counts(events, decision=1)
 
     def test_scope_extension_does_not_merge_across_human_failure_chat_turn(self) -> None:
         events = [
@@ -328,11 +302,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(3, "human_decision", payload={"decision": "approve", "source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 2)
-        self.assertEqual(summary["by_category"]["decision"], 1)
-        self.assertEqual(summary["by_category"]["scope_extension"], 1)
+        self._assert_counts(events, decision=1, scope_extension=1)
 
     def test_consecutive_scope_extensions_only_last_merges_into_decision(self) -> None:
         events = [
@@ -341,11 +311,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(3, "human_decision", payload={"decision": "approve", "source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 2)
-        self.assertEqual(summary["by_category"]["decision"], 1)
-        self.assertEqual(summary["by_category"]["scope_extension"], 1)
+        self._assert_counts(events, decision=1, scope_extension=1)
 
     def test_excludes_policy_policy_apply_and_auto_apply_sources(self) -> None:
         events = [
@@ -356,12 +322,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(5, "task_scope_extended", payload={"source": "policy_apply"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 0)
-        self.assertEqual(summary["by_category"]["decision"], 0)
-        self.assertEqual(summary["by_category"]["failure_action"], 0)
-        self.assertEqual(summary["by_category"]["scope_extension"], 0)
+        self._assert_counts(events)
 
     def test_excludes_legacy_and_engine_actors(self) -> None:
         events = [
@@ -387,10 +348,14 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(5, "final_gate_approved", actor="engine"),
         ]
 
-        summary = count_human_interventions(events)
+        self._assert_counts(events)
 
-        self.assertEqual(summary["total"], 0)
-        self.assertEqual(summary["required_signoffs"], 0)
+    def test_only_human_payloads_are_parsed(self) -> None:
+        events = [_make_event(index, "role_progress", actor="engine") for index in range(1, 50)]
+        events += [_make_event(50, "human_decision"), _make_event(51, "run_paused", actor="operator")]
+        with patch("vibebaton.interventions.json.loads", wraps=json.loads) as loads:
+            self._assert_counts(events, decision=1, run_control=1)
+        self.assertEqual(loads.call_count, 2)
 
     def test_excludes_legacy_informational_and_automated_recovery_kinds(self) -> None:
         ignored_kinds = (
@@ -414,14 +379,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             for index, kind in enumerate(ignored_kinds, start=1)
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 0)
-        self.assertEqual(summary["required_signoffs"], 0)
-        self.assertEqual(
-            summary["by_category"],
-            {category: 0 for category in INTERVENTION_CATEGORIES},
-        )
+        self._assert_counts(events)
 
     def test_required_signoffs_counts_human_final_gate_and_run_completed(self) -> None:
         events = [
@@ -431,10 +389,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(4, "run_completed", actor="engine"),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 0)
-        self.assertEqual(summary["required_signoffs"], 2)
+        self._assert_counts(events, signoffs=2)
 
     def test_operator_events_count_as_human(self) -> None:
         events = [
@@ -448,12 +403,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(3, "run_paused", actor="operator", payload={"source": "human"}),
         ]
 
-        summary = count_human_interventions(events)
-
-        self.assertEqual(summary["total"], 3)
-        self.assertEqual(summary["by_category"]["decision"], 1)
-        self.assertEqual(summary["by_category"]["failure_action"], 1)
-        self.assertEqual(summary["by_category"]["run_control"], 1)
+        self._assert_counts(events, decision=1, failure_action=1, run_control=1)
 
     def test_window_before_failure_retried_counts_the_absorbed_group(self) -> None:
         events = [
@@ -461,11 +411,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(11, "run_resumed", payload={"source": "human"}),
         ]
 
-        summary = count_human_interventions(events, since_event_id=9)
-
-        self.assertEqual(summary["total"], 1)
-        self.assertEqual(summary["by_category"]["failure_action"], 1)
-        self.assertEqual(summary["by_category"]["run_control"], 0)
+        self._assert_counts(events, since=9, failure_action=1)
 
     def test_window_between_retry_and_resume_counts_zero(self) -> None:
         events = [
@@ -473,11 +419,7 @@ class HumanInterventionsRuleTests(unittest.TestCase):
             _make_event(11, "run_resumed", payload={"source": "human"}),
         ]
 
-        summary = count_human_interventions(events, since_event_id=10)
-
-        self.assertEqual(summary["total"], 0)
-        self.assertEqual(summary["by_category"]["failure_action"], 0)
-        self.assertEqual(summary["by_category"]["run_control"], 0)
+        self._assert_counts(events, since=10)
 
     def test_window_filters_required_signoffs_by_event_id(self) -> None:
         events = [
