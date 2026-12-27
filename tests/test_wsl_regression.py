@@ -449,6 +449,58 @@ class PlatformPlanTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run_native(SHA, None, set())
 
+    def test_run_native_reports_log_tail_when_metrics_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "win"
+
+            class _FakeProc:
+                stdout = [b"Traceback (most recent call last):\n", b"RuntimeError: boom\n"]
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def wait(self):
+                    return 2
+
+            with patch.object(runner.subprocess, "Popen", return_value=_FakeProc()), \
+                    redirect_stdout(StringIO()):
+                with self.assertRaisesRegex(RuntimeError, r"exited 2 with 0 metrics files[\s\S]*RuntimeError: boom"):
+                    run_native(SHA, out, {NAME})
+
+    def test_dual_report_schedules_both_conflict_resolver_modules_on_full_run(self):
+        expected = {NAME, "test_conflict_resolver_merge.py"}
+        manifest = dict(mode="standalone", gate=None, candidate=SHA, source_ref="HEAD",
+                        diagnostic=False, backend="wsl2", enabled=True, expected=sorted(expected), executor={})
+        seen_native = []
+
+        def fake_linux(run_dir):
+            linux_dir = run_dir / "linux"
+            linux_dir.mkdir()
+            for name in ("measurements.json", "observations.json", "run-0.log"):
+                (linux_dir / name).write_text("[]", encoding="utf-8")
+            (linux_dir / "results.json").write_text("{}", encoding="utf-8")
+            return {m: {"ok": ["ok"]} for m in expected}, {"exit_code": 0}
+
+        def fake_native(sha, out, modules, options=None, **kwargs):
+            seen_native.append(set(modules))
+            out.mkdir()
+            for name in ("measurements.json", "observations.json", "run-0.log"):
+                (out / name).write_text("[]", encoding="utf-8")
+            return {m: {"ok": ["ok"]} for m in modules}, {"exit_code": 0}
+
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(StringIO()), \
+                patch.object(runner, "run_native", side_effect=fake_native):
+            run_dir = Path(td) / "run"
+            rc = runner.dual_report(run_dir, manifest, 0.0, None, expected, set(), True,
+                                    lambda: None, lambda: fake_linux(run_dir))
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_native, [expected])
+            plan = runner.load(run_dir / "native-plan.json")
+            self.assertEqual(plan["supplemental"], sorted(expected))
+
     def test_one_platform_cannot_cancel_failure(self):
         for left, right in (("error", "ok"), ("ok", "fail"), ("xpass", "skip")):
             matrix = combine({NAME}, {NAME: {"x": [left]}}, {NAME: {"x": [right]}}, {NAME})

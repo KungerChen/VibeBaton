@@ -50,6 +50,7 @@ HEAVY = frozenset("""
     test_assistant_cards_api test_wave1_engine_git_db test_engine_lineage
     test_wave1_cli_sandbox test_engine_notifications test_failure_diagnosis_web
     test_final_gate_background test_gates test_conflict_resolver_engine
+    test_conflict_resolver_merge
     test_lineage_e2e test_handoff_and_retry_model_engine test_node_models_engine
     test_approval_policy_milestone test_engine_lean_flow
 

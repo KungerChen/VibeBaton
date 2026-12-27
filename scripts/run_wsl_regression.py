@@ -161,7 +161,14 @@ def run_native(sha, out, modules, options=None, *, targeted=False):
                 if line.startswith(b"[") and b" tests " in line and len(line) < 190:
                     print("Windows", line.decode("utf-8", "replace").rstrip(), flush=True)
             rc = proc.wait()
-    metrics_file, = out.glob("*.jsonl")
+    metrics_files = sorted(out.glob("*.jsonl"))
+    if len(metrics_files) != 1:
+        log_tail = (out / "run-0.log").read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
+        tail = "\n".join(log_tail).strip() or "(empty log)"
+        raise RuntimeError(
+            f"Windows native runner exited {rc} with {len(metrics_files)} metrics files:\n{tail}"
+        )
+    metrics_file = metrics_files[0]
     rows = [json.loads(s) for s in metrics_file.read_text(encoding="utf-8").splitlines()]
     observed = [load(f) for f in records.glob("test_*.json")]
     write(out/"measurements.json", rows)
@@ -249,8 +256,10 @@ def dual_report(root, manifest, started, options, wsl, native, full, validate, l
     write(root/"plan.json", manifest)
     left, lsummary = linux() if wsl else ({}, {})
     supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())}
-    if full and "test_conflict_resolver_engine.py" in expected:
-        supplemental.add("test_conflict_resolver_engine.py")
+    if full:
+        for name in ("test_conflict_resolver_engine.py", "test_conflict_resolver_merge.py"):
+            if name in expected:
+                supplemental.add(name)
     native = native | supplemental
     write(root/"native-plan.json", dict(modules=sorted(native), supplemental=sorted(supplemental)))
     validate()
