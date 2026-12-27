@@ -3,8 +3,8 @@ import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type WorkspaceInfo } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
-import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
-import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { dispatch, LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
+import { collectElements, deferred, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import type { ReviewSettings } from './reviewSeparation';
@@ -114,25 +114,48 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
   const primary = () => collectElements(doc.body, el => el.getAttribute('data-primary') === 'true'
     && !hidden(el) && !findAncestor(el, hidden));
   const find = (name: string) => collectElements(doc.body, el => el.className.split(' ').includes(name))[0];
-  const click = (el: TestElement) => act(async () => {
-    el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
-  });
-  return { doc, primary, find, click, show, client };
+  const click = (el: TestElement) => dispatch(el, new Event('click', { bubbles: true, cancelable: true }));
+  const check = (state: string, count: number) => {
+    for (const name of ['readiness-capsule', 'guided-launch-bar']) {
+      expect(find(name).getAttribute('data-state')).toBe(state);
+      expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
+    }
+  };
+  return { doc, primary, find, click, show, client, check };
 }
+
+function cooldown(provider = 'codex_sub', summary = ''): ProviderQuotaEntry[] {
+  return [{
+    provider, cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
+    quota_kind: 'unknown', rate_limit_summary: summary,
+  }];
+}
+
+test.each([true, false])('replaced check ignores late quotas (new cooldown: %s)', async limited => {
+  const { client, find, click, check } = await mountShell();
+  const old = deferred<ProviderQuotaEntry[]>(), latest = deferred<ProviderQuotaEntry[]>();
+  const quotas = vi.spyOn(client, 'refreshQuotas').mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(deferred<WorkspaceInfo>().promise);
+  const refresh = () => click(find('readiness-capsule__refresh'));
+  await refresh();
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  await refresh();
+  expect(quotas).toHaveBeenCalledTimes(1);
+  await refresh();
+  await act(async () => latest.resolve(limited ? cooldown() : []));
+  check(limited ? 'cooldown' : 'ready', Number(limited));
+  await act(async () => old.resolve(limited ? [] : cooldown()));
+  check(limited ? 'cooldown' : 'ready', Number(limited));
+  expect(quotas.mock.calls[0][0]?.aborted).toBe(true);
+});
 
 test.each([
   [repo, 'other', 'ready', 0],
   [repo, 'codex_sub', 'cooldown', 1],
   [{ ...repo, has_commits: false }, 'codex_sub', 'blocked', 2],
 ] as const)('工作区和渠道变化时胶囊与开始施工栏同步显示 %s / %s / %s', async (workspace, provider, state, count) => {
-  const { find } = await mountShell(workspace, [{
-    provider, cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
-    quota_kind: 'unknown', rate_limit_summary: '',
-  }]);
-  for (const name of ['readiness-capsule', 'guided-launch-bar']) {
-    expect(find(name).getAttribute('data-state')).toBe(state);
-    expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
-  }
+  const { find, check } = await mountShell(workspace, cooldown(provider));
+  check(state, count);
   if (state === 'ready') expect(find('readiness-capsule__quota-pill')).toBeUndefined();
 });
 
@@ -250,24 +273,28 @@ test('the note about a missing project config goes once Settings wrote one', asy
   expect(doc.body.textContent).not.toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
 });
 
+test('quota summary opens every channel and preserves full details during a slow check', async () => {
+  const { click, find, client } = await mountShell(repo, [...cooldown(), ...cooldown('openai_http', 'Hourly limit')], 'openai_http');
+  const pill = find('readiness-capsule__quota-pill');
+  expect(pill.textContent).toBe('Provider Quotas 2');
+  vi.spyOn(client, 'refreshQuotas').mockReturnValue(deferred<ProviderQuotaEntry[]>().promise);
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(deferred<WorkspaceInfo>().promise);
+  await click(find('readiness-capsule__refresh'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(pill.textContent).toBe('+2');
+  await click(pill);
+  expect(find('ui-popover').textContent).toContain('OpenAI Codex');
+  expect(find('ui-popover').textContent).toContain('OpenAI API');
+  expect(find('ui-popover').textContent).toContain('Hourly limit');
+});
+
 test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned', async () => {
-  const { find, show, click, client } = await mountShell(repo, [{
-    provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
-    quota_kind: 'unknown', rate_limit_summary: '',
-  }]);
-  const check = (state: string, count: number) => {
-    for (const name of ['readiness-capsule', 'guided-launch-bar']) {
-      expect(find(name).getAttribute('data-state')).toBe(state);
-      expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
-    }
-  };
+  const { find, show, click, client, check } = await mountShell(repo, cooldown());
   check('cooldown', 1);
   const button = find('action-dock__primary');
   expect(find('guided-launch-bar__launch')).toBe(button);
   expect(button.getAttribute('aria-disabled')).toBe('true');
-  await act(async () => {
-    button.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
-  });
+  await dispatch(button, Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
   expect(find('action-dock__reason')).toBeDefined();
   await show({ active: false });
   await show({ liveNowSec: LAUNCH_NOW_SEC + 1 });
@@ -275,8 +302,8 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   await show({ liveNowSec: LAUNCH_NOW_SEC + 60 });
   check('ready', 0);
   vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
-  let finish!: (workspace: WorkspaceInfo) => void;
-  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const workspace = deferred<WorkspaceInfo>();
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(workspace.promise);
   const scan = await vi.mocked(client.scanCliRegistry).mock.results[0].value;
   vi.mocked(client.scanCliRegistry).mockResolvedValueOnce({
     ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
@@ -285,7 +312,7 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   check('checking', 0);
   await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
   expect(find('readiness-capsule__refresh').getAttribute('data-retry-wait')).toBe('folder');
-  await act(async () => finish({ ...repo, path: '/other' }));
+  await act(async () => workspace.resolve({ ...repo, path: '/other' }));
   expect(find('readiness-capsule').getAttribute('data-failed')).toBe('true');
   expect(find('readiness-capsule__folder').textContent).toBe('repo');
   expect(client.scanCliRegistry).toHaveBeenCalledTimes(1);
@@ -300,8 +327,8 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   const start = vi.spyOn(client, 'startRun');
   const scans = vi.mocked(client.scanCliRegistry);
   scans.mockClear();
-  let finish!: (workspace: WorkspaceInfo) => void;
-  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const workspace = deferred<WorkspaceInfo>();
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(workspace.promise);
   await click(primary()[0]);
   await click(primary()[0]);
   expect(find('guided-launch-bar__confirm')).toBeDefined();
@@ -310,7 +337,7 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   await show({ active: false });
   await show();
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
-  await act(async () => finish({ ...repo, has_commits: false }));
+  await act(async () => workspace.resolve({ ...repo, has_commits: false }));
   expect(vi.mocked(client.getWorkspaceInfo).mock.lastCall).toEqual([]);
   expect(scans.mock.calls).toEqual([[repo.path, true]]);
   expect(start).not.toHaveBeenCalled();
