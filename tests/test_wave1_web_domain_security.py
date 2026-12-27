@@ -536,11 +536,13 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
                 _, headers, _ = self._request(Request(self.base + path, method="GET"))
                 self.assertEqual(headers["X-Frame-Options"], "DENY")
                 self.assertEqual(headers["Content-Security-Policy"], "frame-ancestors 'none'")
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         _, headers, _ = self._request(Request(
             self.base + "/api/guided/session/reset", method="OPTIONS",
             headers={"Origin": self.DEV_ORIGIN, "Access-Control-Request-Method": "POST"},
         ))
         self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
 
     def test_explicitly_bound_lan_host_serves_its_own_pages_but_not_other_ports(self) -> None:
         self.server.bound_host = "192.168.1.50"

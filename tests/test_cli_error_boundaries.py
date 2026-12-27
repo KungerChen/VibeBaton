@@ -142,9 +142,10 @@ class TestCliErrorBoundaries(unittest.TestCase):
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, timeout=5)
         self.addCleanup(server.shutdown)
         return server, server.server_address[1]
 
@@ -203,8 +204,9 @@ class TestCliErrorBoundaries(unittest.TestCase):
                 server = web_server.VibeBatonWebServer(
                     self.repo, host="127.0.0.1", port=0, credentials_path=cred_path,
                 )
-                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 thread.start()
+                self.addCleanup(thread.join, timeout=5)
                 self.addCleanup(server.shutdown)
                 port = server.server.server_address[1]
 

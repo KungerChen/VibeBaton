@@ -39,7 +39,7 @@ def _serving(repo: Path, tmp: str):
         with urlopen(f"http://127.0.0.1:{server.server_address[1]}{path}", timeout=5) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         yield get
     finally:

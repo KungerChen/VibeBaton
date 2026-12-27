@@ -1,5 +1,10 @@
 """050aff 离线回放。只有模型由脚本代替，Git、路径审批和测试命令都实际执行。"""
+import atexit
 import json
+import shutil
+import subprocess
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -36,28 +41,80 @@ class Runtime(unittest.TestCase):
 FIXED = OLD.replace("connect('runtime.db')", "connect(':memory:')").replace("version, 1", "version, 2")
 
 
+_RECOVERY_TEMPLATE_LOCK = threading.Lock()
+_RECOVERY_TEMPLATE_DIR: tempfile.TemporaryDirectory[str] | None = None
+_RECOVERY_TEMPLATE: tuple | None = None
+
+
+def _get_recovery_template():
+    global _RECOVERY_TEMPLATE_DIR, _RECOVERY_TEMPLATE
+    with _RECOVERY_TEMPLATE_LOCK:
+        if _RECOVERY_TEMPLATE is not None and _RECOVERY_TEMPLATE[0].exists():
+            return _RECOVERY_TEMPLATE
+        tmp = tempfile.TemporaryDirectory(prefix="baton-recovery-tpl-")
+        atexit.register(tmp.cleanup)
+        _RECOVERY_TEMPLATE_DIR = tmp
+        repo = Path(tmp.name) / "repo"
+        tpl_repo, _ = fixtures._get_scoped_template_repo()
+        shutil.copytree(tpl_repo, repo)
+
+        def run_git(*args: str) -> str:
+            return subprocess.run(
+                ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", *args],
+                cwd=repo, check=True, capture_output=True, encoding="utf8",
+            ).stdout.rstrip("\n")
+
+        (repo / "shared_lib").mkdir()
+        (repo / "shared_lib/__init__.py").write_text("marker = 'ready'")
+        (repo / "test-copy.txt").write_text("ready")
+        (repo / TEST).write_text(OLD)
+        (repo / "product.py").write_text("version = 2\n")
+        run_git("add", TEST, "product.py")
+        run_git("commit", "-qm", "existing tests")
+        base = run_git("rev-parse", "HEAD")
+        for branch in ("dev", "ms"):
+            run_git("branch", branch, base)
+        base_branch = run_git("branch", "--show-current")
+        tasks = [TaskSpec(f"T{i}", "delivery", reviewer_role=None, allowed_paths=[f"t{i}"]) for i in range(6)]
+        deliveries = []
+        scratch = Path(tmp.name) / "worktrees"
+        for task in tasks:
+            ms_base = run_git("rev-parse", "ms")
+            root = scratch / task.id
+            git_ops.create_worktree(repo, root, task.id, ms_base)
+            (root / task.allowed_paths[0]).write_text("delivered")
+            git_ops.commit_worktree_changes(root, "delivery", base_ref="ms")
+            node = rr.NodeKey("run", "task", task.id)
+            candidate = rr.Candidate(node, 0, task.id, ms_base, run_git("rev-parse", task.id),
+                                     run_git("rev-parse", task.id + "^{tree}"))
+            intent = git_ops.prepare_merge_intent(root, candidate, rr.MergePath.TASK, task.id, "ms")
+            facts = rr.ProgressFacts(candidate, (), None, (), ())
+            proof = git_ops.merge_branch_into(root, task.id, "ms", "delivery", scratch / "trees",
+                                              intent=intent, source_sha=candidate.candidate_sha)
+            run_git("worktree", "remove", "--force", str(root))
+            deliveries.append((task.id, ms_base, node, candidate, intent, facts, proof))
+        node = rr.NodeKey("run", "milestone", "M1")
+        start = run_git("rev-parse", "ms")
+        ms_candidate = rr.Candidate(node, 0, "C17", base, start, run_git("rev-parse", "ms^{tree}"))
+        git_ops.seal_candidate_ref(repo, ms_candidate)
+        _RECOVERY_TEMPLATE = (repo, base_branch, start, ms_candidate, tuple(deliveries))
+        return _RECOVERY_TEMPLATE
+
+
 class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
     def setUp(self):
         case = self.case = fixtures.ScopedEngineTests()
         case.enterContext = self.enterContext
-        case.setUp()
+        case.setUp(create_candidate_worktree=False, init_git=False)
         self.repo = case.root = case.repo
         self.engine, self.store, self.cfg = case.engine, case.store, case.engine.cfg
         self.args = self.store, self.repo, self.cfg, "run"
-        git = case.git_command
+        tpl_repo, base_branch, start, candidate, deliveries = _get_recovery_template()
+        shutil.copytree(tpl_repo, self.repo, dirs_exist_ok=True)
         self.cfg.worktree.explicit = True
         self.cfg.worktree.shared_dirs = ["shared_lib"]
         self.cfg.worktree.copy_files = ["test-copy.txt"]
-        (self.repo / "shared_lib").mkdir()
-        (self.repo / "shared_lib/__init__.py").write_text("marker = 'ready'")
-        (self.repo / "test-copy.txt").write_text("ready")
-        (self.repo / TEST).write_text(OLD)
-        (self.repo / "product.py").write_text("version = 2\n")
-        git("add", TEST, "product.py")
-        git("commit", "-qm", "existing tests")
-        base = git("rev-parse", "HEAD")
-        for branch in ("dev", "ms"):
-            git("branch", branch, base)
         case.rfc_path.write_text("## Verification & Acceptance Criteria\n1. Isolate runtime and verify version 2.\n")
         tasks = [TaskSpec(f"T{i}", "delivery", reviewer_role=None, allowed_paths=[f"t{i}"]) for i in range(6)]
         self.spec = MilestoneSpec("M1", "integration", tasks=tasks, gate_commands=[COMMAND])
@@ -69,16 +126,19 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
         with self.store._connect() as conn:
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
             conn.execute("UPDATE milestones SET branch_name='ms' WHERE id='M1'")
-        self.cfg.daemon.base_branch = git("branch", "--show-current")
+        self.cfg.daemon.base_branch = base_branch
         self.cfg.daemon.dev_branch = "dev"
         self.store.freeze_merge_branches("run", self.cfg.daemon.base_branch, "dev")
         self.store.update_run_status("run", RunStatus.RUNNING)
-        for task in tasks:
-            self.deliver(task)
-        self.node = rr.NodeKey("run", "milestone", "M1")
-        self.start = git("rev-parse", "ms")
-        candidate = rr.Candidate(self.node, 0, "C17", base, self.start, git("rev-parse", "ms^{tree}"))
-        git_ops.seal_candidate_ref(self.repo, candidate)
+        ms_ref = self.repo / ".git" / "refs" / "heads" / "ms"
+        for task_id, ms_base, node, task_candidate, intent, facts, proof in deliveries:
+            ms_ref.write_text(proof.result_sha + "\n", encoding="utf-8")
+            ready = self.store.record_merge_intent(rr.NodeState(node, 0, 1, task_candidate), facts, intent)
+            self.store.complete_task("run", "M1", task_id, actor="worker", message="delivery", duration_sec=0,
+                                     self_heals=0, rejects=0, escalated=False, summary="", verified_state=ready,
+                                     commit_sha=proof.result_sha, merge_base_sha=ms_base, facts=facts)
+        self.node = candidate.node
+        self.start = start
         request = rr.ReviewRequest("R1", candidate, "milestone", (), ())
         self.state = rr.NodeState(self.node, 0, 2, candidate, pending=rr.Pending("review", request))
         self.store.commit_repair(self.node, self.state, operation_id="start", expected_revision=None, request_id=None)

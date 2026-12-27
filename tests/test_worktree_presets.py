@@ -24,17 +24,25 @@ from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 from vibebaton.web_server import create_server
 
 
-def _init_repo(repo: Path, files: dict[str, str] | None = None) -> None:
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
+
+
+def _init_repo(repo: Path, files: dict[str, str] | None = None) -> Path:
     repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "user.email", "test@example.com")
     for rel, text in (files or {"README.md": "# Demo\n"}).items():
-        path = repo / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+        _write(repo / rel, text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "init")
+    return repo
 
 
 def _base_config_dict(**extra: object) -> dict[str, object]:
@@ -106,18 +114,15 @@ class WorktreePresetLifecycleTests(unittest.TestCase):
     def test_shared_dirs_mount_and_detach_via_metadata_protecting_main_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo = root / "repo"
-            _init_repo(repo, {
+            repo = _init_repo(root / "repo", {
                 "packages/app/package.json": "{}\n",
                 "pyproject.toml": "[project]\nname='demo'\n",
             })
             # Untracked shared dependency directories in main repo.
             dep_a = repo / "packages" / "app" / "node_modules" / "pkg"
-            dep_a.mkdir(parents=True)
-            (dep_a / "index.js").write_text("module.exports = 42;\n", encoding="utf-8")
+            _write(dep_a / "index.js", "module.exports = 42;\n")
             dep_b = repo / ".venv" / "Lib"
-            dep_b.mkdir(parents=True)
-            (dep_b / "marker.txt").write_text("keep-me\n", encoding="utf-8")
+            _write(dep_b / "marker.txt", "keep-me\n")
 
             settings = config.WorktreeSettings(shared_dirs=["packages/app/node_modules", ".venv"], explicit=True)
             wt = root / "wt-task-1"
@@ -138,11 +143,9 @@ class WorktreePresetLifecycleTests(unittest.TestCase):
     def test_copy_files_stay_invisible_when_clean_and_revert_when_modified(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo = root / "repo"
-            _init_repo(repo, {"src/app.py": "x = 1\n"})
+            repo = _init_repo(root / "repo", {"src/app.py": "x = 1\n"})
             (repo / ".env.test").write_text("DB_URL=sqlite:///:memory:\n", encoding="utf-8")
-            (repo / "config").mkdir()
-            (repo / "config" / "local.test.json").write_text('{"mode": "test"}\n', encoding="utf-8")
+            _write(repo / "config" / "local.test.json", '{"mode": "test"}\n')
 
             settings = config.WorktreeSettings(
                 shared_dirs=[],
@@ -165,9 +168,7 @@ class WorktreePresetLifecycleTests(unittest.TestCase):
             with patch.object(git_ops, "_preset_meta_path", wraps=git_ops._preset_meta_path) as locate:
                 self.assertTrue(git_ops.commit_worktree_changes(wt, "feat: update app", base_ref="main", allowed_paths=["src/**"]))
                 locate.assert_called_once_with(wt)
-            committed = subprocess.run(
-                ["git", "show", "--name-only", "--pretty=format:", "HEAD"], cwd=wt, capture_output=True, text=True, check=True,
-            ).stdout.split()
+            committed = _git(wt, "show", "--name-only", "--pretty=format:", "HEAD").split()
             self.assertEqual(committed, ["src/app.py"])
 
             # Mutating a preset copy_file violates whitelist even under wildcard allowed_paths and restores exact original bytes!
@@ -190,15 +191,12 @@ class WorktreePresetLifecycleTests(unittest.TestCase):
     def test_restore_modified_preset_files_does_not_delete_through_parent_link_escape(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo = root / "repo"
-            _init_repo(repo, {"src/app.py": "x = 1\n"})
-            (repo / "config").mkdir()
-            (repo / "config" / "local.test.json").write_text('{"mode": "seeded"}\n', encoding="utf-8")
+            repo = _init_repo(root / "repo", {"src/app.py": "x = 1\n"})
+            _write(repo / "config" / "local.test.json", '{"mode": "seeded"}\n')
 
             outside_dir = root / "outside_dir"
-            outside_dir.mkdir()
             sentinel = outside_dir / "local.test.json"
-            sentinel.write_text('{"secret": "do-not-delete"}\n', encoding="utf-8")
+            _write(sentinel, '{"secret": "do-not-delete"}\n')
 
             settings = config.WorktreeSettings(
                 shared_dirs=[],
@@ -233,11 +231,9 @@ class WorktreePresetLifecycleTests(unittest.TestCase):
 
     def test_detect_worktree_preset_candidates_skips_tracked_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp) / "repo"
-            _init_repo(repo, {".env.test": "tracked-should-be-skipped\n"})
-            (repo / ".venv").mkdir()
-            (repo / "web" / "node_modules").mkdir(parents=True)
-            (repo / "packages" / "ui" / "node_modules").mkdir(parents=True)
+            repo = _init_repo(Path(tmp) / "repo", {".env.test": "tracked-should-be-skipped\n"})
+            for directory in (".venv", "web/node_modules", "packages/ui/node_modules"):
+                (repo / directory).mkdir(parents=True)
             (repo / ".env.test.local").write_text("SECRET=local\n", encoding="utf-8")
 
             candidates = git_ops.detect_worktree_preset_candidates(repo)
@@ -249,26 +245,18 @@ class EditableVenvGateIsolationTests(unittest.TestCase):
     def test_gate_imports_worktree_code_ahead_of_editable_main_repo_pth(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo = root / "repo"
-            _init_repo(repo, {
+            repo = _init_repo(root / "repo", {
                 "pkg_root.py": 'VALUE = "MAIN"\n',
                 "src/pkg_src.py": 'VALUE = "MAIN_SRC"\n',
             })
             # Simulate an editable install in .venv pointing directly to the MAIN repository paths.
             win_sp = repo / ".venv" / "Lib" / "site-packages"
-            posix_sp = repo / ".venv" / "lib" / "python3.11" / "site-packages"
-            win_sp.mkdir(parents=True)
-            posix_sp.mkdir(parents=True)
-            (repo / ".venv" / "pyvenv.cfg").write_text("home = C:/Python\n", encoding="utf-8")
+            _write(repo / ".venv" / "pyvenv.cfg", "home = C:/Python\n")
             pth_content = f"{repo.resolve()}\n{(repo / 'src').resolve()}\n"
-            (win_sp / "demo.pth").write_text(pth_content, encoding="utf-8")
-            (posix_sp / "demo.pth").write_text(pth_content, encoding="utf-8")
-            dist_info = win_sp / "demo-0.1.dist-info"
-            dist_info.mkdir()
-            (dist_info / "direct_url.json").write_text(
-                json.dumps({"url": repo.resolve().as_uri(), "dir_info": {"editable": True}}),
-                encoding="utf-8",
-            )
+            _write(win_sp / "demo.pth", pth_content)
+            _write(repo / ".venv/lib/python3.11/site-packages/demo.pth", pth_content)
+            direct_url = {"url": repo.resolve().as_uri(), "dir_info": {"editable": True}}
+            _write(win_sp / "demo-0.1.dist-info" / "direct_url.json", json.dumps(direct_url))
 
             warnings = gates.detect_editable_venv_warnings(repo)
             self.assertTrue(warnings)
@@ -300,15 +288,13 @@ class EngineWorktreePresetTests(unittest.TestCase):
     def test_prompt_includes_shared_deps_and_worker_preset_edit_reverts_with_event(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            repo = root / "repo"
-            _init_repo(repo, {"src/app.py": "VALUE = 1\n"})
+            repo = _init_repo(root / "repo", {"src/app.py": "VALUE = 1\n"})
             (repo / ".venv").mkdir()
             (repo / ".env.test").write_text("TEST_SECRET=keep\n", encoding="utf-8")
 
-            cfg_dir = repo / ".baton"
-            cfg_dir.mkdir(exist_ok=True)
-            cfg_path = cfg_dir / "baton.toml"
-            cfg_path.write_text(
+            cfg_path = repo / ".baton" / "baton.toml"
+            _write(
+                cfg_path,
                 "\n".join([
                     "[daemon]",
                     'base_branch = "main"',
@@ -335,7 +321,6 @@ class EngineWorktreePresetTests(unittest.TestCase):
                     'provider = "fake"',
                     'model = "fake-model"',
                 ]) + "\n",
-                encoding="utf-8",
             )
 
             loader = config.HotReloadConfig(cfg_path)
@@ -363,9 +348,9 @@ class EngineWorktreePresetTests(unittest.TestCase):
             store.freeze_merge_branches(run_id, "main", "dev")
             store.register_plan(run_id, plan)
             git_ops.ensure_git_ready(repo, "main", "dev")
-            subprocess.run(["git", "branch", "-f", "dev", "main"], cwd=repo, check=True, capture_output=True)
+            _git(repo, "branch", "-f", "dev", "main")
             milestone_branch = next(m["branch_name"] for m in store.get_milestones(run_id) if m["id"] == "M1")
-            subprocess.run(["git", "branch", "-f", milestone_branch, "dev"], cwd=repo, check=True, capture_output=True)
+            _git(repo, "branch", "-f", milestone_branch, "dev")
 
             prompts_seen: list[str] = []
             calls = 0
@@ -380,12 +365,9 @@ class EngineWorktreePresetTests(unittest.TestCase):
                 calls += 1
                 prompts_seen.append(prompt)
                 if calls == 1:
-                    # Attempt 1 mutates BOTH src/app.py and seeded .env.test -> must revert .env.test & emit event!
+                    # Only the first attempt also changes a seeded file, triggering a revert and event.
                     (workdir / ".env.test").write_text("TEST_SECRET=tampered\n", encoding="utf-8")
-                    (workdir / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
-                else:
-                    # Attempt 2 performs only allowed edit.
-                    (workdir / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+                (workdir / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
                 return (
                     CLIResult(status="ok", exit_code=0, stdout="done", stderr="", duration_sec=0.1, command=["fake"]),
                     "fake:fake-model",
@@ -409,36 +391,23 @@ class EngineWorktreePresetTests(unittest.TestCase):
             events = [e for e in store.get_events(run_id, limit=-1) if e["kind"] == "preset_file_modified_reverted"]
             self.assertEqual(len(events), 1)
             self.assertEqual(json.loads(events[0]["payload_json"]), {"files": [".env.test"]})
-            committed = subprocess.run(
-                ["git", "show", "--name-only", "--pretty=format:", milestone_branch],
-                cwd=repo, capture_output=True, text=True, check=True,
-            ).stdout
+            committed = _git(repo, "show", "--name-only", "--pretty=format:", milestone_branch)
             self.assertIn("src/app.py", committed)
             self.assertNotIn(".env.test", committed)
 
 
 class WorkspaceWorktreePresetsHttpTests(unittest.TestCase):
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
-        self.repo = self.root / "repo"
-        _init_repo(self.repo, {".env.example": "EX=1\n"})
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.repo = _init_repo(self.root / "repo", {".env.example": "EX=1\n"})
         (self.repo / "web" / "node_modules").mkdir(parents=True)
-        win_sp = self.repo / ".venv" / "Lib" / "site-packages"
-        win_sp.mkdir(parents=True)
-        (self.repo / ".venv" / "pyvenv.cfg").write_text("home = C:/Python\n", encoding="utf-8")
-        (win_sp / "editable.pth").write_text(str(self.repo.resolve()) + "\n", encoding="utf-8")
+        _write(self.repo / ".venv" / "pyvenv.cfg", "home = C:/Python\n")
+        _write(self.repo / ".venv/Lib/site-packages/editable.pth", str(self.repo.resolve()) + "\n")
         (self.repo / ".env.test.local").write_text("SECRET=local\n", encoding="utf-8")
 
-        cfg_dir = self.repo / ".baton"
-        cfg_dir.mkdir(exist_ok=True)
-        self.config_path = cfg_dir / "baton.toml"
+        self.config_path = self.repo / ".baton" / "baton.toml"
         example = Path(__file__).resolve().parents[1] / "baton.example.toml"
-        self.config_path.write_text(
-            "# top comment preserved\n" + example.read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
+        _write(self.config_path, "# top comment preserved\n" + example.read_text(encoding="utf-8"))
         cred_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.server = create_server(
             self.repo,
@@ -468,6 +437,24 @@ class WorkspaceWorktreePresetsHttpTests(unittest.TestCase):
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except HTTPError as err:
             return err.code, json.loads(err.read().decode("utf-8"))
+
+    def test_preset_discovery_uses_detached_settings_outside_the_config_lock(self) -> None:
+        unlocked = []
+
+        def detect(repo):
+            if self.server.config_lock.acquire(blocking=False):
+                try:
+                    unlocked.append(repo)
+                    self.server.loader.current.worktree.copy_files.append("later.env")
+                finally:
+                    self.server.config_lock.release()
+            return {"shared_dirs": [], "copy_files": []}
+
+        with patch("vibebaton.web_server.detect_worktree_preset_candidates", detect):
+            status, payload = self._request("GET", "/api/workspace/worktree-presets")
+        self.assertEqual(status, 200)
+        self.assertEqual(unlocked, [self.repo])
+        self.assertEqual(payload["missing_copy_files"], [])
 
     def test_get_and_put_worktree_presets_preserve_comments_and_validate_inputs(self) -> None:
         status, payload = self._request("GET", "/api/workspace/worktree-presets")
@@ -530,15 +517,11 @@ class WorkspaceWorktreePresetsHttpTests(unittest.TestCase):
     def test_linked_worktree_propagates_shared_dir_from_main_repo_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            main_repo = root / "main-repo"
-            _init_repo(main_repo, {"web/package.json": "{}\n"})
-            dep = main_repo / "web" / "node_modules" / "pkg"
-            dep.mkdir(parents=True)
-            (dep / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+            main_repo = _init_repo(root / "main-repo", {"web/package.json": "{}\n"})
+            _write(main_repo / "web/node_modules/pkg/index.js", "module.exports = 1;\n")
 
             outside = root / "outside-dir"
-            outside.mkdir(parents=True)
-            (outside / "secret.txt").write_text("nope\n", encoding="utf-8")
+            _write(outside / "secret.txt", "nope\n")
 
             linked = root / "linked-wt"
             git_ops.create_worktree(main_repo, linked, "feat-linked", "main")

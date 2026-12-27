@@ -12,127 +12,36 @@ Covers:
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import tempfile
-import threading
 import tomllib
 import unittest
-from http.client import HTTPMessage
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from unittest.mock import patch
+from urllib.request import Request
 
 from tests.readiness_fixtures import all_ready_host
-from vibebaton import credentials
-from vibebaton.config import BatonConfig, HotReloadConfig, LimitSettings
+from tests.test_web_server import WebServerTestCase
+from vibebaton.config import HotReloadConfig, LimitSettings
 from vibebaton.db import StateStore
 from vibebaton.report import compute_run_limit_state
 from vibebaton.schemas import RunStatus
-from vibebaton.web_server import create_server
-
-EXAMPLE_CONFIG = Path(__file__).resolve().parents[1] / "baton.example.toml"
-DEV_ORIGIN = "http://localhost:5173"
 
 
-def _fake_provider_probe(
-    config: BatonConfig,
-    *,
-    provider: str | None = None,
-    role: str | None = None,
-    model: str | None = None,
-    credentials_path: Path | None = None,
-) -> credentials.ProbeResult:
-    role_config = config.roles.get(role) if role is not None else None
-    target = provider or (role_config.provider if role_config else "")
-    ok = target in {"codex_sub", "dsh_opencode", "host_native"}
-    return {
-        "ok": ok,
-        "provider": target,
-        "detail": "CLI available" if ok else "CLI unavailable",
-        "latency_ms": 0.25,
-        "install_hint": "" if ok else "Check PATH",
-    }
-
-
-class _LimitsApiTestCase(unittest.TestCase):
-    """Isolated loopback VibeBatonWebServer fixture for limits API contract tests."""
+class _LimitsApiTestCase(WebServerTestCase):
+    """The shared web server fixture on a host where every tool is ready."""
 
     def setUp(self) -> None:
-        temp_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(temp_dir.cleanup)
-        self.repo = Path(temp_dir.name).resolve()
-        self.config_path = self.repo / ".baton" / "baton.toml"
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(EXAMPLE_CONFIG, self.config_path)
-        self.credentials_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "credentials.json"
-        self.enterContext(patch.dict(os.environ))
-        for key in credentials.SUPPORTED_KEYS:
-            os.environ.pop(key, None)
-        os.environ["VIBEBATON_DEV_ORIGINS"] = DEV_ORIGIN
         self.enterContext(all_ready_host())
-        self.provider_probe = Mock(side_effect=_fake_provider_probe)
-        self.spawn_calls: list[tuple[Path, Path, str]] = []
-
-        self.server = create_server(
-            self.repo,
-            port=0,
-            daemon_spawner=self._fake_spawner,
-            credentials_path=self.credentials_path,
-            provider_probe=self.provider_probe,
-        )
-        self.addCleanup(self.server.server_close)
-        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join, timeout=5)
-        self.addCleanup(self.server.shutdown)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
-
-    def _fake_spawner(self, repo_path: Path, config_path: Path, run_id: str) -> int:
-        self.spawn_calls.append((repo_path, config_path, run_id))
-        return 4242
-
-    def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
-        try:
-            response = urlopen(request, timeout=30)
-        except HTTPError as exc:
-            response = exc
-        with response:
-            headers = response.headers
-            raw = response.read()
-            content_type = headers.get_content_type()
-            if raw and content_type == "application/json":
-                body = json.loads(raw)
-            elif raw and content_type.startswith("text/"):
-                body = raw.decode(headers.get_content_charset() or "utf-8")
-            else:
-                body = raw
-            return response.status, headers, body
-
-    def get(self, path: str) -> tuple[int, HTTPMessage, Any]:
-        return self._request(Request(self.base + path, headers={"Origin": DEV_ORIGIN}))
-
-    def send_json(self, path: str, payload: dict[str, Any], method: str = "POST") -> tuple[int, HTTPMessage, Any]:
-        return self._send_raw_json(path, json.dumps(payload).encode("utf-8"), method)
-
-    def _send_raw_json(self, path: str, payload: bytes, method: str = "POST") -> tuple[int, HTTPMessage, Any]:
-        request = Request(
-            self.base + path,
-            data=payload,
-            headers={"Content-Type": "application/json", "Origin": DEV_ORIGIN},
-            method=method,
-        )
-        return self._request(request)
+        super().setUp()
 
 
 class TestLimitsConfigApi(_LimitsApiTestCase):
     def test_get_config_roles_includes_default_zero_limits(self) -> None:
         status, headers, body = self.get("/api/config/roles")
         self.assertEqual(status, 200)
-        self.assertEqual(headers["Access-Control-Allow-Origin"], DEV_ORIGIN)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         self.assertEqual(
             set(body),
             {"config_path", "providers", "roles", "role_defaults", "role_providers", "budget_profile", "model_catalog",
@@ -151,12 +60,34 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         self.assertIsInstance(body["limits"]["max_model_minutes"], float)
         self.assertIsInstance(body["limits"]["max_reported_cost_usd"], float)
 
+    def test_providers_query_reads_only_names_without_any_provider_check(self) -> None:
+        names = {"claude_sub": "Fixture Claude", "not_configured": "Unused"}
+        with patch("vibebaton.dsh_profiles.discovered_dsh_display_names", return_value=names):
+            full = self.get("/api/config/roles")[2]
+            self.assertEqual(self.get("/api/config/roles?providers=0")[2], full)
+            self.provider_probe.assert_called()
+            self.provider_probe.reset_mock()
+            with (
+                patch.object(self.server, "provider_checks", side_effect=AssertionError("probed providers")),
+                patch("vibebaton.web_server._budget_config_payload", side_effect=AssertionError("built the catalog")),
+                patch("vibebaton.case_export._literal_secret_patterns", side_effect=AssertionError("read secrets")),
+            ):
+                status, _, light = self.get("/api/config/roles?providers=1")
+        self.assertEqual(status, 200, light)
+        self.provider_probe.assert_not_called()
+        # Providers that are not ready stay listed, in the configured order, with nothing but their name.
+        self.assertEqual(light, {"workspace": full["workspace"], "providers": {
+            name: {"display_name": names[name]} if name in names else {} for name in full["providers"]
+        }})
+        self.assertEqual(list(light["providers"]), list(self.server.loader.current.providers))
+        self.assertEqual(full["providers"]["claude_sub"]["display_name"], "Fixture Claude")
+
     def test_put_config_limits_round_trip_and_budget_response_unchanged(self) -> None:
         payload = {"max_invocations": 50, "max_model_minutes": 10.5, "max_reported_cost_usd": 5}
         status, headers, body = self.send_json("/api/config/limits", payload, method="PUT")
 
         self.assertEqual(status, 200)
-        self.assertEqual(headers["Access-Control-Allow-Origin"], DEV_ORIGIN)
+        self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         self.assertEqual(set(body), {"limits", "config_path"})
         self.assertEqual(body["config_path"], str(self.config_path))
         self.assertEqual(
@@ -358,7 +289,7 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         other = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         other_config = other / ".baton" / "baton.toml"
         other_config.parent.mkdir(parents=True)
-        shutil.copy2(EXAMPLE_CONFIG, other_config)
+        shutil.copy2(self.example_path, other_config)
         status, _, roles = self.get("/api/config/roles")
         self.assertEqual(status, 200)
         workspace = roles["workspace"]

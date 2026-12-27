@@ -129,6 +129,10 @@ function mergeObjects(base: ObjectValue, patch: ObjectValue, path = '', composin
   return result;
 }
 
+/** The acknowledged session with every edit still waiting to be written. */
+const withQueued = (saved: GuidedSession, queue: readonly QueuedSave[]) =>
+  queue.reduce((view, { patch }) => mergeObjects(view, patch) as GuidedSession, saved);
+
 function lineupMaps(patch: GuidedSessionPatch): (Record<string, string | null> | undefined)[] {
   return [patch.workflow?.lineup?.roles, patch.workflow?.lineup?.model_overrides];
 }
@@ -153,20 +157,14 @@ async function checkLaunchSave(api: GuidedSessionApi, context: LaunchCheckContex
   const { expected, expectedRevision, pendingLaunchId: expectedPendingId } = context;
   const { workspace: source, ...saved } = await api.getGuidedSession();
   const pending = saved.workflow.guided_pending_launch;
-  if (!sameWorkspace(workspace ?? null, source ?? null) || saved.workspace_path !== expected.workspace_path
+  const sameContent = expectedRevision !== undefined
+    ? saved.revision === expectedRevision
+      || (saved.revision === expectedRevision + 1 && expectedPendingId && pendingLaunchId(pending) === expectedPendingId)
+    : saved.workflow.launch_request_id === expected.workflow.launch_request_id
+      && (pending == null || pending === expected.workflow.guided_pending_launch)
+      && JSON.stringify(saved.brainstorm) === JSON.stringify(expected.brainstorm);
+  if (!sameContent || !sameWorkspace(workspace ?? null, source ?? null) || saved.workspace_path !== expected.workspace_path
     || saved.active_stage !== expected.active_stage || saved.active_run_id !== expected.active_run_id) {
-    throw new Error('The session changed before the launch was confirmed');
-  }
-  if (expectedRevision !== undefined) {
-    if (saved.revision === expectedRevision) return saved;
-    if (saved.revision === expectedRevision + 1 && expectedPendingId && pendingLaunchId(pending) === expectedPendingId) {
-      return saved;
-    }
-    throw new Error('The session changed before the launch was confirmed');
-  }
-  if (saved.workflow.launch_request_id !== expected.workflow.launch_request_id
-    || (pending != null && pending !== expected.workflow.guided_pending_launch)
-    || JSON.stringify(saved.brainstorm) !== JSON.stringify(expected.brainstorm)) {
     throw new Error('The session changed before the launch was confirmed');
   }
   return saved;
@@ -211,9 +209,6 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     let current = true;
     const currentGeneration = ++generation.current;
     mounted.current = true;
-    sessionRef.current = null;
-    revisionRef.current = undefined;
-    sessionConflictRef.current = false;
     setSession(null);
     setWorkspace(undefined);
     setLoading(true);
@@ -322,9 +317,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
         if (generation.current !== currentGeneration) throw new Error('Session changed during save');
         if (write.checkLaunch) setNeedsLaunchCheck(false);
         if (typeof saved.revision === 'number') revisionRef.current = saved.revision;
-        const view = queue.current.reduce<GuidedSession>(
-          (current, queued) => mergeObjects(current, queued.patch) as GuidedSession, saved,
-        );
+        const view = withQueued(saved, queue.current);
         sessionRef.current = view;
         if (mounted.current) setSession(view);
       }
@@ -416,9 +409,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       if (generation.current === currentGeneration) {
         queue.current = [...queue.current, ...resetQueue.current];
         if (sessionRef.current) {
-          const view = queue.current.reduce<GuidedSession>(
-            (current, queued) => mergeObjects(current, queued.patch) as GuidedSession, sessionRef.current,
-          );
+          const view = withQueued(sessionRef.current, queue.current);
           sessionRef.current = view;
           if (mounted.current) setSession(view);
         }
