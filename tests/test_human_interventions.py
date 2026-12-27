@@ -460,6 +460,23 @@ class HumanInterventionsRuleTests(unittest.TestCase):
         self.assertEqual(sorted_summary["by_category"]["decision"], 1)
         self.assertEqual(sorted_summary["by_category"]["scope_extension"], 0)
 
+    def test_skips_payload_json_parsing_for_non_human_actors(self) -> None:
+        from unittest.mock import patch
+
+        events = [
+            _make_event(i, "role_completed", actor="engine", payload_json='{"heavy": true}')
+            for i in range(1, 51)
+        ]
+        events.append(
+            _make_event(51, "human_decision", actor="human", payload_json='{"decision": "approve", "source": "human"}')
+        )
+        with patch("vibebaton.interventions.json.loads", wraps=json.loads) as mock_loads:
+            summary = count_human_interventions(events)
+
+        self.assertEqual(mock_loads.call_count, 1)
+        self.assertEqual(summary["total"], 1)
+        self.assertEqual(summary["by_category"]["decision"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

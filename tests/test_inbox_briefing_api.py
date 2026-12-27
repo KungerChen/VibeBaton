@@ -259,7 +259,7 @@ class TestInboxBriefingApi(unittest.TestCase):
 
                 self.assertEqual(inbox_reads.call_count, 1)
                 paused_event_calls = [c for c in mock_get_events.call_args_list if c.args[1] == run_id]
-                self.assertEqual(len(paused_event_calls), 1)
+                self.assertEqual(len(paused_event_calls), 0)
 
             expected_briefing = derive_briefing(store, cursor)
             self.assertEqual(merged["briefing"], expected_briefing)
@@ -360,7 +360,7 @@ class TestInboxBriefingApi(unittest.TestCase):
                     merged = get("/api/inbox-briefing")
 
                 run_event_calls = [c for c in mock_get_events.call_args_list if c.args[1] == run_id]
-                self.assertEqual(len(run_event_calls), 1)
+                self.assertEqual(len(run_event_calls), 0)
 
             self.assertEqual(merged["briefing"], derive_briefing(store, cursor))
 
@@ -382,13 +382,21 @@ class TestInboxBriefingApi(unittest.TestCase):
             middle = store.get_events(quiet[0], limit=-1)[-2]["id"]
 
             seen: dict[str, list] = {}
-            with patch.object(StateStore, "get_events", wraps=StateStore.get_events, autospec=True) as reads:
+            with (
+                patch.object(store, "get_briefing_batch_data", wraps=store.get_briefing_batch_data) as batches,
+                patch.object(store, "get_events", wraps=store.get_events) as reads,
+            ):
                 inbox = derive_inbox(store, events_out=seen)
-            self.assertEqual([call.args[1] for call in reads.call_args_list], [cooling])
+            batches.assert_called_once()
+            reads.assert_not_called()
+            self.assertEqual(set(store.get_briefing_batch_data()["events_by_run"]), {cooling})
             self.assertEqual(set(seen), {cooling})  # a skipped history is absent, never recorded as empty
             self.assertEqual([(item["run_id"], item["kind"]) for item in inbox["items"]], [(cooling, "long_cooldown")])
 
             full = {run_id: store.get_events(run_id, limit=-1) for run_id in runs}
+            last_read = full[quiet[0]][-1]["id"]
+            batch = store.get_briefing_batch_data(after_event_id=position, run_event_ids={quiet[0]: last_read})
+            self.assertEqual(set(batch["events_by_run"]), {cooling, quiet[1]})
             start = {"event_id": position, "at": 1.0}
             with _serving(repo, tmp) as get:
                 for cursor in (None, {"event_id": 0, "at": 1.0}, start,
@@ -443,6 +451,45 @@ class TestInboxBriefingApi(unittest.TestCase):
                  by_id[r2]["passed_milestones"], by_id[r2]["total_milestones"]),
                 (0, 0, 0, 0),
             )
+
+    def test_single_connection_for_inbox_briefing_runs_and_battle_report(self) -> None:
+        from vibebaton.report import generate_battle_report
+
+        with _workspace() as (tmp, repo, rfc, store):
+            r1 = store.create_run(repo, rfc, run_id="run-conn-1")
+            store.register_plan(r1, PLAN)
+            store.update_run_status(r1, RunStatus.PAUSED, summary="Paused")
+            store.log_event(r1, "run_paused", actor="human", message="Paused")
+
+            r2 = store.create_run(repo, rfc, run_id="run-conn-2")
+            store.update_run_status(r2, RunStatus.COMPLETED, summary="Done")
+
+            with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                inbox = derive_inbox(store)
+                self.assertEqual(mock_conn.call_count, 1)
+            self.assertEqual(len(inbox["items"]), 1)
+
+            cursor = {"event_id": 0, "at": 0.0}
+            with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                briefing = derive_briefing(store, cursor)
+                self.assertEqual(mock_conn.call_count, 1)
+            self.assertEqual(len(briefing["runs"]), 2)
+
+            with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                report = generate_battle_report(store, r1, lang="en")
+                self.assertEqual(mock_conn.call_count, 1)
+            self.assertIn(r1, report)
+
+            with _serving(repo, tmp) as get:
+                with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                    runs_payload = get("/api/runs")
+                    self.assertEqual(mock_conn.call_count, 1)
+                self.assertEqual(len(runs_payload["runs"]), 2)
+
+                with patch.object(StateStore, "_connect", wraps=StateStore._connect, autospec=True) as mock_conn:
+                    report_payload = get(f"/api/runs/{r1}/report")
+                    self.assertEqual(mock_conn.call_count, 1)
+                self.assertEqual(report_payload["battle_report_markdown"], report)
 
 
 if __name__ == "__main__":

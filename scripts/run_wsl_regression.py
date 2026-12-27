@@ -25,11 +25,25 @@ from vibebaton.regression_proof import NATIVE, checked_attempts, executor_hashes
 from vibebaton.studio_settings import regression_settings
 from wsl_trial import COMMAND, MAX_WSL_JOBS, MILESTONE, NO_WINDOW, PARTITION, current_review, git, ref, report_baseline
 
-CONFLICT_RESOLVER_MODULES = (
+STATIC_OVERLAP_MODULES = (
     "test_conflict_resolver_engine.py",
     "test_conflict_resolver_gate.py",
     "test_conflict_resolver_merge.py",
     "test_conflict_resolver_merge_direct.py",
+    "test_assistant_actions_workspace_windows.py",
+    "test_assistant_profile_api.py",
+    "test_case_export.py",
+    "test_cli_runner_stream_json.py",
+    "test_effort_invariants.py",
+    "test_gate_process_cleanup.py",
+    "test_gates.py",
+    "test_install_script.py",
+    "test_no_console_window.py",
+    "test_process_tree_probe.py",
+    "test_review_parts.py",
+    "test_run_tests_parallel_windows.py",
+    "test_sandbox.py",
+    "test_worktree_presets_windows.py",
 )
 from wsl_trial_checkout import checkout, check_platforms, repository, revision
 from wsl_trial_studio import current_studio_gate
@@ -99,7 +113,7 @@ def worker_flags(options, *, explicit_only=False):
 def _overlap_windows_options(options):
     explicit_j = bool(options and getattr(options, "explicit_jobs", False))
     explicit_h = bool(options and getattr(options, "explicit_heavy_jobs", False))
-    jobs = min(4, options.j) if explicit_j else 4
+    jobs = min(5, options.j) if explicit_j else 5
     heavy = min(jobs, min(2, options.heavy_jobs) if explicit_h else 2)
     return argparse.Namespace(
         j=jobs,
@@ -315,8 +329,8 @@ def dual_report(root, manifest, started, options, wsl, native, full, validate, l
     manifest.update(linux=sorted(wsl), native={key:NATIVE[key] for key in sorted(native)})
     manifest["wsl_unavailable"] = {k: v for k, v in manifest["native"].items() if k not in wsl}
     write(root/"plan.json", manifest)
-    static_conflict = {name for name in CONFLICT_RESOLVER_MODULES if name in expected} if full else set()
-    static_win = (native | static_conflict) if (
+    static_extra = {name for name in STATIC_OVERLAP_MODULES if name in expected} if full else set()
+    static_win = (native | static_extra) if (
         full and manifest.get("selection") != "targeted" and len(wsl) > 1
     ) else set()
     native_sha = manifest.get("native_head", manifest["candidate"])
@@ -338,7 +352,7 @@ def dual_report(root, manifest, started, options, wsl, native, full, validate, l
     else:
         left, lsummary = linux() if wsl else ({}, {})
         static_right, static_summary = {}, {}
-    supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())} | static_conflict
+    supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())} | static_extra
     native = native | supplemental
     write(root/"native-plan.json", dict(modules=sorted(native), supplemental=sorted(supplemental)))
     validate()

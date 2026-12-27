@@ -1160,22 +1160,26 @@ class StateStore:
             self._repair_contract(conn, node.run_id)
             return self._repair_state(conn, node)
 
+    @staticmethod
+    def _list_repair_states_in_conn(conn: sqlite3.Connection, run_id: str) -> dict[tuple[str, str], NodeState]:
+        rows = conn.execute(
+            "SELECT node_kind,target_id,revision,state_json FROM review_repair_state WHERE run_id=?",
+            (run_id,),
+        ).fetchall()
+        states: dict[tuple[str, str], NodeState] = {}
+        for row in rows:
+            node = NodeKey(run_id, row["node_kind"], row["target_id"])
+            state = decode_state(row["state_json"])
+            if state.node != node or state.revision != row["revision"]:
+                raise SchemaValidationError("Inconsistent repair state")
+            states[(row["node_kind"], row["target_id"])] = state
+        return states
+
     def list_repair_states(self, run_id: str) -> dict[tuple[str, str], NodeState]:
         with self._connect() as conn:
             conn.execute("BEGIN")
             self._repair_contract(conn, run_id)
-            rows = conn.execute(
-                "SELECT node_kind,target_id,revision,state_json FROM review_repair_state WHERE run_id=?",
-                (run_id,),
-            ).fetchall()
-            states: dict[tuple[str, str], NodeState] = {}
-            for row in rows:
-                node = NodeKey(run_id, row["node_kind"], row["target_id"])
-                state = decode_state(row["state_json"])
-                if state.node != node or state.revision != row["revision"]:
-                    raise SchemaValidationError("Inconsistent repair state")
-                states[(row["node_kind"], row["target_id"])] = state
-            return states
+            return self._list_repair_states_in_conn(conn, run_id)
 
     def freeze_repair_authorization(self, run_id: str, plans: dict[str, Any]) -> dict[str, Any]:
         """Concurrent first readers must all use the same server-computed authorization."""
@@ -2951,6 +2955,42 @@ class StateStore:
                 "quotas": quotas,
             }
 
+    def get_battle_report_data(self, run_id: str) -> dict[str, Any] | None:
+        """Read all data required for ``generate_battle_report`` in one SQLite snapshot."""
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            row = self._find_run_row(conn, run_id)
+            if row is None:
+                return None
+            milestones = [dict(r) for r in conn.execute(
+                "SELECT * FROM milestones WHERE run_id = ? ORDER BY idx ASC", (run_id,)
+            ).fetchall()]
+            tasks = [dict(r) for r in conn.execute(
+                "SELECT * FROM tasks WHERE run_id = ? ORDER BY created_at ASC, id ASC", (run_id,)
+            ).fetchall()]
+            events = [dict(r) for r in conn.execute(
+                "SELECT * FROM events WHERE run_id = ? ORDER BY id ASC", (run_id,)
+            ).fetchall()]
+            repair_contract = self._repair_contract(conn, run_id)
+            repair_states = self._list_repair_states_in_conn(conn, run_id)
+            sep_row = conn.execute(
+                "SELECT policy, snapshot_json FROM run_review_separation WHERE run_id=?", (run_id,)
+            ).fetchone()
+            review_separation = (
+                ("relaxed", rs.snapshot_from_dict(None))
+                if sep_row is None
+                else (sep_row[0], rs.snapshot_from_dict(json.loads(sep_row[1])))
+            )
+            return {
+                "run": dict(row),
+                "milestones": milestones,
+                "tasks": tasks,
+                "events": events,
+                "repair_contract": repair_contract,
+                "repair_states": repair_states,
+                "review_separation": review_separation,
+            }
+
     def failure_snapshot(self, run_id: str) -> FailureSnapshot:
         """Read one failure epoch and release SQLite before inspecting artifacts or building prompts."""
         with self._connect() as conn:
@@ -3272,8 +3312,10 @@ class StateStore:
                 updated_at = _parse_previous_updated_at(event["payload_json"]) or created_at
         return max(updated_at, latest)
 
-    def get_last_activity_timestamps(self, runs: Sequence[Mapping[str, Any]]) -> dict[str, float]:
-        """Return the last non-visibility activity timestamp for multiple runs in one connection."""
+    @staticmethod
+    def _last_activity_timestamps_in_conn(
+        conn: sqlite3.Connection, runs: Sequence[Mapping[str, Any]],
+    ) -> dict[str, float]:
         by_id: dict[str, Mapping[str, Any]] = {}
         for run in runs:
             by_id.setdefault(str(run["id"]), run)
@@ -3283,24 +3325,23 @@ class StateStore:
         placeholders = ", ".join("?" for _ in unique_ids)
         latest_by_run: dict[str, tuple[float | None, int | None]] = {}
         vis_by_run: dict[str, list[sqlite3.Row]] = {}
-        with self._connect() as conn:
-            for row in conn.execute(
-                f"SELECT run_id, MAX(created_at) AS max_ts, MAX(id) AS max_id FROM events "
-                f"WHERE run_id IN ({placeholders}) AND kind NOT IN ('run_archived', 'run_unarchived') "
-                "GROUP BY run_id",
-                unique_ids,
-            ):
-                latest_by_run[str(row["run_id"])] = (
-                    float(row["max_ts"]) if row["max_ts"] is not None else None,
-                    int(row["max_id"]) if row["max_id"] is not None else None,
-                )
-            for row in conn.execute(
-                f"SELECT run_id, id, created_at, payload_json FROM events "
-                f"WHERE run_id IN ({placeholders}) AND kind IN ('run_archived', 'run_unarchived') "
-                "ORDER BY run_id, id DESC",
-                unique_ids,
-            ):
-                vis_by_run.setdefault(str(row["run_id"]), []).append(row)
+        for row in conn.execute(
+            f"SELECT run_id, MAX(created_at) AS max_ts, MAX(id) AS max_id FROM events "
+            f"WHERE run_id IN ({placeholders}) AND kind NOT IN ('run_archived', 'run_unarchived') "
+            "GROUP BY run_id",
+            unique_ids,
+        ):
+            latest_by_run[str(row["run_id"])] = (
+                float(row["max_ts"]) if row["max_ts"] is not None else None,
+                int(row["max_id"]) if row["max_id"] is not None else None,
+            )
+        for row in conn.execute(
+            f"SELECT run_id, id, created_at, payload_json FROM events "
+            f"WHERE run_id IN ({placeholders}) AND kind IN ('run_archived', 'run_unarchived') "
+            "ORDER BY run_id, id DESC",
+            unique_ids,
+        ):
+            vis_by_run.setdefault(str(row["run_id"]), []).append(row)
         result: dict[str, float] = {}
         for rid, run in by_id.items():
             created_at = float(run["created_at"])
@@ -3314,20 +3355,187 @@ class StateStore:
             result[rid] = max(updated_at, latest)
         return result
 
+    def get_last_activity_timestamps(self, runs: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+        """Return the last non-visibility activity timestamp for multiple runs in one connection."""
+        if not runs:
+            return {}
+        with self._connect() as conn:
+            return self._last_activity_timestamps_in_conn(conn, runs)
+
+    def _list_runs_in_conn(self, conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
+        if self.workspace is None:
+            rows = conn.execute(
+                "SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM runs WHERE repo_path = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (self.workspace, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
             self._reap_stale_locks_safely(conn)
-            if self.workspace is None:
-                rows = conn.execute(
-                    "SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM runs WHERE repo_path = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                    (self.workspace, limit),
-                ).fetchall()
-            return [dict(r) for r in rows]
+            return self._list_runs_in_conn(conn, limit)
+
+    def get_runs_list_data(self, limit: int = 20) -> dict[str, Any]:
+        """Read runs, progress counts, decision states, last activities, and waiting payloads in one connection."""
+        with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
+            conn.commit()
+            conn.execute("BEGIN")
+            runs = self._list_runs_in_conn(conn, limit)
+            if not runs:
+                return {
+                    "runs": [],
+                    "progress": {},
+                    "decision_states": {},
+                    "last_activities": {},
+                    "waiting_payloads": {},
+                }
+            run_ids = tuple(str(r["id"]) for r in runs)
+            progress = self._run_progress_counts_in_conn(conn, run_ids)
+            runs_by_id = {str(r["id"]): r for r in runs}
+            decision_states = self._decision_states_in_conn(conn, runs_by_id)
+            activity_runs = [
+                r for r in runs if r.get("finished_at") is None and r.get("status") not in ("RUNNING", "PLANNING")
+            ]
+            last_activities = self._last_activity_timestamps_in_conn(conn, activity_runs)
+            waiting_run_ids = tuple(rid for rid, st in decision_states.items() if st["open_decisions"])
+            waiting_payloads = self._waiting_payloads_by_run_in_conn(conn, waiting_run_ids)
+            return {
+                "runs": runs,
+                "progress": progress,
+                "decision_states": decision_states,
+                "last_activities": last_activities,
+                "waiting_payloads": waiting_payloads,
+            }
+
+    def get_briefing_batch_data(
+        self,
+        *,
+        limit: int = 20,
+        after_event_id: int | None = None,
+        include_inbox: bool = True,
+        skip_full_event_run_ids: Sequence[str] = (),
+        run_event_ids: Mapping[str, int] | None = None,
+    ) -> dict[str, Any]:
+        """Batch-read all inbox and briefing tables in one SQLite snapshot."""
+        with self._connect() as conn:
+            self._reap_stale_locks_safely(conn)
+            conn.commit()
+            conn.execute("BEGIN")
+            runs = self._list_runs_in_conn(conn, limit)
+            if not runs:
+                return {
+                    "runs": [],
+                    "events_after": [],
+                    "milestones_by_run": {},
+                    "tasks_by_run": {},
+                    "events_by_run": {},
+                    "open_decisions_by_run": {},
+                    "waiting_payloads_by_run": {},
+                    "policies_by_run": {},
+                }
+            run_ids = tuple(str(r["id"]) for r in runs)
+            archived_ids = {str(r["id"]) for r in runs if r.get("archived_at") is not None}
+            statuses = {
+                str(r["id"]): str(r.get("status") or "PENDING") for r in runs
+                if include_inbox and r.get("archived_at") is None
+                and str(r.get("status") or "").upper() not in {"SUPERSEDED", "COMPLETED", "PENDING"}
+            }
+            tasks_by_run: dict[str, list[dict[str, Any]]] = {rid: [] for rid in statuses}
+            if statuses:
+                task_ph = ", ".join("?" for _ in statuses)
+                for row in conn.execute(
+                    f"SELECT * FROM tasks WHERE run_id IN ({task_ph}) ORDER BY created_at ASC, id ASC",
+                    tuple(statuses),
+                ):
+                    tasks_by_run[str(row["run_id"])].append(dict(row))
+            # Active runs only need inbox history for a cooling task.
+            inbox_run_ids = tuple(
+                rid for rid, status in statuses.items()
+                if status not in ("RUNNING", "PLANNING") or any(t["status"] == "COOLDOWN" for t in tasks_by_run[rid])
+            )
+            events_after: list[dict[str, Any]] = []
+            events_by_run: dict[str, list[dict[str, Any]]] = {rid: [] for rid in inbox_run_ids}
+            if after_event_id is not None:
+                all_ph = ", ".join("?" for _ in run_ids)
+                if after_event_id == 0:
+                    for row in conn.execute(f"SELECT * FROM events WHERE run_id IN ({all_ph}) ORDER BY id ASC", run_ids):
+                        event = dict(row)
+                        if int(event["id"]) > 0:
+                            events_after.append(event)
+                        if (rid := str(event["run_id"])) in events_by_run:
+                            events_by_run[rid].append(event)
+                else:
+                    skip = archived_ids.union(skip_full_event_run_ids)
+                    positions = run_event_ids or {}
+                    for row in conn.execute(
+                        f"SELECT * FROM events WHERE id > ? AND run_id IN ({all_ph}) ORDER BY id ASC",
+                        (after_event_id, *run_ids),
+                    ):
+                        events_after.append(dict(row))
+                        rid = str(row["run_id"])
+                        if rid not in skip and int(row["id"]) > positions.get(rid, after_event_id):
+                            events_by_run.setdefault(rid, [])
+            if after_event_id != 0 and events_by_run:
+                full_ph = ", ".join("?" for _ in events_by_run)
+                for row in conn.execute(
+                    f"SELECT * FROM events WHERE run_id IN ({full_ph}) ORDER BY id ASC", tuple(events_by_run),
+                ):
+                    events_by_run[str(row["run_id"])].append(dict(row))
+
+            milestones_by_run: dict[str, list[dict[str, Any]]] = {rid: [] for rid in inbox_run_ids}
+            open_decisions_by_run: dict[str, list[RunDecision]] = {rid: [] for rid in inbox_run_ids}
+            waiting_payloads_by_run: dict[str, dict[str, dict[str, Any]]] = {}
+            policies_by_run: dict[str, ApprovalPolicy | None] = {}
+
+            if inbox_run_ids:
+                inbox_ph = ", ".join("?" for _ in inbox_run_ids)
+                for row in conn.execute(
+                    f"SELECT * FROM milestones WHERE run_id IN ({inbox_ph}) ORDER BY idx ASC",
+                    inbox_run_ids,
+                ).fetchall():
+                    milestones_by_run[str(row["run_id"])].append(dict(row))
+                for row in conn.execute(
+                    f"SELECT d.* FROM run_decisions d JOIN runs r ON r.id = d.run_id "
+                    f"WHERE d.run_id IN ({inbox_ph}) AND d.status = 'open' AND r.archived_at IS NULL "
+                    "ORDER BY d.created_at, d.rowid",
+                    inbox_run_ids,
+                ).fetchall():
+                    open_decisions_by_run[str(row["run_id"])].append(cast(RunDecision, dict(row)))
+                for rid, decisions in open_decisions_by_run.items():
+                    if not decisions:
+                        continue
+                    run_events = events_by_run.get(rid, ())
+                    payloads: dict[str, dict[str, Any]] = {}
+                    for ev in run_events:
+                        if ev["kind"] == "waiting_human_decision":
+                            parsed = json.loads(ev["payload_json"])
+                            if decision_id := parsed.get("decision_id"):
+                                payloads[decision_id] = {**parsed, "prompt": ev["message"]}
+                    waiting_payloads_by_run[rid] = payloads
+                    latest_policy: ApprovalPolicy | None = None
+                    for ev in reversed(run_events):
+                        if ev["kind"] == "approval_policy_updated":
+                            policy = ApprovalPolicy.from_dict(json.loads(ev["payload_json"]))
+                            if latest_policy is None or policy.version > latest_policy.version:
+                                latest_policy = policy
+                    policies_by_run[rid] = latest_policy
+
+            return {
+                "runs": runs,
+                "events_after": events_after,
+                "milestones_by_run": milestones_by_run,
+                "tasks_by_run": tasks_by_run,
+                "events_by_run": events_by_run,
+                "open_decisions_by_run": open_decisions_by_run,
+                "waiting_payloads_by_run": waiting_payloads_by_run,
+                "policies_by_run": policies_by_run,
+            }
 
     def update_run_status(
         self,
@@ -4782,6 +4990,57 @@ class StateStore:
                 run, self._latest_approval_policy_in_conn(conn, run_id), self._list_open_decisions_in_conn(conn, run_id),
             )
 
+    @staticmethod
+    def _waiting_payloads_by_run_in_conn(
+        conn: sqlite3.Connection, run_ids: Sequence[str],
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        unique_ids = tuple(dict.fromkeys(str(rid) for rid in run_ids))
+        if not unique_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in unique_ids)
+        by_run: dict[str, dict[str, dict[str, Any]]] = {rid: {} for rid in unique_ids}
+        for row in conn.execute(
+            f"SELECT run_id, message, payload_json FROM events "
+            f"WHERE run_id IN ({placeholders}) AND kind = 'waiting_human_decision' ORDER BY id",
+            unique_ids,
+        ):
+            payload = json.loads(row["payload_json"])
+            if decision_id := payload.get("decision_id"):
+                by_run[str(row["run_id"])][decision_id] = {**payload, "prompt": row["message"]}
+        return by_run
+
+    @staticmethod
+    def _decision_states_in_conn(
+        conn: sqlite3.Connection, runs_by_id: Mapping[str, Mapping[str, Any]],
+    ) -> dict[str, DecisionState]:
+        if not runs_by_id:
+            return {}
+        found_ids = tuple(runs_by_id.keys())
+        found_ph = ", ".join("?" for _ in found_ids)
+        policies: dict[str, ApprovalPolicySnapshot] = {}
+        for row in conn.execute(
+            f"SELECT run_id, id, payload_json FROM events "
+            f"WHERE run_id IN ({found_ph}) AND kind = 'approval_policy_updated' ORDER BY id DESC",
+            found_ids,
+        ):
+            rid = str(row["run_id"])
+            policy = ApprovalPolicy.from_dict(json.loads(row["payload_json"]))
+            existing = policies.get(rid)
+            if existing is None or policy.version > existing.policy.version:
+                policies[rid] = ApprovalPolicySnapshot(policy, row["id"])
+        decisions_by_run: dict[str, list[RunDecision]] = {rid: [] for rid in found_ids}
+        for row in conn.execute(
+            f"SELECT d.* FROM run_decisions d JOIN runs r ON r.id = d.run_id "
+            f"WHERE d.run_id IN ({found_ph}) AND d.status = 'open' AND r.archived_at IS NULL "
+            "ORDER BY d.created_at, d.rowid",
+            found_ids,
+        ):
+            decisions_by_run[str(row["run_id"])].append(cast(RunDecision, dict(row)))
+        return {
+            rid: StateStore._decision_state(cast(sqlite3.Row, run), policies.get(rid), decisions_by_run[rid])
+            for rid, run in runs_by_id.items()
+        }
+
     def get_decision_states(self, run_ids: Sequence[str]) -> dict[str, DecisionState]:
         """Read policy and open decisions for multiple runs in one SQLite snapshot."""
         unique_ids = tuple(dict.fromkeys(str(rid) for rid in run_ids))
@@ -4797,32 +5056,7 @@ class StateStore:
             ).fetchall()
             if not run_rows:
                 return {}
-            runs_by_id = {str(r["id"]): r for r in run_rows}
-            found_ids = tuple(runs_by_id.keys())
-            found_ph = ", ".join("?" for _ in found_ids)
-            policies: dict[str, ApprovalPolicySnapshot] = {}
-            for row in conn.execute(
-                f"SELECT run_id, id, payload_json FROM events "
-                f"WHERE run_id IN ({found_ph}) AND kind = 'approval_policy_updated' ORDER BY id DESC",
-                found_ids,
-            ):
-                rid = str(row["run_id"])
-                policy = ApprovalPolicy.from_dict(json.loads(row["payload_json"]))
-                existing = policies.get(rid)
-                if existing is None or policy.version > existing.policy.version:
-                    policies[rid] = ApprovalPolicySnapshot(policy, row["id"])
-            decisions_by_run: dict[str, list[RunDecision]] = {rid: [] for rid in found_ids}
-            for row in conn.execute(
-                f"SELECT d.* FROM run_decisions d JOIN runs r ON r.id = d.run_id "
-                f"WHERE d.run_id IN ({found_ph}) AND d.status = 'open' AND r.archived_at IS NULL "
-                "ORDER BY d.created_at, d.rowid",
-                found_ids,
-            ):
-                decisions_by_run[str(row["run_id"])].append(cast(RunDecision, dict(row)))
-            return {
-                rid: self._decision_state(run, policies.get(rid), decisions_by_run[rid])
-                for rid, run in runs_by_id.items()
-            }
+            return self._decision_states_in_conn(conn, {str(r["id"]): r for r in run_rows})
 
     def _check_implicit_answer(
         self, conn: sqlite3.Connection, run: sqlite3.Row, task_id: str | None, observed_event_id: int | None,
@@ -5648,7 +5882,10 @@ class StateStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def get_run_progress_counts(self, run_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+    @staticmethod
+    def _run_progress_counts_in_conn(
+        conn: sqlite3.Connection, run_ids: Sequence[str],
+    ) -> dict[str, dict[str, int]]:
         counts: dict[str, dict[str, int]] = {
             str(rid): {
                 "milestones_total": 0,
@@ -5662,8 +5899,33 @@ class StateStore:
             return counts
         unique_ids = tuple(counts.keys())
         placeholders = ",".join("?" for _ in unique_ids)
+        for row in conn.execute(
+            f"SELECT run_id, COUNT(*) AS total, "
+            f"SUM(CASE WHEN status = 'PASSED' THEN 1 ELSE 0 END) AS passed "
+            f"FROM milestones WHERE run_id IN ({placeholders}) GROUP BY run_id",
+            unique_ids,
+        ).fetchall():
+            entry = counts[str(row["run_id"])]
+            entry["milestones_total"] = int(row["total"] or 0)
+            entry["milestones_passed"] = int(row["passed"] or 0)
+        for row in conn.execute(
+            f"SELECT run_id, COUNT(*) AS total, "
+            f"SUM(CASE WHEN status = 'PASSED' THEN 1 ELSE 0 END) AS passed "
+            f"FROM tasks WHERE run_id IN ({placeholders}) GROUP BY run_id",
+            unique_ids,
+        ).fetchall():
+            entry = counts[str(row["run_id"])]
+            entry["tasks_total"] = int(row["total"] or 0)
+            entry["tasks_passed"] = int(row["passed"] or 0)
+        return counts
+
+    def get_run_progress_counts(self, run_ids: Sequence[str]) -> dict[str, dict[str, int]]:
+        unique_ids = tuple(dict.fromkeys(str(rid) for rid in run_ids))
+        if not unique_ids:
+            return {}
         with self._connect() as conn:
             if self.workspace is not None:
+                placeholders = ",".join("?" for _ in unique_ids)
                 allowed = {
                     str(r["id"])
                     for r in conn.execute(
@@ -5671,30 +5933,10 @@ class StateStore:
                         (*unique_ids, self.workspace),
                     ).fetchall()
                 }
-                counts = {rid: entry for rid, entry in counts.items() if rid in allowed}
-                if not counts:
-                    return counts
-                unique_ids = tuple(counts.keys())
-                placeholders = ",".join("?" for _ in unique_ids)
-            for row in conn.execute(
-                f"SELECT run_id, COUNT(*) AS total, "
-                f"SUM(CASE WHEN status = 'PASSED' THEN 1 ELSE 0 END) AS passed "
-                f"FROM milestones WHERE run_id IN ({placeholders}) GROUP BY run_id",
-                unique_ids,
-            ).fetchall():
-                entry = counts[str(row["run_id"])]
-                entry["milestones_total"] = int(row["total"] or 0)
-                entry["milestones_passed"] = int(row["passed"] or 0)
-            for row in conn.execute(
-                f"SELECT run_id, COUNT(*) AS total, "
-                f"SUM(CASE WHEN status = 'PASSED' THEN 1 ELSE 0 END) AS passed "
-                f"FROM tasks WHERE run_id IN ({placeholders}) GROUP BY run_id",
-                unique_ids,
-            ).fetchall():
-                entry = counts[str(row["run_id"])]
-                entry["tasks_total"] = int(row["total"] or 0)
-                entry["tasks_passed"] = int(row["passed"] or 0)
-        return counts
+                unique_ids = tuple(rid for rid in unique_ids if rid in allowed)
+                if not unique_ids:
+                    return {}
+            return self._run_progress_counts_in_conn(conn, unique_ids)
 
     def update_milestone(
         self,

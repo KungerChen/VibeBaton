@@ -9240,3 +9240,19 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 21:25 PST 为恢复用户正在使用的 7860，从实际启动根 D:\Projects\VibeBaton 的忽略目录 web/dist 临时加载经过验证的 18 前端。只增加 24 个带哈希文件并原子切换 index，所有旧资源保留，本机 HTTP 逐项核对。备份和清单位于 D:\Projects\VibeBaton-ux-evidence-1226\local-setup-0f965f3f 下的 index.html.original、deployment.json。回退前比对入口与清单，若仍是该版本可原子恢复原入口。没有改主线跟踪文件、构建校验记录、配置或重启服务，原主线重建可能覆盖这次临时加载。确认原页无输入和进行中操作后，只刷新该标签。21:28 已看到目标需求及 RFC 编辑区，项目路径相符，revision=3、active_stage=blueprint，无草稿、无启动。未替用户编辑、发车或验收。
 - 16 结果 a38c787d 的候选 8cdc0c98 经 4554 前端和 5366 双平台 Python 测试（跳过 7）。fresh16-briefing-refresh.log 复核内容相同或仅计时变化不再重读简报。fresh16-overview-refresh.log 提示独立边界未通过，查询期间本地窗口滚动后离线仍计 2 个旧延期，当前窗口应为 0。暂不单独集成该结果。18 在 PUT 临时失败时自动工具抽屉遮挡重试，按 Esc 后重试会多写一次相同内容。另在工具检查上观察到同键 4 次探测，非默认角色时推荐会造成会话自冲突。均继续处理。
 - 20 自举 run-20261226-213129-7847b18b8c3a447e96271685b414828b 从 98436252 修复工具并发扫描。21 自举 run-20261226-213518-7629fd84e186482b94786f7907ae7107 从 1280fed3 修复推荐来源写入、恢复修订与真正并发的冲突。鉴于 agy_sub 在 18 冷却并回落，后续本轮单次工作流直接取其已配置的 Claude 评审备选，保留独立里程碑评审与所有门禁。无主线提交、发布或代签。
+
+
+## 20261226-214800-opt-wave48-studio-hotpath-perf-vitest-overlap
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@4875b044`，代码提交 `24ca3c33`..`6d50c57f`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Studio 后端热接口批查与解析优化（`6d50c57f`）**：
+    - `interventions.py`：`count_human_interventions` 先按 `actor in _HUMAN_ACTORS` 过滤再排序和解析 JSON，实测 **17.90ms → 0.25ms（71.6x）**。
+    - `db.py` & `report.py`：新增 `get_briefing_batch_data` 与 `get_battle_report_data` 单 SQLite 连接批查，`derive_inbox`（**135.8ms → 29.6ms / 4.6x**）、`derive_briefing`（**196.5ms → 63.5ms / 3.1x**，并跳过非荷载事件的 `json.loads`）与 `generate_battle_report`（单连接，保留 `_get_run_report` 调用签名）全面消除 N+1 建连。
+    - `presets.py` & `web_server.py`：`_load_graph` 新增线程安全 `(path, mtime_ns, size)` 缓存（深拷贝防污染，保留符号链接/重解析点校验），`_get_presets` 单次加载消除双重读盘（**18.6ms → 5.6ms / 3.3x**）；`_get_runs` 合并为单连接 `get_runs_list_data`（**8.3ms → 2.6ms / 3.2x**，并消除每个等待运行额外建连）。
+  - **Vitest 线程池收敛与双平台单批并发重叠（`24ca3c33`）**：`web/vitest.config.cts` 在顶层添加 `poolOptions: { threads: { maxThreads: 10 }, forks: { minForks: 1, maxForks: FORKS_TESTS.length } }`，消除 25 个空转 Node 子进程及全部 `MaxListenersExceededWarning`；`scripts/run_wsl_regression.py` 将 14 个 WSL2 必跳过模块连同 4 个冲突解析模块纳入 `STATIC_OVERLAP_MODULES` 与 WSL2（`DEFAULT_WSL_JOBS = 20`）单批并发执行，消除串行 `batch-1`。
+- **验证**：
+  - 前端全量（`24ca3c33`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,499/4,499 passed**（零 `MaxListenersExceededWarning` 与零 `DEPRECATED` 警告）、`vite build` 8.93s 0 警告。
+  - Python 双平台独立全量（`6d50c57f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows 单批，**5,357 passed / 0 failed / 7 skipped**，回执 `6d50c57fef78-7324e04da6bf`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +19、`engine.py` +0、`test_stdlib_only` 通过）。

@@ -718,3 +718,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261226-210130-studio-ux-snapshots | 2026-12-26 | 精简工作台事件传输和缺失回执计时，复核时间线与首屏重复请求 | [LOG.md](LOG.md#20261226-210130-studio-ux-snapshots) | 09、13 已自测待用户验收，其余继续
 20261226-213152-studio-ux-interactions | 2026-12-26 | 时间线、历史取数、画布与签收查找、长对话及蓝图输入验证 | [LOG.md](LOG.md#20261226-213152-studio-ux-interactions) | 08、10、11、14、15 已自测，窄窗签收待修
 20261226-213539-studio-ux-open | 2026-12-26 | 恢复新项目卡在检查页的现场，复核历史请求、离线及并发问题 | [LOG.md](LOG.md#20261226-213539-studio-ux-open) | 本机前端已恢复，18 终审及 16 后续、20、21 继续
+20261226-214800-opt-wave48-studio-hotpath-perf-vitest-overlap | 2026-12-26 | 持续优化第 48 波：Studio 后端热接口大幅提速（count_human_interventions 71.6x、derive_inbox 4.6x、derive_briefing 3.1x、get_presets 3.3x、get_runs_list_data 3.2x，单连接批查消除 N+1），消除 Vitest 25 个空转子进程与 MaxListenersExceededWarning，并将全部 18 个静态/必跳过 Windows 模块纳入单批并发重叠；双全量 5,357+4,499 passed 并合入推送 | [LOG.md](LOG.md#20261226-214800-opt-wave48-studio-hotpath-perf-vitest-overlap) | 6d50c57f，已双全量验证并合入推送
