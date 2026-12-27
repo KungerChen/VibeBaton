@@ -32,6 +32,7 @@ export function TermLensRoot() {
   const { entries, failed, retry } = useGlossary(on && !!term?.category, term?.category);
   const current = useRef<Popover | null>(null);
   const popover = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useRef<HTMLElement | null>(null);
   const show = useCallback((next: Popover | null) => {
     current.current = next;
     setOpen(next);
@@ -39,6 +40,18 @@ export function TermLensRoot() {
   const anchor = open?.anchor;
   const level = open?.level;
   useOverlay(id, level === 'card', () => show(null), anchor?.closest('dialog') ? 'child' : 'exclusive', anchor);
+
+  useLayoutEffect(() => {
+    if (level !== 'card') return;
+    return () => {
+      const target = focusAfterClose.current;
+      focusAfterClose.current = null;
+      if (!target) return;
+      queueMicrotask(() => {
+        if (!current.current && target.isConnected) target.focus?.({ preventScroll: true });
+      });
+    };
+  }, [level]);
 
   useLayoutEffect(() => {
     if (open && (!on || knownTermIds.includes(open.termId))) show(null);
@@ -182,14 +195,16 @@ export function TermLensRoot() {
         </div>
         <button type="button" data-term-got-it="true" disabled={knownTermIds.includes(open.activeId)} onClick={() => {
           const { anchor: origin, termId: originId, activeId } = open;
+          let target: HTMLElement | null;
           if (activeId !== originId) {
-            origin.focus();
+            target = origin;
           } else {
             const dialog = origin.closest?.('dialog, [aria-modal="true"]');
-            const fallback = (dialog?.querySelector?.('button:not([disabled])')
+            target = (dialog?.querySelector?.('button:not([disabled])')
               ?? document.querySelector?.('[data-term-lens-toggle]')) as HTMLElement | null;
-            fallback?.focus?.();
           }
+          focusAfterClose.current = target;
+          target?.focus?.({ preventScroll: true });
           markTermKnown(activeId);
           show(null);
         }}>{labels.gotIt}</button>
