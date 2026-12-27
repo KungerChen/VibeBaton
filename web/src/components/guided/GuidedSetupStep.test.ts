@@ -908,10 +908,15 @@ function dshCard(screen: Screen) {
 }
 
 describe('GuidedSetupStep installs, prerequisites and keys', () => {
-  test('a tool install rescans once without re-reading the model catalog; the confirmation keeps its text', async () => {
+  test.each(['missing', 'key', 'ready', 'failed'])('one post-install scan preserves the catalog and checks for keys: %s', async result => {
     const getModelCatalog = vi.fn(async () => ({ ...Setup.BUILTIN_MODEL_CATALOG, cache: {} }));
-    const { api, ...screen } = await mountSetup({ ...setupApi(['missing', 'missing']), getModelCatalog });
+    const api = setupApi(['missing', 'missing']);
+    const autoContinue = result === 'ready' || result === 'failed';
+    const screen = await mountSetup(result === 'missing' ? { ...api, getModelCatalog } : api, vi.fn(), { autoContinue });
     const catalogReads = getModelCatalog.mock.calls.length;
+    if (result === 'failed') api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
+    if (result === 'ready') api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'ready']));
+    if (result === 'key') api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing'], { keys_needed: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] }));
     const { card, dialog } = await openInstall(screen);
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.title);
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.description);
@@ -919,37 +924,16 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
     expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
-    expect(getModelCatalog.mock.calls.length).toBe(catalogReads);
-    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
-    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
-  });
-
-  test('a tool the rescan finds still needing a key shows Key missing instead of sign-in', async () => {
-    const api = setupApi(['missing', 'missing']);
-    const after = scanResponse(['ready', 'missing'], { keys_needed: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] });
-    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockResolvedValueOnce(after);
-    const screen = await mountSetup(api);
-    const { card } = await openInstall(screen, { confirm: true });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(card.textContent).toContain('Key missing');
-    expect(card.textContent).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
-    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
-    // Not counted as ready: the full tool list stays open and reports none ready.
-    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
-  });
-
-  test.each(['ready', 'failed'])('a tool whose rescan is %s keeps the earlier lineup and waits for sign-in, without continuing', async (rescan) => {
-    const api = setupApi(['missing', 'missing']);
-    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockImplementationOnce(async () => {
-      if (rescan === 'failed') throw new Error('Scan unavailable');
-      return scanResponse(['ready', 'ready']);
-    });
-    const screen = await mountSetup(api, vi.fn(), { autoContinue: true });
-    const { card } = await openInstall(screen, { confirm: true });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
-    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
-    // Nothing from that scan is used: Claude Code still reads as missing, no team is offered and nothing moves on.
+    if (result === 'missing') expect(getModelCatalog.mock.calls.length).toBe(catalogReads);
+    if (result === 'key') {
+      expect(card.textContent).toContain('Key missing');
+      expect(card.textContent).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
+      expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
+    } else {
+      expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
+      expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
+    }
+    // This probe cannot promote the earlier lineup, even if the tools are now ready.
     expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
@@ -1519,7 +1503,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test.each(['folder', 'scan', 'unmount', 'switch failure', 'unmount failure'])('drops a replaced retry (%s)', async stage => {
     const failed = stage.endsWith('failure');
     const unmount = stage.startsWith('unmount');
-    const { api, screen, reports } = await mountReporting(failed ? undefined : failRegistry);
+    const { api, screen, reports } = await mountReporting(failed
+      ? mock => mock.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, generation: 1 }) : failRegistry);
     const pending = deferNext<CliRegistryScanResponse | WorkspaceInfo>(stage === 'scan' ? api.scanCliRegistry : api.getWorkspaceInfo);
     const { recheck, stale } = await startCheck(reports.at(-1)!);
     if (unmount) await screen.unmount();
@@ -1531,6 +1516,11 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       expect(await stale).toBeUndefined();
     });
     expect(screen.container.textContent).not.toContain('Late failure');
+    if (failed && !unmount) {
+      const next = { ...repo, generation: 2 };
+      api.getWorkspaceInfo.mockResolvedValueOnce(next);
+      expect((await act(recheck))?.workspace).toEqual(next);
+    }
     if (failed) return;
     expect(reports.at(-1)!.input.scan).toBeNull();
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(stage === 'scan' ? 1 : 0);

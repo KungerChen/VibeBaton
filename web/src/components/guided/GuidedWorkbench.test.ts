@@ -354,7 +354,7 @@ function buildSession(active_stage: GuidedSession['active_stage'] = 'build', act
   };
 }
 
-const workspaceInfo: WorkspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false };
+const workspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false } satisfies WorkspaceInfo;
 const codexDriver: CliDriver = {
   id: 'codex', name: 'Codex', tier: 'official', binary: 'codex', summary_en: '', summary_zh: '', prereq: [],
   install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [], provider_ids: ['codex'], env_keys: [],
@@ -3388,37 +3388,38 @@ describe('entering Blueprint from a ready project', () => {
   const stage = expect.objectContaining({ active_stage: 'blueprint' });
   const folder = { workspace_path: '/repo' };
 
-  async function enter(action: 'auto' | 'slow' | 'accept' | 'manual' | 'folder' | 'pending' = 'auto', focusOnly = false) {
-    const { api, client, profiles, workspace } = server();
-    api.getWorkspaceInfo.mockImplementation(async () => ({ ...workspaceInfo, branch: 'main', ...workspace }));
-    const initial = { workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) };
-    await api.saveGuidedSession(initial);
+  async function enter(action: 'auto' | 'slow' | 'accept' | 'manual' | 'folder' | 'pending' = 'auto', focusOnly = false, order = '') {
+    const { api, client, profiles, workspace } = server({ draft: order.startsWith('manual') });
+    api.getWorkspaceInfo.mockImplementation(async () => ({ ...workspaceInfo, ...workspace }));
+    if (order.endsWith('initial')) api.getWorkspaceInfo.mockResolvedValueOnce(workspaceInfo);
+    const save = api.saveGuidedSession.getMockImplementation()!;
+    const saved = await save({ workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) });
+    if (order.includes('gap')) client.getGuidedSession = async () => saved;
     const first = action === 'accept' || action === 'manual';
     if (first || focusOnly || action === 'pending') profiles.last_used = null;
+    const accepted = deferred<typeof profiles>();
+    if (order || focusOnly) api.saveLastUsedLineup.mockReturnValueOnce(accepted.promise);
     const receipt = deferred<void>();
     const scan = api.scanCliRegistry.getMockImplementation()!;
-    const save = api.saveGuidedSession.getMockImplementation()!;
-    api.saveGuidedSession.mockClear();
     if (action === 'slow') api.scanCliRegistry.mockImplementationOnce(() => receipt.promise.then(() => scan('/repo')));
     else if (action !== 'pending') api.saveGuidedSession.mockImplementationOnce(patch => receipt.promise.then(() => save(patch)));
     const recovery = new Map<string, BlueprintDraft>();
     const lockGuidedSessionRef: NonNullable<GuidedWorkbenchProps['lockGuidedSessionRef']> = { current: null };
     const container = await mount(client, 'en', undefined, undefined, { draftRecovery: recovery, lockGuidedSessionRef });
     if (first) await click(container, firstUse[action]);
-    const toggle = () => act(async () => {
-      container.find('button', node => node.className === 'readiness-capsule__pill')!.dispatchEvent(new Event('click', { bubbles: true }));
-    });
+    const toggle = () => clickNode(container.find('button', node => node.className === 'readiness-capsule__pill')!);
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
     const fail = () => act(async () => receipt.reject(new Error('offline')));
-    return { api, client, container, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save, lockGuidedSessionRef };
+    const refresh = (providersVersion = 1, host = client) => renderWorkbench(host, 'en', undefined, undefined,
+      { providersVersion, lockGuidedSessionRef, draftRecovery: recovery });
+    return { api, client, container, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save, lockGuidedSessionRef, refresh, accepted };
   }
 
   test.each(['first', 'configured', 'reset', 'failed reset'])('a previous check failed before %s', async target => {
-    const { api, client, container, recovery, step } = await enter('pending');
-    const show = (host: BatonApiClient) => renderWorkbench(host, 'en', undefined, undefined, { providersVersion: 1, draftRecovery: recovery });
+    const { api, client, container, refresh, step } = await enter('pending');
     api.getWorkspaceInfo.mockRejectedValueOnce(new Error('offline'));
-    await show(client);
+    await refresh();
     const failed = () => Boolean(container.find('*', el => el.getAttribute('data-failed') === 'true'));
     expect(failed()).toBe(true);
     if (target.endsWith('reset')) {
@@ -3428,58 +3429,71 @@ describe('entering Blueprint from a ready project', () => {
     } else {
       const next = server();
       if (target === 'first') next.profiles.last_used = null;
-      await show(next.client);
+      await refresh(1, next.client);
     }
     expect(failed()).toBe(false);
     if (target !== 'configured') await click(container, firstUse.accept);
     expect(step()).toBe('brainstorm');
   });
 
-  test.each(['early', 'late', 'legacy', 'combined', 'generation', 'reset', 'failed reset'])('pending acceptance: %s', async order => {
-    const { api, client, profiles, workspace, container, lockGuidedSessionRef, recovery, step, writes, receipt, fail } = await enter('pending');
-    const accepted = deferred<typeof profiles>();
-    api.saveLastUsedLineup.mockReturnValueOnce(accepted.promise);
-    await click(container, firstUse.accept);
+  test.each([
+    'early', 'late', 'legacy', 'initial', 'manual legacy', 'manual initial', 'other', 'stale', 'combined', 'generation', 'reset', 'failed reset',
+    'gap same', 'manual gap same', 'gap stale', 'manual gap stale',
+  ])('pending acceptance: %s', async order => {
+    const manual = order.startsWith('manual');
+    const { api, client, profiles, workspace, container, lockGuidedSessionRef, refresh, step, writes, receipt, fail, accepted } =
+      await enter('pending', false, order);
+    const gap = order.includes('gap');
+    if (gap) {
+      api.getWorkspaceInfo.mockResolvedValueOnce(workspaceInfo);
+      await refresh(-1);
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    }
+    if (!manual) await click(container, firstUse.accept);
     if (order.endsWith('reset')) {
       client.resetGuidedSession = () => receipt.promise.then(() => api.getGuidedSession.mock.results[0].value);
       for (const label of [session.reset, session.confirmReset]) await click(container, label);
       expect(api.getGuidedSession).toHaveBeenCalledOnce();
-      if (order === 'reset') await act(async () => receipt.resolve());
-      else await fail();
+      await (order === 'reset' ? act(async () => receipt.resolve()) : fail());
     } else {
-      const scan = await api.scanCliRegistry.mock.results[0].value;
-      const roles = { ...scan.lineup.roles, tactical_planner: 'codex_sub' };
-      const changed = { ...scan, lineup: { ...scan.lineup, roles, model_overrides: {} } };
-      api.scanCliRegistry.mockImplementationOnce(() => receipt.promise.then(() => changed));
-      const refresh = (providersVersion: number) => renderWorkbench(client, 'en', undefined, undefined,
-        { providersVersion, lockGuidedSessionRef, draftRecovery: recovery });
+      const { lineup, scan } = await api.scanCliRegistry.mock.results[0].value;
+      const changed = { scan, lineup: { ...lineup, roles: { ...lineup.roles, tactical_planner: 'codex_sub' }, model_overrides: {} } };
+      api.scanCliRegistry.mockResolvedValue(changed).mockImplementationOnce(() => receipt.promise.then(() => changed));
       const combined = order === 'combined';
-      if (order === 'legacy') api.getWorkspaceInfo.mockResolvedValueOnce({ ...workspaceInfo, branch: 'main' });
-      if (!combined) await refresh(1);
-      const lock = await act(async () => lockGuidedSessionRef.current!());
+      const invalid = order === 'other' ? { path: '/other' } : order.endsWith('stale') ? { generation: 4 } : null;
+      if (invalid || order.endsWith('legacy')) api.getWorkspaceInfo.mockResolvedValueOnce({ ...workspaceInfo, ...invalid });
+      if (!combined && !manual && !gap) await refresh();
+      const lock = await act(async () => {
+        if (manual) await click(container, firstUse.manual);
+        return lockGuidedSessionRef.current!();
+      });
+      if (manual || gap) await refresh();
       await act(lock.flush);
       if (order !== 'generation') await act(async () => accepted.resolve(profiles));
       if (combined || order === 'early') await act(async () => {
         lock.release();
-        if (combined) await refresh(1);
+        if (combined) await refresh();
       });
-      expect(writes()).toEqual([]);
+      const saved = gap ? [folder] : [];
+      if (gap) expect(api.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(folder);
+      expect(writes()).toEqual(saved);
       if (combined) {
         await fail();
         expect(writes()).toEqual([]);
-        api.scanCliRegistry.mockResolvedValueOnce(changed);
         await refresh(2);
       } else await act(async () => receipt.resolve());
-      if (order === 'late' || order === 'legacy' || order === 'generation') {
-        expect(writes()).toEqual([]);
+      if (!combined && order !== 'early') {
+        expect(writes()).toEqual(saved);
         if (order === 'generation') await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { generation: 4 })));
         await act(async () => lock.release());
       }
+      expect(api.saveLastUsedLineup).toHaveBeenCalledTimes(manual ? 0 : 1);
+      if (invalid) return expect([step(), writes(), api.scanCliRegistry.mock.calls.length]).toEqual(['setup', saved, gap ? 2 : 1]);
       if (order !== 'generation') {
-        expect([step(), writes()]).toEqual(['brainstorm', [stage]]);
-        expect(api.saveLastUsedLineup).toHaveBeenCalledOnce();
+        expect([step(), writes()]).toEqual(['brainstorm', [...saved, stage]]);
+        if (manual) return expect(container.find('details', el => el.className === 'guided-launch-bar__drawer')?.open).toBe(true);
         const { roles, model_overrides } = api.saveLastUsedLineup.mock.calls[0][0];
-        const selected = JSON.parse(String(writes()[0].workflow?.guided_selected_lineup));
+        const selected = JSON.parse(String(writes().at(-1)?.workflow?.guided_selected_lineup));
         return expect([selected.roles, selected.model_overrides]).toEqual([roles, model_overrides]);
       }
     }
@@ -3493,7 +3507,7 @@ describe('entering Blueprint from a ready project', () => {
     vi.useFakeTimers();
     try {
       const accept = action.startsWith('accept');
-      const { api, client, container, receipt, step, writes, recovery, toggle, profiles, workspace, save } = await enter('slow', accept || action === 'focus');
+      const { api, client, container, receipt, step, writes, recovery, toggle, profiles, workspace, save, accepted } = await enter('slow', accept || action === 'focus');
       const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
       const field = () => container.find('textarea', el => !!propsOf(el)['data-warm-draft']);
       expect(field()).toBeUndefined();
@@ -3512,8 +3526,6 @@ describe('entering Blueprint from a ready project', () => {
           return expect(drawer(container).open).toBe(true);
         }
         if (accept) {
-          const accepted = deferred<typeof profiles>();
-          api.saveLastUsedLineup.mockReturnValueOnce(accepted.promise);
           await toggle();
           await click(container, firstUse.accept);
           await toggle();
@@ -3669,7 +3681,7 @@ describe('entering Blueprint from a ready project', () => {
   test.each([null, '/next'])('a failed stage stays with its project when opening another (saved path %s)', async path => {
     const { api, client, container, workspace, toggle, step, fail } = await enter();
     const next = { path: '/next', generation: 4 };
-    const info = { ...workspaceInfo, branch: 'main', ...next };
+    const info = { ...workspaceInfo, ...next };
     const destination = server().api;
     await destination.saveGuidedSession({ workspace_path: path });
     client.browseWorkspace = vi.fn(async () => {
