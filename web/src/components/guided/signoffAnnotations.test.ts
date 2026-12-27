@@ -28,6 +28,8 @@ import { waivedAnnotations, type WaivedAnnotation } from './signOffLineage';
 const HEAD = 'f'.repeat(40);
 const WS = 'D:\\Projects\\demo';
 const OTHER_HEAD = 'e'.repeat(40);
+const deny = () => { throw new Error('denied'); };
+const SCOPE = { workspace: WS, runId: 'run-1', headSha: HEAD };
 
 function note(overrides: Partial<LineAnnotation> = {}): LineAnnotation {
   return {
@@ -183,18 +185,14 @@ describe('compileLineAnnotations', () => {
 });
 
 describe('waivedAnnotations', () => {
+  const waived = { kind: 'review_separation_waived', actor: 'human' };
+
   test('extracts review separation waivers from payload objects and JSON in event order', () => {
     const annotations: WaivedAnnotation[] = waivedAnnotations([
       { kind: 'run_created' },
-      { kind: 'review_separation_waived', actor: 'human', payload: {
-        node_id: 'T1', round: 0, model_key: 'provider/model-a', actor: 'human',
-      } },
-      { kind: 'review_separation_waived', actor: 'human', payload_json: JSON.stringify({
-        node_id: 'M1', round: 2, model_key: 'provider/model-b', actor: 'human',
-      }) },
-      { kind: 'review_separation_waived', task_id: 'T2', actor: 'human', payload_json: JSON.stringify({
-        round: 1, model: 'provider/model-c',
-      }) },
+      { ...waived, payload: { node_id: 'T1', round: 0, model_key: 'provider/model-a', actor: 'human' } },
+      { ...waived, payload_json: JSON.stringify({ node_id: 'M1', round: 2, model_key: 'provider/model-b', actor: 'human' }) },
+      { ...waived, task_id: 'T2', payload_json: JSON.stringify({ round: 1, model: 'provider/model-c' }) },
     ]);
     expect(annotations).toEqual([
       { node: 'T1', round: 0, model: 'provider/model-a', actor: 'human' },
@@ -218,16 +216,16 @@ describe('waivedAnnotations', () => {
 describe('drafts in local storage', () => {
   test('are keyed by run and carry the result commit', () => {
     const storage = memoryStorage();
-    expect(writeDraft(storage, { workspace: WS, runId: 'run-1', headSha: HEAD }, [note()])).toBe(true);
+    expect(writeDraft(storage, SCOPE, [note()])).toBe(true);
     expect(draftKey(WS, 'run-1')).toBe('vibebaton.signoff.annotations.v2:D%3A%5CProjects%5Cdemo:run-1');
     expect(JSON.parse(storage.data.get(draftKey(WS, 'run-1'))!)).toEqual({ head_sha: HEAD, annotations: [note()] });
-    expect(readDraft(storage, { workspace: WS, runId: 'run-1', headSha: HEAD })).toEqual([note()]);
+    expect(readDraft(storage, SCOPE)).toEqual([note()]);
   });
 
   test('a draft saved for another result commit is dropped', () => {
     const storage = memoryStorage();
     writeDraft(storage, { workspace: WS, runId: 'run-1', headSha: OTHER_HEAD }, [note()]);
-    expect(readDraft(storage, { workspace: WS, runId: 'run-1', headSha: HEAD })).toEqual([]);
+    expect(readDraft(storage, SCOPE)).toEqual([]);
     expect(storage.data.has(draftKey(WS, 'run-1'))).toBe(false);
   });
 
@@ -239,9 +237,9 @@ describe('drafts in local storage', () => {
       ] }),
       [draftKey(WS, 'run-2')]: '{not json',
     });
-    expect(readDraft(storage, { workspace: WS, runId: 'run-1', headSha: HEAD })).toEqual([note()]);
+    expect(readDraft(storage, SCOPE)).toEqual([note()]);
     expect(readDraft(storage, { workspace: WS, runId: 'run-2', headSha: HEAD })).toEqual([]);
-    writeDraft(storage, { workspace: WS, runId: 'run-1', headSha: HEAD }, []);
+    writeDraft(storage, SCOPE, []);
     expect(storage.data.has(draftKey(WS, 'run-1'))).toBe(false);
   });
 
@@ -255,45 +253,40 @@ describe('drafts in local storage', () => {
 
   describe('saved before notes were kept per project', () => {
     const LEGACY = 'vibebaton.signoff.annotations.v1:run-1';
-    const scope = { workspace: WS, runId: 'run-1', headSha: HEAD };
     const legacy = (headSha: string) => memoryStorage({ [LEGACY]: JSON.stringify({ head_sha: headSha, annotations: [note()] }) });
 
     test('move to the project\'s key, for that project alone', () => {
       const storage = legacy(HEAD);
-      expect(readDraft(storage, scope)).toEqual([note()]);
+      expect(readDraft(storage, SCOPE)).toEqual([note()]);
       expect([...storage.data.keys()]).toEqual([draftKey(WS, 'run-1')]);
-      expect(readDraft(storage, { ...scope, workspace: '/other' })).toEqual([]);
+      expect(readDraft(storage, { ...SCOPE, workspace: '/other' })).toEqual([]);
     });
 
     test('stay under the old key, and are still used, when the new key cannot be written', () => {
       const storage = { ...legacy(HEAD), setItem: vi.fn(() => { throw new Error('quota'); }) };
-      expect(readDraft(storage, scope)).toEqual([note()]);
+      expect(readDraft(storage, SCOPE)).toEqual([note()]);
       expect([...storage.data.keys()]).toEqual([LEGACY]);
       // Removing the last note must not bring the old copy back.
-      expect(writeDraft(storage, scope, [])).toBe(true);
-      expect(readDraft(storage, scope)).toEqual([]);
+      expect(writeDraft(storage, SCOPE, [])).toBe(true);
+      expect(readDraft(storage, SCOPE)).toEqual([]);
     });
 
     test('are ignored for another result commit, and never replace a draft under the new key', () => {
       const other = legacy(OTHER_HEAD);
-      expect(readDraft(other, scope)).toEqual([]);
+      expect(readDraft(other, SCOPE)).toEqual([]);
       expect([...other.data.keys()]).toEqual([LEGACY]);
       const both = legacy(HEAD);
       both.data.set(draftKey(WS, 'run-1'), JSON.stringify({ head_sha: HEAD, annotations: [note({ id: 'new' })] }));
-      expect(readDraft(both, scope)?.map(({ id }) => id)).toEqual(['new']);
+      expect(readDraft(both, SCOPE)?.map(({ id }) => id)).toEqual(['new']);
     });
   });
 
   test('a storage that is missing or throws reports failure and never throws', () => {
-    const broken: DraftStorage = {
-      getItem: () => { throw new Error('denied'); },
-      setItem: () => { throw new Error('quota'); },
-      removeItem: () => { throw new Error('denied'); },
-    };
-    expect(readDraft(broken, { workspace: WS, runId: 'run-1', headSha: HEAD })).toBeNull();
-    expect(writeDraft(broken, { workspace: WS, runId: 'run-1', headSha: HEAD }, [note()])).toBe(false);
-    expect(readDraft(null, { workspace: WS, runId: 'run-1', headSha: HEAD })).toBeNull();
-    expect(writeDraft(null, { workspace: WS, runId: 'run-1', headSha: HEAD }, [note()])).toBe(false);
+    const broken: DraftStorage = { getItem: deny, setItem: deny, removeItem: deny };
+    for (const storage of [broken, null]) {
+      expect(readDraft(storage, SCOPE)).toBeNull();
+      expect(writeDraft(storage, SCOPE, [note()])).toBe(false);
+    }
   });
 });
 
@@ -320,20 +313,26 @@ describe('useSignoffAnnotations', () => {
     };
   }
 
+  /** Mounts the hook on a draft that holds one note. */
+  async function mountSaved(enabled = true) {
+    const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
+    return { storage, render: await mountAnnotations({ ...on, enabled }, storage) };
+  }
+
+  const on = { ...SCOPE, enabled: true };
   const draft = { path: 'src/a.py', side: 'new' as const, start: 3, end: 3, quote: '+x' };
 
-  test('never touches storage while disabled', async () => {
-    const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: false }, storage);
+  test('never touches storage while disabled, also on clear()', async () => {
+    const { storage } = await mountSaved(false);
     expect(controller.annotations).toEqual([]);
     await act(async () => controller.add({ ...draft, text: 'ignored' }));
-    expect(controller.annotations).toEqual([]);
+    await act(async () => controller.clear());
+    expect([controller.annotations, storage.data.has(draftKey(WS, 'run-1'))]).toEqual([[], true]);
     for (const method of [storage.getItem, storage.setItem, storage.removeItem]) expect(method).not.toHaveBeenCalled();
   });
 
   test('restores a saved draft, saves each change and survives a refresh', async () => {
-    const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const { storage } = await mountSaved();
     expect(controller.annotations).toEqual([note()]);
     expect(controller.storageAvailable).toBe(true);
 
@@ -348,7 +347,7 @@ describe('useSignoffAnnotations', () => {
     expect(JSON.parse(storage.data.get(draftKey(WS, 'run-1'))!).annotations).toEqual(controller.annotations);
 
     unmountAll();
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations(on, storage);
     expect(controller.annotations).toEqual([{ ...added, text: 'Rename this function.' }]);
 
     await act(async () => controller.clear());
@@ -357,8 +356,7 @@ describe('useSignoffAnnotations', () => {
   });
 
   test('clearing after the run stops being revisable still removes the saved draft', async () => {
-    const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    const render = await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const { storage, render } = await mountSaved();
     await render({ enabled: false });
     await act(async () => controller.clear());
     expect(storage.data.has(draftKey(WS, 'run-1'))).toBe(false);
@@ -366,8 +364,7 @@ describe('useSignoffAnnotations', () => {
   });
 
   test('clear() removes the saved draft at once, even when the page goes away in the same update', async () => {
-    const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const { storage } = await mountSaved();
     act(() => {
       controller.clear();
       unmountAll();
@@ -375,18 +372,10 @@ describe('useSignoffAnnotations', () => {
     expect(storage.data.has(draftKey(WS, 'run-1'))).toBe(false);
   });
 
-  test('clear() leaves storage alone when the notes were never loaded', async () => {
-    const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) });
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: false }, storage);
-    await act(async () => controller.clear());
-    expect(storage.removeItem).not.toHaveBeenCalled();
-    expect(storage.data.has(draftKey(WS, 'run-1'))).toBe(true);
-  });
-
   test('a storage that refuses removal does not break clear()', async () => {
     const storage = { ...memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note()] }) }),
       removeItem: vi.fn((_key: string) => { throw new Error('denied'); }) };
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations(on, storage);
     await act(async () => controller.clear());
     expect(storage.removeItem.mock.calls).toEqual([[draftKey(WS, 'run-1')], [draftKey(WS, 'run-1', EDITS_PREFIX)]]);
     expect(controller.annotations).toEqual([]);
@@ -394,26 +383,26 @@ describe('useSignoffAnnotations', () => {
 
   test('a draft for another result commit is dropped', async () => {
     const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: OTHER_HEAD, annotations: [note()] }) });
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations(on, storage);
     expect(controller.annotations).toEqual([]);
     expect(storage.data.has(draftKey(WS, 'run-1'))).toBe(false);
   });
 
   test('without storage the notes stay in memory and say so', async () => {
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true });
+    await mountAnnotations(on);
     expect(controller.storageAvailable).toBe(false);
     await act(async () => controller.add({ ...draft, text: 'Kept in memory.' }));
     expect(controller.annotations.map(({ text }) => text)).toEqual(['Kept in memory.']);
 
-    const throwing = { getItem: () => { throw new Error('denied'); }, setItem: vi.fn(), removeItem: vi.fn() };
+    const throwing = { getItem: deny, setItem: vi.fn(), removeItem: vi.fn() };
     unmountAll();
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, throwing);
+    await mountAnnotations(on, throwing);
     expect(controller.storageAvailable).toBe(false);
   });
 
   test('a write that fails switches to memory without losing the note', async () => {
     const storage = { ...memoryStorage(), setItem: vi.fn(() => { throw new Error('quota'); }) };
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations(on, storage);
     expect(controller.storageAvailable).toBe(true);
     await act(async () => controller.add({ ...draft, text: 'Still here.' }));
     expect(controller.storageAvailable).toBe(false);
@@ -422,7 +411,7 @@ describe('useSignoffAnnotations', () => {
 
   test('turned off, the notes stay readable but cannot change; turned on again, storage is not read again', async () => {
     const storage = memoryStorage();
-    const render = await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const render = await mountAnnotations(on, storage);
     await act(async () => controller.add({ ...draft, text: 'Survives a busy moment.' }));
     const saved = controller.annotations;
     const writes = storage.setItem.mock.calls.length;
@@ -444,7 +433,7 @@ describe('useSignoffAnnotations', () => {
     expect([MAX_ANNOTATIONS, MAX_ANNOTATION_CHARS, MAX_COMPILED_CHARS]).toEqual([100, 2000, 40000]);
     const full = Array.from({ length: MAX_ANNOTATIONS }, (_, index) => note({ id: `n${index}`, start: index + 1, end: index + 1 }));
     const storage = memoryStorage({ [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: full }) });
-    await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    await mountAnnotations(on, storage);
     expect(controller.annotations).toHaveLength(MAX_ANNOTATIONS);
     expect(controller.limitReached).toBe(true);
     await act(async () => controller.add({ ...draft, text: 'One too many.' }));
@@ -466,14 +455,13 @@ describe('useSignoffAnnotations', () => {
       [draftKey(WS, 'run-1')]: JSON.stringify({ head_sha: HEAD, annotations: [note({ id: 'one' })] }),
       [draftKey(WS, 'run-2')]: JSON.stringify({ head_sha: OTHER_HEAD, annotations: [note({ id: 'two' })] }),
     });
-    const render = await mountAnnotations({ workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true }, storage);
+    const render = await mountAnnotations(on, storage);
     expect(controller.annotations.map(({ id }) => id)).toEqual(['one']);
     await render({ runId: 'run-2', headSha: OTHER_HEAD });
     expect(controller.annotations.map(({ id }) => id)).toEqual(['two']);
   });
 
   describe('unsaved edits', () => {
-    const on = { workspace: WS, runId: 'run-1', headSha: HEAD, enabled: true };
     const editsKey = draftKey(WS, 'run-1', EDITS_PREFIX);
     const edit = (overrides: Partial<PendingEdit> = {}): PendingEdit => ({ ...draft, id: null, text: ' half a thou', ...overrides });
 
@@ -545,7 +533,6 @@ describe('useSignoffAnnotations', () => {
     });
 
     test('stay in memory when the storage throws', async () => {
-      const deny = () => { throw new Error('denied'); };
       await mountAnnotations(on, { getItem: deny, setItem: deny, removeItem: deny });
       controller.writeEdit(edit());
       expect(controller.readEdit(edit())).toEqual(edit());

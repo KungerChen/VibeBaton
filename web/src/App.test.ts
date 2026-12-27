@@ -9,6 +9,9 @@ import { SETTINGS_COPY } from './components/settings/copy';
 import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
 import { GlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import { RemoteLoginView, type RemoteLoginViewProps } from './components/guided/RemoteLoginView';
+// Loaded here, not inside the first test that opens them: a cold load under a full run outlasts its timeout.
+import './components/settings/ProjectPricing';
+import './components/settings/SettingsCentre';
 import appSource from './App.tsx?raw';
 import { HeaderBar } from './components/HeaderBar';
 import type { HeaderBarProps } from './components/types';
