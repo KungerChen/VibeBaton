@@ -8821,3 +8821,20 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`92cd8238`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（347 模块：343 WSL2 + 17 Windows，**5,200 passed / 0 failed / 7 skipped**，耗时 285.2s，回执 `92cd82383893-4dbe7a941990`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-170300-opt-wave23-24-git-speed3-wal-win32-atomic-fe
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@6e6613f1`，代码提交 `4fa6d9f1`..`2ae75e0f`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Git 子进程第 3 轮削减（`4fa6d9f1`、`d2333e6f`）**：`git_ops.py` 增加 `_check_ref_format` LRU、单次 `for-each-ref` 合并 `read_merge_facts`、干净树跳过 `_repair_dirty` `git diff`、不可变祖先缓存 `_VERIFIED_ANCESTRY`、合并 `_check_sealed_candidate_checkout` `rev-parse`、移除死代码 `_git_symlink_entry_escapes` 并加固 Windows 只读删除重试；`test_conflict_resolver_engine` Windows 耗时由 103.7s 降至 **77.7s**（累计较第 18 波提速 70.9s），双平台全量回归降至 **240.5s**（累计较第 18 波提速 **111.3s / -31.6%**）。
+  - **SQLite WAL 与建表快速路径（`7a1023be`、`d2333e6f`）**：修复 `db.py:_connect()` PRAGMA 异常泄漏连接，WAL 模式下启用 `PRAGMA synchronous = NORMAL`，并以 `PRAGMA user_version = 1` 跳过热启动重复 DDL（保留 `request is not None` 路径兼容重试注入）。
+  - **修复与证据去重及 Windows 路径大小写归一（`c29dda61`、`ee2a0738`）**：合并 `engine_repair.py:validate_candidate` 与 `evidence.py` 中背靠背密封候选检查；归一化 `engine_repair.py`、`review_repair.py`、`panel.py` 与 `cli_registry.py` 的 Windows 路径大小写。
+  - **Windows 启动器、门禁 URI、进程树清理与 HTTP 套接字泄漏修复（`4432b22b`、`640cf7ee`）**：修复 `studio_launcher.py` Win64 `ctypes.wintypes` 句柄截断与 `ERROR_ACCESS_DENIED` 存活误判，移除 `DETACHED_PROCESS` 与死代码 `_SPLASH_HTML`；修复 `gates.py` `file://` URI 解码；为 `cli_runner.py:kill_process_tree` 限制 `taskkill` 超时；修复 `credential_verify` / `notifier` / `model_catalog` / `pricing` 4 处 `HTTPError` 未关闭套接字泄漏并清理 `pty_quota_probe.py` 死常量。
+  - **Windows 原子替换重试统一与 Web UTF-8 拾取器修复（`5c17725d`、`8f3b1457`、`2ae75e0f`）**：新增 `src/vibebaton/_atomic_fs.py`（`atomic_replace` / `atomic_unlink` / `suppress_unlink`）并接入 15 个后端模块与 `tests/test_atomic_fs.py`；修复 `web_server.py` PowerShell UTF-8 目录拾取器、`_request_changes` 临时 RFC 泄漏与 `WinError 5/32` 替换重试（经 `Path.replace` 保留测试桩契约，同时保留 `web_auth._REPLACE_RETRY_SEC` 契约）。
+  - **前端无障碍、死文案清理与 Vitest 提速（`57491dc9`）**：为 `ProviderTools` `<Popover>` 补齐 `aria-label`，清理 13 个零引用死 i18n key，`palette.test.ts` 用假时钟替代 600ms 真实等待，`data/glossary.ts` 增加 `resetGlossaryCacheForTest()` 使 `GlossaryDrawer.test.ts` 由 1,712ms 降至 196ms。
+- **验证**：
+  - 前端全量（`57491dc9`，后续提交未改前端）：`tsc --noEmit` 0 错误、`vitest run` 251/251 文件 **4,439/4,439 passed**、`vite build` 0 警告。
+  - Python 双平台独立全量（`2ae75e0f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（348 模块，344 WSL2 + 17 Windows，**5,231 passed / 0 failed / 7 skipped**，耗时 **240.5s**，回执 `2ae75e0fd257-16118b24d0c4`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +18、`engine.py` +0、无超 1,500 行新文件）。
