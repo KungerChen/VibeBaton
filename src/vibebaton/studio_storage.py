@@ -127,18 +127,20 @@ def move_data_dir(credentials_path: Path, value: object, workspace: Path) -> Non
     if target.is_relative_to(workspace.resolve()) or any((parent / ".git").exists() for parent in (target, *target.parents)):
         raise ValueError("Keys are stored here, so the folder cannot be inside a project or Git repository")
     target.mkdir(parents=True, exist_ok=True)
-    backup = target / f"backup-{time.strftime('%Y%m%d-%H%M%S')}"
-    for entry in source.iterdir():
-        if entry.name == _POINTER or entry.name.startswith("backup-"):
-            continue
-        existing = target / entry.name
-        if os.path.lexists(existing):
-            backup.mkdir(exist_ok=True)
-            shutil.move(str(existing), str(backup / entry.name))
-        if entry.is_dir():
-            shutil.copytree(entry, existing)
-        else:
-            shutil.copy2(entry, existing)
+    backup: Path | None = None
+    with studio_settings._SETTINGS_LOCK:
+        for entry in source.iterdir():
+            if entry.name == _POINTER or entry.name.startswith("backup-") or entry.name.endswith((".tmp", ".lock")):
+                continue
+            existing = target / entry.name
+            if os.path.lexists(existing):
+                if backup is None:
+                    backup = Path(tempfile.mkdtemp(prefix=f"backup-{time.strftime('%Y%m%d-%H%M%S')}-", dir=target))
+                shutil.move(str(existing), str(backup / entry.name))
+            if entry.is_dir():
+                shutil.copytree(entry, existing)
+            else:
+                shutil.copy2(entry, existing)
     pointer = home_dir() / _POINTER
     if value is None or target == home_dir().resolve():
         atomic_unlink(pointer, missing_ok=True)

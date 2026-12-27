@@ -11,7 +11,7 @@ import {
   type GlossaryEntry,
 } from '../../data/glossary';
 import { MESSAGES } from '../../i18n/messages';
-import { TestDocument, collectElements, stubTestDom } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
 import { filterGlossary, GlossaryDrawer, nextRelated } from './GlossaryDrawer';
 
 const GLOSSARY = await loadGlossary();
@@ -136,6 +136,66 @@ describe('GlossaryDrawer', () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(doc.body.textContent).not.toContain(MESSAGES.en.glossary.loading);
     expect(doc.body.textContent).toContain(GLOSSARY[0].term);
+  });
+
+  test('Escape in a non-empty search box clears the query without closing the drawer, and a second Escape closes it', async () => {
+    const onClose = vi.fn();
+    const { doc, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    root = mounted as unknown as Root;
+
+    await act(async () => {
+      root!.render(createElement(GlossaryDrawer, { open: true, locale: 'en', onClose }));
+    });
+    const dialog = collectElements(doc.body, (el) => el.tagName === 'DIALOG')[0];
+    const search = collectElements(doc.body, (el) =>
+      el.tagName === 'INPUT' && (el as unknown as HTMLInputElement).type === 'search',
+    )[0];
+    expect(dialog).toBeDefined();
+    expect(search).toBeDefined();
+
+    await act(async () => {
+      (propsOf(search!).onChange as (event: { currentTarget: { value: string } }) => void)({
+        currentTarget: { value: 'repository' },
+      });
+    });
+    expect(search!.value).toBe('repository');
+
+    const onKeyDown = propsOf(dialog!).onKeyDown as (event: {
+      key: string;
+      target: unknown;
+      preventDefault: () => void;
+      stopPropagation: () => void;
+      nativeEvent: Event;
+    }) => void;
+
+    const firstPrevent = vi.fn();
+    const firstStop = vi.fn();
+    const firstNative = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' });
+    await act(async () => {
+      onKeyDown({
+        key: 'Escape',
+        target: search,
+        preventDefault: firstPrevent,
+        stopPropagation: firstStop,
+        nativeEvent: firstNative,
+      });
+    });
+    expect(firstPrevent).toHaveBeenCalledOnce();
+    expect(firstStop).toHaveBeenCalledOnce();
+    expect(search!.value).toBe('');
+    expect(onClose).not.toHaveBeenCalled();
+
+    const secondNative = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' });
+    await act(async () => {
+      onKeyDown({
+        key: 'Escape',
+        target: search,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        nativeEvent: secondNative,
+      });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 

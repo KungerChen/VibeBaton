@@ -68,7 +68,7 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
         event.preventDefault();
         const list = event.currentTarget.querySelector<HTMLElement>('[role="listbox"]');
         const row = list?.querySelector<HTMLElement>('[role="option"]');
-        const page = list && row ? Math.max(1, Math.floor(list.clientHeight / row.offsetHeight) - 1) : 1;
+        const page = list && row && row.offsetHeight > 0 ? Math.max(1, Math.floor(list.clientHeight / row.offsetHeight) - 1) : 1;
         setSelectedIndex(Math.max(0, Math.min(matches.length - 1, activeIndex + (event.key === 'PageDown' ? page : -page))));
         break;
       }

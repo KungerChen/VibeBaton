@@ -8897,3 +8897,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`bd3896b6`，后续提交仅改前端）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（350 模块，346 WSL2 + 17 Windows，**5,248 passed / 0 failed / 7 skipped**，总耗时首次跌破 200 秒至 **196.4s**，累计较第 18 波提速 **155.4s / -44.2%**；Windows 冲突引擎降至 **56.6s / -61.9%**；回执 `bd3896b61798-15b04472262a`）。
   - 前端全量：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,456/4,456 passed**、`vite build` 8.72s 0 警告。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-175600-opt-wave29-brainstorm-sec-studio-trans-fe-modals
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@73034fcd`，代码提交 `b2ca40f4`..`ea95713c`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **头脑风暴符号链接逃逸与大文件读取封顶（`b2ca40f4`）**：`brainstorm.py:project_context` 校验 `README*` 拒绝符号链接/Windows 重解析点及仓外路径，阻断通过符号链接向出站提示词泄漏本地文件；`_read_head` 封顶 64 KiB、`_detected_commands` 对 `package.json`/`pyproject.toml` 封顶 2 MiB（文件总行数 1,495，守住红线）。
+  - **Studio 存储迁移与构建摘要加固（`2008568c`）**：`studio_storage.py:move_data_dir` 持有 `_SETTINGS_LOCK`、跳过 `.tmp`/`.lock` 瞬态/锁文件并以 `tempfile.mkdtemp` 惰性创建唯一 `backup-*` 目录避免同秒覆盖；`studio_build.py` 补齐 `p.is_file()`、容错非 dict `packages` 并将构建印章临时文件放至 `web/dist` 同卷。
+  - **翻译缓存与动态 DSH 渠道提示修复（`4655cd9d`）**：`translation.py` 改用 `WeakValueDictionary` 回收锁对象、修正部分批次失败时的 `"partial"` 状态并对 `_write_cache` `OSError` 容错；`workflow_recommend.py:provider_hints` 改用 `provider_required_keys(name)` 覆盖动态发现的 DSH 渠道缺失密钥提示。
+  - **前端弹窗/无障碍/闭包泄漏修复（`bdf4d1a6`、`ea95713c`）**：`ModelPicker.tsx` 以 `useCallback` 稳定 `dismiss` 消除模块级 `activeDismiss` 闭包泄漏；`CommandPalette.tsx` 守卫 `row.offsetHeight > 0` 防止 `PageDown`/`PageUp` 除零产生 `NaN` 索引；`ActionDock.tsx` 令 `Enter`/`Space` 对称切换原因气泡；`GlossaryDrawer.tsx` 搜索框非空时按 `Escape` 仅清空搜索而非误关抽屉；`GuidedDecisionModal.tsx` 切换运行 ID 时清空旧评审模型列表；`QuickStartModal.tsx` 补齐 `tablist` 方向键/Home/End 漫游焦点与 `tabpanel` 无障碍关联。
+- **验证**：
+  - Python 双平台独立全量（`bdf4d1a6`，后续提交仅改前端）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（350 模块，346 WSL2 + 17 Windows，**5,255 passed / 0 failed / 7 skipped**，耗时 **197.1s**，回执 `bdf4d1a697f8-9fa9958a7cd9`）。
+  - 前端全量（`ea95713c`）：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,462/4,462 passed**（**23.42s**）、`vite build` 8.45s 0 警告。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`brainstorm.py` 1,495 行）。

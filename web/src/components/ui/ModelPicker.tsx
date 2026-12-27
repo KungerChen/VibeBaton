@@ -3,7 +3,7 @@
  * 自动选择发出空串；自定义模型取搜索框文本。禁用项可被方向键访问并显示原因，但点击和 Enter 都不会选中。
  * Escape 交给浮层栈关闭并回焦触发器。
  */
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
@@ -68,6 +68,10 @@ export function formatWindow(tokens: number | null): string | null {
 
 let activeDismiss: (() => void) | null = null;
 
+export function hasActiveModelPicker(): boolean {
+  return activeDismiss !== null;
+}
+
 function focusOnMount(node: HTMLInputElement | null) {
   node?.focus();
 }
@@ -117,6 +121,12 @@ export function ModelPicker({
     if (open && activeId) document.getElementById?.(activeId)?.scrollIntoView?.({ block: 'nearest' });
   }, [open, activeId]);
 
+  const dismiss = useCallback(function closePicker() {
+    if (activeDismiss === closePicker) activeDismiss = null;
+    setOpen(false);
+    setQuery('');
+  }, []);
+
   function show() {
     if (activeDismiss && activeDismiss !== dismiss) activeDismiss();
     activeDismiss = dismiss;
@@ -125,16 +135,10 @@ export function ModelPicker({
     setOpen(true);
   }
 
-  function dismiss() {
-    if (activeDismiss === dismiss) activeDismiss = null;
-    setOpen(false);
-    setQuery('');
-  }
-
   useEffect(() => {
     if (!open) return;
     return () => { if (activeDismiss === dismiss) activeDismiss = null; };
-  }, [open]);
+  }, [open, dismiss]);
 
   function close() {
     dismiss();

@@ -1,6 +1,6 @@
 import './QuickStartModal.css';
 import { ArrowRight, Check, Target } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import { cn } from '../lib/utils';
 import { EDGE_TONE_COLORS } from './edges/BatonEdge';
@@ -10,6 +10,9 @@ import { Button } from './ui/button';
 import { Modal } from './ui/Modal';
 
 export type QuickStartStepId = 'starter' | 'replay' | 'inspect';
+type QuickStartTab = 'quickstart' | 'legend' | 'tutorial';
+
+const QUICK_START_TABS: readonly QuickStartTab[] = ['quickstart', 'legend', 'tutorial'];
 
 export interface QuickStartModalProps {
   open: boolean;
@@ -44,9 +47,16 @@ export function QuickStartModal({
   onStartTour,
 }: QuickStartModalProps) {
   const { messages } = useI18n();
-  const [tab, setTab] = useState<'quickstart' | 'legend' | 'tutorial'>('quickstart');
+  const [tab, setTab] = useState<QuickStartTab>('quickstart');
   const [playing, setPlaying] = useState(true);
+  const tablistId = useId();
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const q = messages.quickStart;
+  const tabLabels: Record<QuickStartTab, string> = {
+    quickstart: q.tabQuickStart,
+    legend: q.tabLegend,
+    tutorial: q.tabTutorial,
+  };
   const startTourButton = onStartTour && (
     <Button
       variant="outline"
@@ -104,52 +114,48 @@ export function QuickStartModal({
           role="tablist"
           aria-label={q.tablistAria}
         >
-          <button
-            className={cn(
-              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
-              tab === 'quickstart'
-                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
-                : 'text-muted-foreground hover:text-text-strong',
-            )}
-            type="button"
-            role="tab"
-            aria-selected={tab === 'quickstart'}
-            onClick={() => setTab('quickstart')}
-          >
-            {q.tabQuickStart}
-          </button>
-          <button
-            className={cn(
-              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
-              tab === 'legend'
-                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
-                : 'text-muted-foreground hover:text-text-strong',
-            )}
-            type="button"
-            role="tab"
-            aria-selected={tab === 'legend'}
-            onClick={() => setTab('legend')}
-          >
-            {q.tabLegend}
-          </button>
-          <button
-            className={cn(
-              'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
-              tab === 'tutorial'
-                ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
-                : 'text-muted-foreground hover:text-text-strong',
-            )}
-            type="button"
-            role="tab"
-            aria-selected={tab === 'tutorial'}
-            onClick={() => setTab('tutorial')}
-          >
-            {q.tabTutorial}
-          </button>
+          {QUICK_START_TABS.map((key, index) => (
+            <button
+              key={key}
+              ref={(el) => { tabRefs.current[index] = el; }}
+              className={cn(
+                'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ease-[var(--ease)] cursor-pointer',
+                tab === key
+                  ? 'bg-[var(--selected-bg)] text-[var(--selected-fg)] shadow-xs'
+                  : 'text-muted-foreground hover:text-text-strong',
+              )}
+              type="button"
+              role="tab"
+              id={`${tablistId}-${key}-tab`}
+              aria-selected={tab === key}
+              aria-controls={`${tablistId}-${key}-panel`}
+              tabIndex={tab === key ? 0 : -1}
+              onClick={() => setTab(key)}
+              onKeyDown={(event) => {
+                const nextIndex =
+                  event.key === 'ArrowRight' ? (index + 1) % QUICK_START_TABS.length
+                  : event.key === 'ArrowLeft' ? (index - 1 + QUICK_START_TABS.length) % QUICK_START_TABS.length
+                  : event.key === 'Home' ? 0
+                  : event.key === 'End' ? QUICK_START_TABS.length - 1
+                  : -1;
+                if (nextIndex === -1) return;
+                event.preventDefault();
+                setTab(QUICK_START_TABS[nextIndex]);
+                tabRefs.current[nextIndex]?.focus();
+              }}
+            >
+              {tabLabels[key]}
+            </button>
+          ))}
         </div>
 
         {tab === 'quickstart' ? (
-          <div className="grid gap-2.5">
+          <div
+            className="grid gap-2.5"
+            role="tabpanel"
+            id={`${tablistId}-quickstart-panel`}
+            aria-labelledby={`${tablistId}-quickstart-tab`}
+          >
             {steps.map(({ id, num, title, desc, onRun }) => {
               const done = completedSteps.has(id);
               return (
@@ -179,7 +185,12 @@ export function QuickStartModal({
             })}
           </div>
         ) : tab === 'legend' ? (
-          <div className="quick-start__legend-grid">
+          <div
+            className="quick-start__legend-grid"
+            role="tabpanel"
+            id={`${tablistId}-legend-panel`}
+            aria-labelledby={`${tablistId}-legend-tab`}
+          >
             <div className="grid content-start gap-2.5">
               <h3 className="m-0 text-lg font-semibold text-text-strong">
                 {q.legendTiersTitle}
@@ -245,7 +256,14 @@ export function QuickStartModal({
             </div>
           </div>
         ) : (
-          <TutorialPager playing={playing} onPlayingChange={setPlaying} />
+          <div
+            className="grid min-w-0 min-h-0"
+            role="tabpanel"
+            id={`${tablistId}-tutorial-panel`}
+            aria-labelledby={`${tablistId}-tutorial-tab`}
+          >
+            <TutorialPager playing={playing} onPlayingChange={setPlaying} />
+          </div>
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3.5">

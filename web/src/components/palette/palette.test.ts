@@ -790,6 +790,61 @@ describe('5. Dialog ARIA, keyboard navigation, focus trap & focus restoration', 
     await renderPalette(false);
     expect(env.doc.activeElement).toBe(priorButton);
   });
+
+  test('PageDown and PageUp fall back to step 1 when row.offsetHeight is 0 instead of producing NaN', async () => {
+    const env = setupDomEnv();
+    root = env.root;
+    const cmds: PaletteCommand[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `nav.item-${i}`,
+      group: 'navigation',
+      label: { en: `Item ${i}`, zh: `项目 ${i}` },
+      keywords: [],
+      run: vi.fn(),
+    }));
+
+    await act(async () => {
+      root!.render(createElement(CommandPalette, {
+        open: true,
+        commands: cmds,
+        locale: 'en',
+        exclusive: true,
+        onClose: vi.fn(),
+      }));
+    });
+
+    const dialog = collectElements(env.container, (el) => el.tagName === 'DIALOG')[0];
+    const input = collectElements(dialog, (el) => el.tagName === 'INPUT')[0];
+    const listbox = collectElements(dialog, (el) => el.getAttribute('role') === 'listbox')[0];
+    const options = () => collectElements(listbox, (el) => el.getAttribute('role') === 'option');
+
+    Object.assign(dialog, {
+      querySelector: (selector: string) => dialog.querySelectorAll(selector)[0] ?? null,
+    });
+    Object.assign(listbox, {
+      querySelector: (selector: string) => listbox.querySelectorAll(selector)[0] ?? null,
+      clientHeight: 0,
+    });
+    Object.assign(options()[0], { offsetHeight: 0 });
+
+    const selectedIndex = () => options().findIndex((el) => el.getAttribute('aria-selected') === 'true');
+    expect(selectedIndex()).toBe(0);
+
+    dispatchKey(input, 'PageDown');
+    expect(selectedIndex()).toBe(1);
+    expect(input.getAttribute('aria-activedescendant')).toBe(options()[1].getAttribute('id'));
+
+    dispatchKey(input, 'PageUp');
+    expect(selectedIndex()).toBe(0);
+    expect(input.getAttribute('aria-activedescendant')).toBe(options()[0].getAttribute('id'));
+
+    // With non-zero layout dimensions, PageDown jumps by floor(clientHeight / offsetHeight) - 1
+    Object.assign(listbox, { clientHeight: 200 });
+    Object.assign(options()[0], { offsetHeight: 40 });
+    dispatchKey(input, 'PageDown');
+    expect(selectedIndex()).toBe(4);
+    dispatchKey(input, 'PageUp');
+    expect(selectedIndex()).toBe(0);
+  });
 });
 
 describe('6. One overlay at a time (overlay.ts)', () => {

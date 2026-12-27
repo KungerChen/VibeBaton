@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 import threading
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -28,15 +29,34 @@ MODES = ("translate", "plain")
 
 _LANGUAGES = {"zh": "Simplified Chinese", "en": "English"}
 _TARGET_SCRIPT = {"zh": re.compile(r"[\u3400-\u9fff]"), "en": re.compile(r"[A-Za-z]")}
-_locks: dict[Path, threading.Lock] = {}
+class _LockBox:
+    __slots__ = ("lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+
+    def __enter__(self) -> _LockBox:
+        self.lock.acquire()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.lock.release()
+
+
+_locks: weakref.WeakValueDictionary[Path, _LockBox] = weakref.WeakValueDictionary()
 _locks_guard = threading.Lock()
 
 Dispatch = Callable[[str], "tuple[str, str] | tuple[str, str, str] | None"]
 
 
-def _lock_for(path: Path) -> threading.Lock:
+def _lock_for(path: Path) -> _LockBox:
+    key = path.resolve()
     with _locks_guard:
-        return _locks.setdefault(path.resolve(), threading.Lock())
+        box = _locks.get(key)
+        if box is None:
+            box = _LockBox()
+            _locks[key] = box
+        return box
 
 
 def _read_cache(path: Path) -> dict[str, dict[str, str]]:
@@ -154,10 +174,13 @@ def translate_texts(texts: list[str], locale: str, *, cache_path: Path, dispatch
                 except Exception as exc:  # noqa: BLE001 - the view falls back to the original text
                     from .brainstorm import _safe_error
 
-                    result["status"] = "failed"
+                    result["status"] = "partial" if any(text in table for text in missing) else "failed"
                     result["error"] = _safe_error(exc)
                 if any(text in table for text in missing):
-                    _write_cache(cache_path, cache)
+                    try:
+                        _write_cache(cache_path, cache)
+                    except OSError:
+                        pass
         result["translations"] = {text: table[text] for text in wanted if text in table}
     if result["status"] == "complete" and len(result["translations"]) < len(wanted):
         result["status"] = "partial"

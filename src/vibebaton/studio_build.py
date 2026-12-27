@@ -23,8 +23,9 @@ def _digest(base: Path, paths: Iterable[Path]) -> str:
 
 def web_inputs(root: Path) -> str:
     web = root / "web"
-    files = [p for p in web.iterdir() if p.name.startswith(("vite.config.", "tsconfig", ".env"))
-             or p.name in ("index.html", "package.json", "package-lock.json")]
+    files = [p for p in web.iterdir() if p.is_file() and (
+        p.name.startswith(("vite.config.", "tsconfig", ".env"))
+        or p.name in ("index.html", "package.json", "package-lock.json"))]
     files.extend(p for folder in ("src", "public") for p in (web / folder).rglob("*") if p.is_file())
     return _digest(web, files)
 
@@ -34,11 +35,22 @@ def web_packages_match(web: Path) -> bool:
     try:
         wanted, installed = (json.loads(path.read_text(encoding="utf-8"))["packages"] for path in (
             web / "package-lock.json", web / "node_modules/.package-lock.json"))
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(wanted, dict) or not isinstance(installed, dict):
         return False
     # Packages for other systems are optional, and npm leaves them out.
-    return all(installed.get(name, {}).get("version") == package.get("version")
-               for name, package in wanted.items() if name and not package.get("optional"))
+    for name, package in wanted.items():
+        if not name:
+            continue
+        if not isinstance(package, dict):
+            return False
+        if package.get("optional"):
+            continue
+        entry = installed.get(name)
+        if not isinstance(entry, dict) or entry.get("version") != package.get("version"):
+            return False
+    return True
 
 
 class _Entries(HTMLParser):
@@ -85,10 +97,12 @@ def record_web_build(root: Path, inputs: str) -> None:
     bundle = web_digest(root)
     if inputs != web_inputs(root):
         raise ValueError("Studio sources changed during the build. Please relaunch Studio.")
-    tmp = tempfile.NamedTemporaryFile(dir=root / "web", delete=False)
+    dist = root / "web" / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=dist, delete=False)
     try:
         with tmp:
             tmp.write(f"{inputs}:{bundle}".encode("ascii"))
-        atomic_replace(tmp.name, root / "web/dist" / _STAMP)
+        atomic_replace(tmp.name, dist / _STAMP)
     finally:
         suppress_unlink(tmp.name)

@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { expect, test, vi } from 'vitest';
 import { launchDom } from '../../testSupport/launch';
 import { collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
-import { ModelPicker, type ModelPickerOption, type ModelPickerProps } from './ModelPicker';
+import { hasActiveModelPicker, ModelPicker, type ModelPickerOption, type ModelPickerProps } from './ModelPicker';
 
 const OPTIONS: ModelPickerOption[] = [
   { id: 'claude_sub:opus', label: 'Opus', provider: 'claude_sub', model: 'claude-opus', effort: 'high',
@@ -246,4 +246,32 @@ test('ignores Enter and navigation keys in the search input during IME compositi
   });
   expect(preventDefault).toHaveBeenCalledOnce();
   expect(ui.onChange).toHaveBeenCalledWith('claude_sub:opus', OPTIONS[0]);
+});
+
+test('clears module-level activeDismiss on close after rerender and on unmount', async () => {
+  const ui = await mount();
+  expect(hasActiveModelPicker()).toBe(false);
+
+  // Open, trigger rerenders via search typing, then close via trigger click
+  await ui.open();
+  expect(hasActiveModelPicker()).toBe(true);
+  await ui.type('opus');
+  expect(hasActiveModelPicker()).toBe(true);
+  await ui.open(); // trigger click while open calls close() -> dismiss()
+  expect(ui.trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(hasActiveModelPicker()).toBe(false);
+
+  // Open, rerender, then unmount while open -> effect cleanup must clear activeDismiss
+  const host = ui.doc.createElement('div');
+  ui.doc.body.appendChild(host);
+  const { createRoot } = await import('react-dom/client');
+  const tempRoot = createRoot(host as unknown as HTMLElement);
+  await act(async () => {
+    tempRoot.render(createElement(ModelPicker, { options: OPTIONS, value: '', onChange: vi.fn(), locale: 'en' }));
+  });
+  const tempTrigger = host.querySelectorAll('button[aria-haspopup="listbox"]')[0];
+  await act(async () => { (propsOf(tempTrigger).onClick as () => void)(); });
+  expect(hasActiveModelPicker()).toBe(true);
+  await act(async () => { tempRoot.unmount(); });
+  expect(hasActiveModelPicker()).toBe(false);
 });
