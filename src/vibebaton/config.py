@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib
 import json
 import logging
@@ -695,8 +696,13 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         },
     )
 
+    providers_raw = raw.get("providers", {})
+    if not isinstance(providers_raw, Mapping):
+        raise ValueError("Invalid providers. Expected a table.")
     providers: dict[str, ProviderConfig] = {}
-    for name, item in raw.get("providers", {}).items():
+    for name, item in providers_raw.items():
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Invalid providers.{name}. Expected a table.")
         provider_type = item.get("type", ProviderConfig.type)
         if provider_type not in ("cli", "http", "fixed"):
             raise ValueError(f"Invalid providers.{name}.type. Expected cli, http, or fixed.")
@@ -749,14 +755,19 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         from . import opencode_api
 
         if opencode_api.resolve_opencode_api_key():
-            providers["opencode_http"] = opencode_api.OPENCODE_HTTP_PROVIDER
+            providers["opencode_http"] = copy.deepcopy(opencode_api.OPENCODE_HTTP_PROVIDER)
 
     from . import dsh_profiles
 
     dsh_profiles.merge_discovered_dsh_providers(providers)
 
+    roles_raw = raw.get("roles", {})
+    if not isinstance(roles_raw, Mapping):
+        raise ValueError("Invalid roles. Expected a table.")
     roles: dict[str, RoleConfig] = {}
-    for name, item in raw.get("roles", {}).items():
+    for name, item in roles_raw.items():
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Invalid roles.{name}. Expected a table.")
         fallbacks = _parse_fallback_targets(item.get("fallback", []))
         roles[name] = RoleConfig(
             name=name,

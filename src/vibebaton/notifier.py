@@ -350,6 +350,29 @@ def _start_windows_toast(title: str, message: str) -> bool:
     return True
 
 
+_DEFAULT_URLOPEN = urllib.request.urlopen
+
+
+class _WebhookRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if (
+            urllib.parse.urlsplit(newurl).scheme.lower() not in ("http", "https")
+            or _webhook_parts(newurl) is None
+        ):
+            if fp is not None and hasattr(fp, "close"):
+                fp.close()
+            raise ValueError("Webhook redirected to an unsupported URL.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _post_webhook(url: str, payload: dict[str, Any], timeout: float) -> None:
     if _webhook_parts(url) is None:
         raise ValueError("Invalid HTTP(S) webhook URL.")
@@ -359,8 +382,13 @@ def _post_webhook(url: str, payload: dict[str, Any], timeout: float) -> None:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    open_url = (
+        urllib.request.build_opener(_WebhookRedirectHandler()).open
+        if urllib.request.urlopen is _DEFAULT_URLOPEN
+        else urllib.request.urlopen
+    )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with open_url(request, timeout=timeout) as response:
             final_url = getattr(response, "geturl", lambda: None)()
             if isinstance(final_url, str) and final_url and _webhook_parts(final_url) is None:
                 raise ValueError("Webhook redirected to an unsupported URL.")
@@ -428,17 +456,17 @@ class AttentionNotifier:
         return {"channel": "webhook", "ok": True, "detail": f"sent to {masked_url}"}
 
     def _notify_toast(self, event: AttentionEvent) -> ChannelResult:
-        started = False
+        if self._platform != "win32":
+            return {"channel": "desktop_toast", "ok": True, "detail": "skipped: not windows"}
         try:
-            if self._platform == "win32":
-                if self._toast_runner is None:
-                    started = _start_windows_toast(event.title, event.message)
-                else:
-                    self._toast_runner(event.title, event.message)
-                    started = True
+            if self._toast_runner is None:
+                started = _start_windows_toast(event.title, event.message)
+            else:
+                self._toast_runner(event.title, event.message)
+                started = True
         except Exception:
             return _failed_channel("desktop_toast", "could not start toast")
-        detail = "started" if started else "skipped: not windows"
+        detail = "started" if started else "skipped: powershell unavailable"
         return {"channel": "desktop_toast", "ok": True, "detail": detail}
 
     def _notify_bell(self) -> ChannelResult:

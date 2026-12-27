@@ -198,6 +198,31 @@ class TestConfigAndSchemas(unittest.TestCase):
             with self.assertRaises(KeyError):
                 HotReloadConfig(bad_file)
 
+    def test_parse_config_rejects_non_mapping_provider_and_role_entries(self) -> None:
+        cases = (
+            ({"providers": {"bad": "str"}}, r"providers\.bad"),
+            ({"providers": ["bad"]}, r"Invalid providers"),
+            ({"roles": {"bad": "str"}}, r"roles\.bad"),
+            ({"roles": ["bad"]}, r"Invalid roles"),
+        )
+        for raw, pattern in cases:
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, pattern):
+                parse_config_dict(raw)
+
+    def test_opencode_http_provider_is_copied_per_config(self) -> None:
+        from vibebaton import opencode_api
+
+        with mock.patch.object(opencode_api, "resolve_opencode_api_key", return_value="test-key"):
+            cfg1 = parse_config_dict({})
+            cfg2 = parse_config_dict({})
+        p1 = cfg1.providers["opencode_http"]
+        p2 = cfg2.providers["opencode_http"]
+        self.assertIsNot(p1, opencode_api.OPENCODE_HTTP_PROVIDER)
+        self.assertIsNot(p1, p2)
+        p1.cooldown_backoff_sec.append(999)
+        self.assertNotIn(999, opencode_api.OPENCODE_HTTP_PROVIDER.cooldown_backoff_sec)
+        self.assertNotIn(999, p2.cooldown_backoff_sec)
+
     def test_plan_dag_cycle_detection(self) -> None:
         cyclic = {
             "rfc_version": "v1",
