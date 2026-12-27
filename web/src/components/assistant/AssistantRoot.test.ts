@@ -1733,6 +1733,125 @@ describe('docked panel width', () => {
     expect(document.activeElement).toBe(find('.assistant-root__move'));
   });
 
+  test('cleans up an in-progress move when closed mid-drag so reopening accepts a new drag and pointerId', async () => {
+    const { render, click, launcher, find, query, press, document } = setup();
+    const saved = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value); },
+      removeItem: (key: string) => { saved.delete(key); },
+    });
+    const view = new EventTarget();
+    Object.assign(document.defaultView, {
+      addEventListener: view.addEventListener.bind(view),
+      removeEventListener: view.removeEventListener.bind(view),
+      innerWidth: 1440,
+    });
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    await click(launcher());
+
+    const viewport = { left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 };
+    const drag = (target: { dispatchEvent(event: Event): boolean }, type: string, pointerId: number, clientX: number, clientY: number) => act(async () => {
+      target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId, button: 0, clientX, clientY }));
+    });
+    const place = () => saved.get('vibebaton.assistant.position');
+
+    const firstSurface = find('.assistant-root__surface');
+    Object.assign(firstSurface, { getBoundingClientRect: () => ({ left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 }) });
+    Object.assign(firstSurface.parentNode as object, { getBoundingClientRect: () => viewport });
+    const firstHeader = find('.assistant-panel__header');
+    const firstRelease = vi.fn();
+    Object.assign(firstHeader, { setPointerCapture: vi.fn(), releasePointerCapture: firstRelease, hasPointerCapture: () => true });
+
+    await drag(firstHeader, 'pointerdown', 3, 1000, 180);
+    await drag(firstHeader, 'pointermove', 3, 900, 210);
+    expect(firstSurface.dataset.moving).toBe('true');
+
+    // Close mid-drag via Escape without pointerup.
+    await press('Escape');
+    expect(query('[data-assistant-panel]')).toBeNull();
+    expect(firstRelease).toHaveBeenCalledWith(3);
+    expect(firstSurface.dataset.moving).toBeUndefined();
+    expect(JSON.parse(place()!)).toEqual({ end: 116, top: 194 });
+
+    // Reopen and start a fresh drag with a new pointerId (e.g. touch/pen).
+    await click(launcher());
+    const nextSurface = find('.assistant-root__surface');
+    Object.assign(nextSurface, { getBoundingClientRect: () => ({ left: 844, top: 194, right: 1324, bottom: 894, width: 480, height: 700 }) });
+    Object.assign(nextSurface.parentNode as object, { getBoundingClientRect: () => viewport });
+    const nextHeader = find('.assistant-panel__header');
+    const nextCapture = vi.fn();
+    const nextRelease = vi.fn();
+    Object.assign(nextHeader, { setPointerCapture: nextCapture, releasePointerCapture: nextRelease, hasPointerCapture: () => true });
+
+    await drag(nextHeader, 'pointerdown', 9, 900, 210);
+    await drag(nextHeader, 'pointermove', 9, 820, 250);
+    expect(nextSurface.dataset.moving).toBe('true');
+    await drag(nextHeader, 'pointerup', 9, 820, 250);
+
+    expect(nextCapture).toHaveBeenCalledWith(9);
+    expect(nextRelease).toHaveBeenCalledWith(9);
+    expect(nextSurface.dataset.moving).toBeUndefined();
+    expect(JSON.parse(place()!)).toEqual({ end: 196, top: 234 });
+  });
+
+  test('cleans up an in-progress move on window blur and releases pointer capture', async () => {
+    const { render, click, launcher, find, document } = setup();
+    const saved = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value); },
+      removeItem: (key: string) => { saved.delete(key); },
+    });
+    const view = new EventTarget();
+    Object.assign(document.defaultView, {
+      addEventListener: view.addEventListener.bind(view),
+      removeEventListener: view.removeEventListener.bind(view),
+      innerWidth: 1440,
+    });
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    await click(launcher());
+
+    const surface = find('.assistant-root__surface');
+    let box = { left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 };
+    Object.assign(surface, { getBoundingClientRect: () => box });
+    Object.assign(surface.parentNode as object, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }) });
+    const header = find('.assistant-panel__header');
+    const setPointerCapture = vi.fn();
+    const releasePointerCapture = vi.fn();
+    Object.assign(header, { setPointerCapture, releasePointerCapture, hasPointerCapture: () => true });
+    const drag = (type: string, pointerId: number, clientX: number, clientY: number) => act(async () => {
+      header.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId, button: 0, clientX, clientY }));
+    });
+    const place = () => saved.get('vibebaton.assistant.position');
+
+    await drag('pointerdown', 5, 1000, 180);
+    await drag('pointermove', 5, 920, 220);
+    expect(surface.dataset.moving).toBe('true');
+
+    await act(async () => { view.dispatchEvent(new Event('blur')); });
+    expect(releasePointerCapture).toHaveBeenCalledWith(5);
+    expect(surface.dataset.moving).toBeUndefined();
+    expect(JSON.parse(place()!)).toEqual({ end: 96, top: 204 });
+
+    // Stale pointermove after blur is ignored.
+    await drag('pointermove', 5, 700, 300);
+    expect(JSON.parse(place()!)).toEqual({ end: 96, top: 204 });
+
+    // A subsequent drag with a new pointerId works cleanly.
+    box = { left: 864, top: 204, right: 1344, bottom: 904, width: 480, height: 700 };
+    await drag('pointerdown', 6, 900, 220);
+    await drag('pointermove', 6, 850, 240);
+    await drag('pointerup', 6, 850, 240);
+    expect(setPointerCapture).toHaveBeenCalledWith(6);
+    expect(releasePointerCapture).toHaveBeenCalledWith(6);
+    expect(JSON.parse(place()!)).toEqual({ end: 146, top: 224 });
+  });
+
   test('keeps the resize range at 320–480 px', async () => {
     const { clampPanelWidth } = await import('./AssistantRoot');
     expect(clampPanelWidth(200, 1600)).toBe(320);

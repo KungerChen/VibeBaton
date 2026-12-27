@@ -419,7 +419,25 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   }
 
   const [position, setPosition] = useState<PanelPosition | null>(readPanelPosition);
-  const moving = useRef<{ id: number; x: number; y: number; start: PanelPosition; last: PanelPosition | null } | null>(null);
+  const moving = useRef<{
+    area: Element;
+    host: HTMLDivElement;
+    id: number;
+    x: number;
+    y: number;
+    start: PanelPosition;
+    last: PanelPosition | null;
+  } | null>(null);
+  const finishMove = useCallback(() => {
+    const active = moving.current;
+    if (!active) return;
+    moving.current = null;
+    delete active.host.dataset.moving;
+    active.host.ownerDocument.defaultView?.removeEventListener?.('blur', finishMove);
+    if (active.area.hasPointerCapture?.(active.id)) active.area.releasePointerCapture(active.id);
+    if (active.last) writePanelPosition(active.last);
+  }, []);
+  useLayoutEffect(() => finishMove, [open, outlet, finishMove]);
 
   function measurePosition(): { at: PanelPosition; width: number; viewport: { width: number; height: number } } | null {
     const box = surface.current?.getBoundingClientRect?.();
@@ -453,10 +471,12 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
     const now = measurePosition();
     if (!now || now.viewport.width <= 600) return;
     event.preventDefault();
+    const host = event.currentTarget;
     // Captured by the pressed part, not the panel: a double click is reported on whatever holds the pointer.
     area.setPointerCapture(event.pointerId);
-    event.currentTarget.dataset.moving = 'true';
-    moving.current = { id: event.pointerId, x: event.clientX, y: event.clientY, start: now.at, last: null };
+    host.dataset.moving = 'true';
+    moving.current = { area, host, id: event.pointerId, x: event.clientX, y: event.clientY, start: now.at, last: null };
+    host.ownerDocument.defaultView?.addEventListener?.('blur', finishMove);
   }
 
   function dragMove(event: ReactPointerEvent<HTMLDivElement>) {
@@ -469,11 +489,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   }
 
   function endMove(event: ReactPointerEvent<HTMLDivElement>) {
-    const active = moving.current;
-    if (active?.id !== event.pointerId) return;
-    moving.current = null;
-    delete event.currentTarget.dataset.moving;
-    if (active.last) writePanelPosition(active.last);
+    if (moving.current?.id === event.pointerId) finishMove();
   }
 
   function moveByKey(event: ReactKeyboardEvent<HTMLButtonElement>) {
