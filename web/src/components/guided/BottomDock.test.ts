@@ -89,6 +89,7 @@ describe('collapsed dock', () => {
     expect(html).not.toContain('role="tablist"');
     expect(html).not.toContain('role="tabpanel"');
     const latest = /data-field="latest"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '';
+    expect(latest).toContain(new Date(103000).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     expect(latest).toContain('Task Failed');
     expect(latest).toContain('T1');
     expect(latest).toContain('Task execution failed');
@@ -106,6 +107,7 @@ describe('collapsed dock', () => {
     ] } });
     const latest = /<p class="bottom-dock__latest"[^>]*>[\s\S]*?<\/p>/.exec(html)?.[0] ?? '';
     expect(latest).toMatch(/title="[^"]*Verification stopped after checking the configured files/);
+    expect(latest).toContain(new Date(105000).toLocaleTimeString('zh', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     expect(latest).toContain('任务执行失败 · ' + raw);
     expect(latest).not.toContain('事件详情（英文原文）');
   });
@@ -1131,10 +1133,9 @@ describe('dock interactions', () => {
 
       const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
       try {
-        // 1s clock tick with identical snapshot/receipts must not re-render memoized TimelineRow entries.
-        // Only latestItem in the bar calls clock() -> toLocaleTimeString once.
+        // A clock tick reuses both the latest summary and the timeline rows.
         await dock.rerender({ nowSec: 1001 });
-        expect(timeSpy).toHaveBeenCalledTimes(1);
+        expect(timeSpy).not.toHaveBeenCalled();
 
         // Resize height change must also skip re-rendering unchanged TimelineRow entries.
         timeSpy.mockClear();
@@ -1142,13 +1143,16 @@ describe('dock interactions', () => {
         await act(async () => {
           (propsOf(separator).onKeyDown as (event: object) => void)({ key: 'ArrowUp', preventDefault: vi.fn() });
         });
-        expect(timeSpy).toHaveBeenCalledTimes(1);
+        expect(timeSpy).not.toHaveBeenCalled();
 
         // Appending 1 new event formats only the new TimelineRow plus latestItem (2 calls, not 6).
         timeSpy.mockClear();
         const nextEvents = [...snapshot.events, { id: 5, kind: 'task_progress', message: 'Halfway', created_at: 104 }];
         await dock.rerender({ snapshot: { ...snapshot, events: nextEvents }, nowSec: 1002 });
         expect(timeSpy).toHaveBeenCalledTimes(2);
+        timeSpy.mockClear();
+        await dock.rerender({ snapshot: { ...snapshot, events: nextEvents }, locale: 'zh' });
+        expect(timeSpy).toHaveBeenCalledTimes(nextEvents.length + 1);
       } finally {
         timeSpy.mockRestore();
       }

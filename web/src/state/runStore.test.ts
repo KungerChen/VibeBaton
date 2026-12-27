@@ -125,6 +125,27 @@ describe('runStore stream', () => {
     expect(store.getState().snapshot?.events.map(({ id }) => id)).toEqual([1, 2, 3, 5]);
   });
 
+  test('shares unchanged event rows only in the same run, including a sliding window', () => {
+    const rows = Array.from({ length: 201 }, (_, index) => ({ ...event(index + 1), created_at: index }));
+    const { store, source, onSnapshot, onStreamSnapshot } = connected(snapshot('A', 'RUNNING', rows.slice(0, 200)));
+    const current = () => store.getState().snapshot!.events;
+    const before = current();
+    source().emit('snapshot', snapshot('A', 'RUNNING', rows));
+    const after = current();
+    expect(after).toEqual(rows.slice(1));
+    expect(after.slice(0, 199).every((row, i) => row === before[i + 1])).toBe(true);
+    source().emit('snapshot', snapshot('A', 'PAUSED', rows));
+    expect(current()).toBe(after);
+    const corrected = [{ ...after[0], created_at: 900 }, event(3), { ...after[2], payload: { edit: 1 } }, ...after.slice(3)];
+    source().emit('snapshot', snapshot('A', 'PAUSED', corrected));
+    expect(current()).toEqual(corrected);
+    expect(current()[3]).toBe(after[3]);
+    expect(onSnapshot.mock.lastCall?.[0]).toBe(store.getState().snapshot);
+    expect(onStreamSnapshot.mock.lastCall?.[0].events).toEqual(corrected);
+    source().emit('snapshot', snapshot('B', 'RUNNING', corrected));
+    expect(current()[3]).not.toBe(after[3]);
+  });
+
   test('keeps only the latest 200 events when single events arrive', () => {
     const { store, source } = connected(snapshot('run-1', 'RUNNING', Array.from({ length: 200 }, (_, index) => event(index + 1, 'run-1'))));
     source().emit('event', event(201, 'run-1'));

@@ -73,6 +73,22 @@ function runIdOf(snapshot: LiveRunSnapshot | null): string | null {
   return typeof snapshot?.run?.id === 'string' ? snapshot.run.id : null;
 }
 
+// A stream snapshot repeats the previous window. Share only identical, flat rows within that run.
+// If a field is a newly decoded object, keep the new row rather than assume the contents match.
+function shareEvents(next: LiveRunSnapshot, previous: LiveRunSnapshot | null): LiveRunSnapshot {
+  if (!previous || !runIdOf(next) || runIdOf(previous) !== runIdOf(next)) return next;
+  const old = new Map(previous.events.map(row => [row.id, row]));
+  const events = next.events.map(row => {
+    const prior = typeof row.id === 'number' && old.get(row.id);
+    if (!prior) return row;
+    const keys = Object.keys(row);
+    return keys.length === Object.keys(prior).length && keys.every(key => Object.hasOwn(prior, key) && Object.is(row[key], prior[key]))
+      ? prior : row;
+  });
+  const unchanged = events.length === previous.events.length && events.every((row, i) => row === previous.events[i]);
+  return { ...next, events: unchanged ? previous.events : events };
+}
+
 /** An explicit null restores the run. Only older snapshots without this field need the history row. */
 export function isRunArchived(run: LiveRunSnapshot['run'] | undefined, history?: readonly RunListItem[], id = run?.id): boolean {
   return (run?.archived_at === undefined ? history?.find(item => item.id === id)?.archived_at : run.archived_at) != null;
@@ -160,8 +176,9 @@ export function createRunStore({
       setState({ ...patch, syncStatus: 'synced' });
       return;
     }
-    setState({ ...patch, snapshot, syncStatus: 'synced' });
-    onSnapshot?.(snapshot);
+    const shared = shareEvents(snapshot, state.snapshot);
+    setState({ ...patch, snapshot: shared, syncStatus: 'synced' });
+    onSnapshot?.(shared);
   }
 
   function refreshRecentRuns(isCurrent: () => boolean) {
