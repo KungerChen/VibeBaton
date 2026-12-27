@@ -611,6 +611,30 @@ describe('Assistant store', () => {
     expect(store.getSnapshot().profile).toBe(profile);
   });
 
+  test('setCurrentWorkspace supersedes an in-flight refreshWorkspaceInfo without poisoning workspaceVerification', async () => {
+    const { store, fetchWorkspaceInfo } = scriptedChats();
+    const wsA: WorkspaceIdentity = { path: '/home/test/workspace-a', generation: 1 };
+    const wsB: WorkspaceIdentity = { path: '/home/test/workspace-b', generation: 2 };
+    store.setCurrentWorkspace(wsA);
+
+    const staleRead = deferred<WorkspaceIdentity>();
+    fetchWorkspaceInfo.mockReturnValueOnce(staleRead.promise);
+
+    const pending = store.refreshWorkspaceInfo();
+    expect(store.getSnapshot().workspaceVerification).toBe('checking');
+
+    store.setCurrentWorkspace(wsB);
+    expect(store.getSnapshot().currentWorkspace).toEqual(wsB);
+    expect(store.getSnapshot().workspaceVerification).toBe('verified');
+
+    staleRead.resolve(wsA);
+    await expect(pending).resolves.toEqual(wsB);
+    await Promise.resolve();
+
+    expect(store.getSnapshot().currentWorkspace).toEqual(wsB);
+    expect(store.getSnapshot().workspaceVerification).toBe('verified');
+  });
+
   test('keeps a saved profile when an older read completes', async () => {
     const { store, fetchProfile } = scriptedChats();
     let finishRead!: (result: AssistantProfileResponse) => void;

@@ -9179,3 +9179,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`24ca3c33`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,499/4,499 passed**（零 `MaxListenersExceededWarning` 与零 `DEPRECATED` 警告）、`vite build` 8.93s 0 警告。
   - Python 双平台独立全量（`6d50c57f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows 单批，**5,357 passed / 0 failed / 7 skipped**，回执 `6d50c57fef78-7324e04da6bf`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +19、`engine.py` +0、`test_stdlib_only` 通过）。
+
+
+## 20261226-220100-opt-wave49-remote-auth-lock-pair-toctou-77s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@9674a72b`，代码提交 `7d507050`..`b6aff5dd`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **远端失权自动锁屏与助手工作区竞态修复（`7d507050`）**：`web/src/api/client.ts` 新增 `subscribeAuthLost`（跨 `withRunWorkspace` 共享）在 `401 AUTH_REQUIRED` / `403 PLAINTEXT_LAN_DISABLED` 时触发通知；`web/src/App.tsx` 将 `reloadSession` 收敛为单飞，接入 `subscribeAuthLost`、`onStreamError` 与 `signOutRemote` 的跨标签 `localStorage`/`storage` 同步，使被吊销、禁用或同设备他标签登出的远端页面即时锁回 `RemoteLoginView`；`assistantStore.ts:setCurrentWorkspace` 递增 `workspaceRead` 并结清 `pendingWorkspaceVerification`，避免切工作区后迟到响应把新工作区置为 `failed`/`offline`。
+  - **配对码 TOCTOU 锁保护与用法时间 UTC 归一（`b6aff5dd`）**：`web_auth.py` 新增 `RemoteAuthDisabledError` 并在 `_lock` 内复核 `_enabled`（`create_pairing_code` 抛错、`exchange_pairing_code` 拒绝兑换），`web_server.py`（+3 行）在 `_post_remote_auth_pair` 映射为 `409 REMOTE_AUTH_DISABLED`；`web_assistant.py:summarize_usage` 改用 `assistant_telemetry._ledger_row_time` 统一按 UTC 解析无时区时间戳，消除本地时区偏移。
+- **验证**：
+  - 前端全量（`7d507050`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,504/4,504 passed**（28.34s，零警告）、`vite build` 8.62s 0 警告。
+  - Python 双平台独立全量（`b6aff5dd`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows 单批，**5,360 passed / 0 failed / 7 skipped**，总耗时首破 80 秒达 **77.9s（1 分 17 秒）**，累计较第 18 波 351.8s 提速 **273.9s / -77.9% / 4.51x**；回执 `b6aff5dd1293-8a85d604e7fa`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +3、`engine.py` +0、无超 1,500 行新文件）。

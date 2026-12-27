@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -344,6 +346,52 @@ class TestUsageLedgerConcurrencyAndRotation(unittest.TestCase):
         ledger_total = self.ledger.total_cost()
         self.assertEqual(ledger_total.amount, 1e308)
         json.dumps({"total_cost_usd": ledger_total.amount}, allow_nan=False)
+
+    def test_summarize_usage_treats_naive_iso_timestamps_as_utc(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        rows = [
+            {
+                "time": "2026-06-15T12:00:00",
+                "channel": "api",
+                "provider": "example",
+                "model": "m-naive",
+                "tokens": {"prompt_tokens": 100, "completion_tokens": 50},
+                "reported_cost_usd": 0.25,
+            },
+            {
+                "time": "2026-06-15T12:00:30Z",
+                "channel": "api",
+                "provider": "example",
+                "model": "m-utc",
+                "tokens": {"prompt_tokens": 40, "completion_tokens": 10},
+                "reported_cost_usd": 0.1,
+            },
+        ]
+        self.path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+        utc_ts = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+
+        def assert_utc_bucketing() -> None:
+            in_window = summarize_usage(self.path, since=utc_ts, until=utc_ts + 60)
+            self.assertEqual(in_window["calls"], 2)
+            self.assertEqual(in_window["tokens"], 200)
+            self.assertEqual(summarize_usage(self.path, since=utc_ts - 60, until=utc_ts)["calls"], 0)
+            self.assertEqual(summarize_usage(self.path, since=utc_ts + 60, until=utc_ts + 120)["calls"], 0)
+
+        assert_utc_bucketing()
+
+        if hasattr(time, "tzset"):
+            old_tz = os.environ.get("TZ")
+            try:
+                os.environ["TZ"] = "Etc/GMT-8"
+                time.tzset()
+                assert_utc_bucketing()
+            finally:
+                if old_tz is None:
+                    os.environ.pop("TZ", None)
+                else:
+                    os.environ["TZ"] = old_tz
+                time.tzset()
 
 
 if __name__ == "__main__":

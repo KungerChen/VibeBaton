@@ -218,6 +218,22 @@ class RemoteAuthManagerTests(unittest.TestCase):
             self.assertIs(web_auth._consume_locked_desktop_code(code_path, "secret-code", 100.0), False)
             self.assertFalse(code_path.exists())
 
+    def test_pairing_create_and_exchange_rejected_when_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_path = Path(tmp) / "remote_auth.json"
+            mgr = web_auth.RemoteAuthManager(auth_path, clock=lambda: 1_800_000_000.0)
+
+            with self.assertRaises(web_auth.RemoteAuthDisabledError):
+                mgr.create_pairing_code("https://baton.ts.net:7860/")
+            self.assertIsNone(mgr._pending_pairing)
+
+            mgr.update_config(enabled=True)
+            code = mgr.create_pairing_code("https://baton.ts.net:7860/")["pairing_code"]
+            mgr._enabled = False
+            with self.assertRaises(web_auth.InvalidPairingCodeError):
+                mgr.exchange_pairing_code(code, client_ip="100.64.1.9")
+            self.assertEqual(mgr.get_config_snapshot()["sessions"], [])
+
 
 class WebServerRemoteAuthTests(GuidedApiTestCase):
     """End-to-end HTTP and SSE enforcement for remote auth and desktop privilege boundaries."""
@@ -873,6 +889,28 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         )
         self.assertEqual(st_desktop_only, 403, body_desktop_only)
         self.assertEqual(body_desktop_only.get("code"), "LOCAL_DESKTOP_ONLY")
+
+    def test_pair_returns_409_when_remote_auth_disabled_mid_request(self) -> None:
+        status, headers, _ = self._raw_http("PUT", "/api/remote-auth/config", body={"enabled": True})
+        self.assertEqual(status, 200)
+        desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
+
+        orig_create = self.server.remote_auth.create_pairing_code
+
+        def disable_then_create(base_url: str) -> dict:
+            self.server.remote_auth.update_config(enabled=False)
+            return orig_create(base_url)
+
+        with patch.object(self.server.remote_auth, "create_pairing_code", side_effect=disable_then_create):
+            st_pair, _, body_pair = self._raw_http(
+                "POST",
+                "/api/remote-auth/pair",
+                body={"base_url": "https://studio.example.com"},
+                headers=desktop,
+            )
+        self.assertEqual(st_pair, 409, body_pair)
+        self.assertEqual(body_pair.get("code"), "REMOTE_AUTH_DISABLED")
+        self.assertIsNone(self.server.remote_auth._pending_pairing)
 
 
 if __name__ == "__main__":

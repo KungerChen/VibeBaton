@@ -2259,8 +2259,15 @@ export class BatonApiClient {
     baseUrl = '',
     private readonly fetchImpl: typeof fetch = (...args) => globalThis.fetch(...args),
     private readonly runWorkspace?: WorkspaceIdentity,
+    private readonly authLostListeners: Set<() => void> = new Set(),
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
+  }
+
+  /** Subscribe to 401 AUTH_REQUIRED or 403 PLAINTEXT_LAN_DISABLED responses (shared across workspace clones). */
+  subscribeAuthLost(listener: () => void): () => void {
+    this.authLostListeners.add(listener);
+    return () => { this.authLostListeners.delete(listener); };
   }
 
   /** True only when the server rejected the launch code as wrong, expired or already used. */
@@ -2270,7 +2277,7 @@ export class BatonApiClient {
 
   /** Bind Blueprint, run and Sign-Off requests to a verified project. */
   withRunWorkspace(workspace: WorkspaceIdentity): BatonApiClient {
-    const client = new BatonApiClient(this.baseUrl, this.fetchImpl, workspace);
+    const client = new BatonApiClient(this.baseUrl, this.fetchImpl, workspace, this.authLostListeners);
     client.mode = this.mode;
     client.health = this.health;
     client.authRequired = this.authRequired;
@@ -3595,7 +3602,22 @@ export class BatonApiClient {
       const message = isRecord(body) && typeof body.error === 'string'
         ? body.error
         : response.statusText || `HTTP ${response.status}`;
-      throw new ApiError(response.status, message, isRecord(body) ? body : undefined);
+      const apiError = new ApiError(response.status, message, isRecord(body) ? body : undefined);
+      const basePath = path.split('?')[0];
+      const isAuthLost = (response.status === 401 && apiError.code === 'AUTH_REQUIRED')
+        || (response.status === 403 && apiError.code === 'PLAINTEXT_LAN_DISABLED');
+      if (
+        isAuthLost
+        && basePath !== '/api/health'
+        && basePath !== '/api/remote-auth/session'
+        && basePath !== '/api/remote-auth/login'
+        && basePath !== DESKTOP_LOGIN_PATH
+      ) {
+        for (const listener of this.authLostListeners) {
+          try { listener(); } catch { /* ignore listener errors */ }
+        }
+      }
+      throw apiError;
     }
     try {
       return await response.json() as T;

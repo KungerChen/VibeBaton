@@ -9,7 +9,6 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, replace
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -22,7 +21,7 @@ from .assistant_actions import ActionContext, CardResponse, confirm_card, dismis
 from .assistant_cli import _read_only_provider
 from .assistant_config import ApiConfig, AssistantConfig, _non_secret_url
 from .assistant_probe import decide_tier, probe_endpoint
-from .assistant_telemetry import _usage_lock
+from .assistant_telemetry import _ledger_row_time, _usage_lock
 from .assistant_tools import AssistantView
 from .assistant_transport import TransportError, _endpoint_address, chat_completions
 from .config import BatonConfig, ProviderConfig
@@ -426,10 +425,8 @@ def summarize_usage(path: Path, since: float | None = None, until: float = math.
                              "stopped", "time"} & row.keys()):
                         continue
                     if since is not None:
-                        try:
-                            if not since <= datetime.fromisoformat(str(row.get("time"))).timestamp() < until:
-                                continue
-                        except (ValueError, OSError, OverflowError):
+                        stamp = _ledger_row_time(row)
+                        if stamp is None or not since <= stamp < until:
                             continue
                     provider, model = (value if isinstance(value, str) else "" for value in (row.get("provider"), row.get("model")))
                     entry = models.setdefault((provider, model), {
