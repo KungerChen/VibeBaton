@@ -3138,6 +3138,25 @@ def _catalog_models(server: _CanvasHTTPServer) -> list[Any]:
     return model_catalog.get_model_catalog(cache_path=cache)["models"]
 
 
+def _provider_readiness(
+    server: _CanvasHTTPServer, repo: Path, config: BatonConfig, *,
+    scan_result: cli_registry.CliScanResult | None = None, force_refresh: bool = False, facts_only: bool = False,
+) -> ReadinessSnapshot:
+    try:
+        # The setup step recommends from this catalog; the workflow recommendation must match it.
+        cache = _model_catalog_cache_path(server.credentials_path)
+        models = model_catalog.get_model_catalog(cache_path=cache)["models"]
+        ranking = None if facts_only else panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
+        max_age = (0.0 if force_refresh or scan_result is not None
+                   else studio_settings.cli_scan_max_age_sec(server.credentials_path))
+        return build_readiness_snapshot(
+            repo, config, server.credentials_path, models=models, panel_ranking=ranking,
+            scan_result=scan_result, scan_max_age_sec=max_age, facts_only=facts_only,
+        )
+    except (OSError, ValueError) as exc:
+        raise _SessionIOError(f"Provider readiness could not be checked: {exc}", code="READINESS_UNAVAILABLE") from exc
+
+
 def _budget_config_payload(server: _CanvasHTTPServer, config: BatonConfig) -> dict[str, Any]:
     checks = server.provider_checks(config, config.providers)
     return {
@@ -3451,19 +3470,7 @@ def _retry_failed_for_server(
         )
         retry_model = diagnosis.validate_retry_model(options["retry_model"], cfg, needs_worktree_edits=needs_edits)
         provider = retry_model.partition(":")[0]
-        if readiness_fn is not None:
-            snapshot = readiness_fn(repo, cfg)
-        else:
-            try:
-                cache = _model_catalog_cache_path(server.credentials_path)
-                models = model_catalog.get_model_catalog(cache_path=cache)["models"]
-                ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
-                snapshot = build_readiness_snapshot(
-                    repo, cfg, server.credentials_path, models=models, panel_ranking=ranking, scan_max_age_sec=0.0,
-                )
-            except (OSError, ValueError) as exc:
-                raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
-                                      code="READINESS_UNAVAILABLE") from exc
+        snapshot = (readiness_fn or partial(_provider_readiness, server, force_refresh=True))(repo, cfg)
         if provider not in _ready_providers(snapshot):
             raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
     return web_diagnosis.retry_failed_run(
@@ -5341,7 +5348,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         cache_path = _model_catalog_cache_path(self.server.credentials_path)
         ranking = panel_ranking.read_scene_ranking(cache_path)
         recommended = scene_mode.recommend_scene_table(snapshot, ranking)
-        offer = scene_mode.scene_offer(snapshot)
         saved_table = saved["table"]
         if saved_table is not None:
             table, adjustments = scene_mode.normalize_scene_table(saved_table, snapshot)
@@ -5351,9 +5357,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "state": saved["state"],
             "customized": saved_table is not None,
             "saved_table": saved_table,
-            "eligible": offer["eligible"],
-            "usable_models": offer["usable_models"],
-            "families": offer["families"],
+            **scene_mode.scene_offer(snapshot),
             "min_models": scene_mode.SCENE_MIN_MODELS,
             "min_families": scene_mode.SCENE_MIN_FAMILIES,
             "recommended": recommended,
@@ -5363,7 +5367,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _get_scene_mode(self) -> None:
-        snapshot = self._readiness()
+        snapshot = self._readiness(facts_only=True)
         saved = studio_settings.load_scene_mode(self.server.credentials_path)
         self._send_json(200, self._scene_mode_payload(snapshot, saved))
 
@@ -5373,7 +5377,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
                 return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
-        snapshot = self._readiness()
+        snapshot = self._readiness(facts_only=True)
         unknown = sorted(set(payload) - {"state", "table", "expected_workspace"})
         if unknown:
             raise _BadRequest(f"Unknown scene-mode field(s): {', '.join(unknown)}")
@@ -5884,36 +5888,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1
         self._send_json(200, {"session": session})
 
-    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None, *,
-                   scan_result: cli_registry.CliScanResult | None = None,
-                   force_refresh: bool = False) -> ReadinessSnapshot:
+    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None, **options: Any) -> ReadinessSnapshot:
         if config is None:
             with self.server.config_lock:
                 config = self.server.loader.current
                 repo = repo or self.server.repo_path
-        try:
-            # The setup step recommends from this catalog; the workflow recommendation must match it.
-            cache = _model_catalog_cache_path(self.server.credentials_path)
-            models = model_catalog.get_model_catalog(cache_path=cache)["models"]
-            ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
-            max_age = (0.0 if force_refresh or scan_result is not None
-                       else studio_settings.cli_scan_max_age_sec(self.server.credentials_path))
-            return build_readiness_snapshot(
-                repo or self.server.repo_path, config, self.server.credentials_path, models=models,
-                panel_ranking=ranking, scan_result=scan_result, scan_max_age_sec=max_age,
-            )
-        except (OSError, ValueError) as exc:
-            raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
-                                  code="READINESS_UNAVAILABLE") from exc
+        return _provider_readiness(self.server, repo or self.server.repo_path, config, **options)
 
     def _get_guided_l0_models(self) -> None:
         with self.server.config_lock:
             repo, config = self.server.repo_path, self.server.loader.current
-        snapshot = self._readiness(repo, config)
-        cache = _model_catalog_cache_path(self.server.credentials_path)
-        catalog = model_catalog.get_model_catalog(cache_path=cache)["models"]
+        snapshot = self._readiness(repo, config, facts_only=True)
+        catalog = snapshot.catalog or ()
         selected = snapshot.chosen_roles.get("brainstorm_and_final_gate") or auto_select_l0_model(snapshot, models=catalog)
-        ready = {p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready}
+        ready = _ready_providers(snapshot)
         models = []
         for model in catalog:
             for provider in model["providers"]:
@@ -7162,8 +7150,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if panelists is not None:
             models = snapshot.catalog if cross_review else None
             if models is None:
-                cache = _model_catalog_cache_path(self.server.credentials_path)
-                models = tuple(model_catalog.ensure_resolved(model_catalog.get_model_catalog(cache_path=cache)["models"]))
+                models = tuple(model_catalog.ensure_resolved(_catalog_models(self.server)))
             try:
                 plan, code = customize_panel_plan(plan, panelists, ready, models)
             except ValueError as exc:
