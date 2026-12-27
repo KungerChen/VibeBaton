@@ -21,8 +21,6 @@ import {
   useStore,
   type AriaLabelConfig,
   type Edge,
-  type EdgeMouseHandler,
-  type NodeMouseHandler,
   type OnConnect,
   type OnEdgesChange,
   type OnNodesChange,
@@ -31,6 +29,7 @@ import {
   type XYPosition,
 } from '@xyflow/react';
 import { useI18n } from '../i18n';
+import { formatProviderDisplay } from '../i18n/presets';
 import { useTheme } from '../theme';
 import { NODE_TYPES, type NodeTimingConfig, type NodeType } from '../types/graph';
 import { CanvasCamera, minimapSize, type CanvasFocus } from './CanvasWorkspaceCamera';
@@ -172,13 +171,10 @@ export function resolveActivatedNodeId(event: {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return null;
   if (event.key !== 'Enter' && event.key !== ' ') return null;
   const target = event.target as KeyActivateTarget | null;
-  if (!target || typeof target.closest !== 'function') return null;
-  const tag = (target.tagName ?? '').toUpperCase();
-  if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A') return null;
-  const nodeEl = target.closest('.react-flow__node') as KeyActivateTarget | null;
-  if (!nodeEl || nodeEl !== target || typeof nodeEl.getAttribute !== 'function') return null;
-  const nodeId = nodeEl.getAttribute('data-id');
-  return nodeId && nodeId.trim() ? nodeId : null;
+  if (!target || target.closest?.('.react-flow__node') !== target) return null;
+  if (['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'].includes((target.tagName ?? '').toUpperCase())) return null;
+  const nodeId = target.getAttribute?.('data-id');
+  return nodeId?.trim() ? nodeId : null;
 }
 
 export function useReadinessTime(providerHealth: ProviderHealthMap | undefined) {
@@ -208,6 +204,32 @@ export function useReadinessTime(providerHealth: ProviderHealthMap | undefined) 
 
   return readinessTime;
 }
+
+/** Compares plain objects and arrays by content, and everything else (functions, sets, ...) by identity. */
+function sameContent(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false;
+  const prototype = Object.getPrototypeOf(a);
+  if (prototype !== Object.getPrototypeOf(b) || ![Object.prototype, Array.prototype].includes(prototype)) return false;
+  const keys = Reflect.ownKeys(a);
+  return keys.length === Reflect.ownKeys(b).length
+    && keys.every((key) => Object.hasOwn(b, key) && sameContent(Reflect.get(a, key), Reflect.get(b, key)));
+}
+
+/** Keeps the elements last committed whose content is unchanged, because React Flow redraws every new object. */
+function useUnchanged<T extends { id: string }>(next: T[], enabled: boolean): T[] {
+  const committed = useRef<T[]>([]);
+  const shown = useMemo(() => {
+    if (!enabled) return next;
+    const previous = new Map(committed.current.map((item) => [item.id, item]));
+    const items = next.map((item) => sameContent(previous.get(item.id), item) ? previous.get(item.id)! : item);
+    return sameContent(committed.current, items) ? committed.current : items;
+  }, [next, enabled]);
+  useLayoutEffect(() => { committed.current = shown; }, [shown]);
+  return shown;
+}
+
+const clickHandler = (onClick?: (id: string) => void) => onClick && ((_event: unknown, { id }: { id: string }) => onClick(id));
 
 export function CanvasWorkspace({
   nodes,
@@ -257,23 +279,22 @@ export function CanvasWorkspace({
     if (measured.length) setSizes((current) => new Map([...current, ...measured]));
   }, [onNodesChange]);
 
-  const styledNodes = useMemo(() => nodes.map((node) => {
+  const styledNodes = useUnchanged(useMemo(() => nodes.map((node) => {
     const timing = liveTiming?.nodeTimings.get(node.id);
     return {
       ...node,
       measured: sizes.get(node.id) ?? node.measured,
       data: {
         ...node.data,
-        ...timing,
-        server_now: timing ? liveTiming?.server_now : undefined,
-        now_epoch_sec: timing ? liveTiming?.now_epoch_sec : undefined,
+        ...(timing && { ...timing, server_now: liveTiming?.server_now, now_epoch_sec: liveTiming?.now_epoch_sec }),
         showReadiness: !readOnly,
-        providerHealth: readOnly ? undefined : providerHealth,
-        readinessProvider: readOnly ? undefined : resolveDoctorTarget(node.data, doctorTargets).provider,
-        readinessTime: readOnly ? undefined : readinessTime,
+        ...(!readOnly
+          && { providerHealth, readinessTime, readinessProvider: resolveDoctorTarget(node.data, doctorTargets).provider }),
+        // Names can be registered after a card was drawn; carrying them makes the next snapshot redraw that card.
+        providerNames: [node.data.provider, node.data.reviewer_provider].map((id) => id && formatProviderDisplay(id)),
       },
     };
-  }), [nodes, sizes, liveTiming, readOnly, providerHealth, doctorTargets, readinessTime]);
+  }), [nodes, sizes, liveTiming, readOnly, providerHealth, doctorTargets, readinessTime]), Boolean(readOnly && focus));
 
   useLayoutEffect(() => {
     const drop = pendingPaletteDrops.get(onNodesChange);
@@ -285,7 +306,7 @@ export function CanvasWorkspace({
     }
   }, [nodes, onNodesChange, readOnly]);
 
-  const styledEdges = useMemo(() => {
+  const styledEdges = useUnchanged(useMemo(() => {
     let flowing = 0;
     return edges.map((edge) => {
       const active = activeEdgeIds.has(edge.id);
@@ -306,7 +327,7 @@ export function CanvasWorkspace({
         },
       };
     });
-  }, [edges, activeEdgeIds, traversedEdgeIds, runState, failedEdgeIds]);
+  }, [edges, activeEdgeIds, traversedEdgeIds, runState, failedEdgeIds]), Boolean(readOnly && focus));
 
   const handleConnect = useCallback<OnConnect>((connection) => {
     const { source, sourceHandle, target, targetHandle } = connection;
@@ -322,18 +343,12 @@ export function CanvasWorkspace({
     onSelectionChange({ nodeId: nodes[0]?.id ?? null, edgeId: edges[0]?.id ?? null });
   }, [onSelectionChange]);
 
-  const handleNodeClick = useCallback<NodeMouseHandler<BatonFlowNode>>((_event, node) => {
-    onNodeClick?.(node.id);
-  }, [onNodeClick]);
-
-  const handleEdgeClick = useCallback<EdgeMouseHandler>((_event, edge) => {
-    onEdgeClick?.(edge.id);
-  }, [onEdgeClick]);
+  const handleNodeClick = useMemo(() => clickHandler(onNodeClick), [onNodeClick]);
+  const handleEdgeClick = useMemo(() => clickHandler(onEdgeClick), [onEdgeClick]);
 
   const handleCanvasKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!onNodeClick) return;
     const nodeId = resolveActivatedNodeId(event);
-    if (!nodeId) return;
+    if (!nodeId || !onNodeClick) return;
     event.preventDefault();
     onNodeClick(nodeId);
   }, [onNodeClick]);
@@ -399,8 +414,8 @@ export function CanvasWorkspace({
           onEdgesChange={onEdgesChange}
           onConnect={handleConnect}
           onSelectionChange={handleSelectionChange}
-          onNodeClick={onNodeClick ? handleNodeClick : undefined}
-          onEdgeClick={onEdgeClick ? handleEdgeClick : undefined}
+          onNodeClick={handleNodeClick}
+          onEdgeClick={handleEdgeClick}
           onPaneClick={onPaneClick}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.5} color="var(--canvas-dot)" />

@@ -11,6 +11,7 @@ import type { BatonFlowNode } from '../nodes/BatonNode';
 import type { RelaySelection } from './GuidedWorkbench';
 
 const noop = () => {};
+const READ_ONLY_PROPS = { readOnly: true, onNodesChange: noop, onEdgesChange: noop, onConnect: noop, onSelectionChange: noop };
 
 /** Changes only when the steps or lines of the relay graph change, never with their status. */
 export function relayStructureKey(view: LiveRunGraphView): string {
@@ -24,15 +25,13 @@ export function relayStructureKey(view: LiveRunGraphView): string {
 export function canvasFocusIds(view: LiveRunGraphView, waitingNodeIds: readonly string[] = []): string[] {
   const ids = view.graph.nodes.map((node) => node.id);
   const waiting = waitingNodeIds.filter((id) => ids.includes(id));
-  if (waiting.length) return waiting;
   const inState = (...states: ExecutionState[]) => {
     const found = ids.filter((id) => states.includes(view.nodeStates[id] ?? 'idle'));
     const tasks = found.filter((id) => id.startsWith('live-task-'));
     return tasks.length ? tasks : found;
   };
-  for (const found of [inState('failed'), inState('active', 'retrying', 'escalated')]) if (found.length) return found;
-  const next = ids.find((id) => view.nodeStates[id] !== 'passed') ?? ids.at(-1);
-  return next ? [next] : [];
+  const next = [...ids.filter((id) => view.nodeStates[id] !== 'passed'), ...ids.slice(-1)].slice(0, 1);
+  return [waiting, inState('failed'), inState('active', 'retrying', 'escalated')].find((found) => found.length) ?? next;
 }
 
 export interface GuidedLiveCanvasProps {
@@ -62,6 +61,8 @@ function GuidedLiveCanvasInner({
   const waitingNodeIdSet = useMemo(() => new Set(waitingNodeIds), [waitingNodeIds]);
   const flow = useMemo(() => {
     const { nodes, edges } = graphToFlow(projectLiveRunCanvas(view.graph).graph, view.nodeStates);
+    const selectedClass = (kind: RelaySelection['kind'], id: string) => (
+      selection?.kind === kind && selection.id === id ? `guided-relay__${kind}--selected` : undefined);
     const labels = new Map(nodes.map((node) => [node.id, node.data.label]));
     const marked = nodes.map((node): BatonFlowNode => {
       const waiting = waitingNodeIdSet.has(node.id);
@@ -70,7 +71,7 @@ function GuidedLiveCanvasInner({
         ariaRole: 'button',
         ariaLabel: `${node.data.label} · ${waiting ? copy.waitingForYou : copy.node.states[node.data.state]}`,
         domAttributes: { 'aria-roledescription': copy.nodeRole },
-        ...(waiting ? { className: 'guided-relay__node--waiting' } : {}),
+        className: cn(waiting && 'guided-relay__node--waiting', selectedClass('node', node.id)) || undefined,
         data: {
           ...node.data,
           ...(waiting ? { waiting_for_user: true } : {}),
@@ -82,15 +83,11 @@ function GuidedLiveCanvasInner({
       .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
     const named = edges.map((edge) => ({
       ...edge, ariaLabel: copy.handoffAria(labels.get(edge.source) ?? edge.source, labels.get(edge.target) ?? edge.target),
+      className: selectedClass('edge', edge.id),
       domAttributes: { 'aria-roledescription': undefined },
     }));
     return { nodes: marked, ...relayEdges(named, handoffs, view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds) };
-  }, [view, handoffs, manualModels, waitingNodeIdSet, copy]);
-
-  const shownNodes = useMemo(() => flow.nodes.map((node) => selection?.kind === 'node' && node.id === selection.id
-    ? { ...node, className: cn(node.className, 'guided-relay__node--selected') } : node), [flow.nodes, selection]);
-  const shownEdges = useMemo(() => flow.edges.map((edge) => selection?.kind === 'edge' && edge.id === selection.id
-    ? { ...edge, className: cn(edge.className, 'guided-relay__edge--selected') } : edge), [flow.edges, selection]);
+  }, [view, handoffs, selection, manualModels, waitingNodeIdSet, copy]);
 
   const focus = useMemo(() => ({
     nodeIds: canvasFocusIds(view, waitingNodeIds),
@@ -108,17 +105,9 @@ function GuidedLiveCanvasInner({
       <CanvasWorkspace
         // The graph grows when the plan arrives; a new set of steps is brought into view again.
         key={relayStructureKey(view)}
-        nodes={shownNodes}
-        edges={shownEdges}
-        onNodesChange={noop}
-        onEdgesChange={noop}
-        onConnect={noop}
-        onSelectionChange={noop}
-        activeEdgeIds={flow.activeEdgeIds}
-        traversedEdgeIds={flow.traversedEdgeIds}
+        {...READ_ONLY_PROPS}
+        {...flow}
         runState={view.runState}
-        failedEdgeIds={flow.failedEdgeIds}
-        readOnly
         focus={focus}
         waitingNodeIds={waitingNodeIdSet}
         onNodeClick={handleNodeClick}
