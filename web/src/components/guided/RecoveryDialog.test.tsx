@@ -287,3 +287,51 @@ test('English covers the fixed recovery instructions emitted by Studio', async (
   expect(recoveryInstruction('保留 1 项已通过任务及原提交', 'en')).toContain('1 completed task.');
   expect(recoveryInstruction('未知原文', 'en')).toBe('未知原文');
 });
+
+test('clearing client discards a loaded plan and ignores an in-flight recovery response', async () => {
+  const sendA = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(plan));
+  const clientA = new BatonApiClient('', sendA, workspace);
+  clientA.mode = 'local';
+  const renderDialog = (client: BatonApiClient | null, extra?: { busy?: boolean; readingRun?: boolean }) => (
+    <RecoveryDialog runId={plan.run_id} locale="en" busy={extra?.busy ?? false} readingRun={extra?.readingRun}
+      client={client} detail="raw" onRetry={vi.fn()} onLater={vi.fn()} />
+  );
+  const { container: host, render } = await mount(renderDialog(clientA));
+  expect(host.textContent).toContain('M1 failed');
+
+  await render(renderDialog(null));
+  expect(host.textContent).toContain('Return to the original workspace');
+  expect(host.textContent).not.toContain('M1 failed');
+  expect(collectElements(host, el => el.tagName === 'DL')).toHaveLength(0);
+
+  let settle!: (response: Response) => void;
+  const sendB = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+  const clientB = new BatonApiClient('', sendB, workspace);
+  clientB.mode = 'local';
+  await render(renderDialog(clientB));
+  expect(sendB).toHaveBeenCalledOnce();
+  await render(renderDialog(null));
+  await act(async () => { settle(Response.json({ ...plan, problem: 'Late stale plan' })); });
+  expect(host.textContent).not.toContain('Late stale plan');
+  expect(collectElements(host, el => el.tagName === 'DL')).toHaveLength(0);
+});
+
+test('refresh button stays enabled on unavailable notice when idle and disables while busy', async () => {
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  const client = new BatonApiClient('', send, workspace);
+  client.mode = 'local';
+  const renderDialog = (busy: boolean, readingRun = false) => (
+    <RecoveryDialog runId={plan.run_id} locale="en" busy={busy} readingRun={readingRun}
+      client={client} detail="raw" onRetry={vi.fn()} onLater={vi.fn()} />
+  );
+  const { container: host, render } = await mount(renderDialog(false));
+  const refreshBtn = () => collectElements(host, el => el.tagName === 'BUTTON' && el.textContent === 'Refresh plan')[0];
+  expect(refreshBtn()).toBeDefined();
+  expect(refreshBtn().hasAttribute('disabled')).toBe(false);
+
+  await render(renderDialog(true));
+  expect(refreshBtn().hasAttribute('disabled')).toBe(true);
+
+  await render(renderDialog(false, true));
+  expect(refreshBtn().hasAttribute('disabled')).toBe(true);
+});

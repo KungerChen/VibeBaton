@@ -122,11 +122,15 @@ export function FailureDiagnosisDialog({
   const analysisId = useId();
   const chatId = useId();
   const questionId = useId();
-  const [models, setModels] = useState<L0ModelsResult | null>(null);
-  const [modelsLoading, setModelsLoading] = useState(true);
-  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelsState, setModelsState] = useState<{ client: typeof client; result: L0ModelsResult | null }>({ client, result: null });
+  const [modelsLoading, setModelsLoading] = useState(typeof client?.getL0Models === 'function');
+  const [modelsErrorState, setModelsErrorState] = useState<{ client: typeof client; message: string | null }>({ client, message: null });
   const [modelsAttempt, setModelsAttempt] = useState(0);
-  const [model, setModel] = useState<string | null>(null);
+  const [modelState, setModelState] = useState<{ client: typeof client; spec: string | null }>({ client, spec: null });
+  const models = modelsState.client === client ? modelsState.result : null;
+  const modelsError = modelsErrorState.client === client ? modelsErrorState.message : null;
+  const model = modelState.client === client ? modelState.spec : null;
+  const setModel = (spec: string | null) => setModelState({ client, spec });
   const current = currentDiagnosis(data);
   const [draft, setDraft] = useState<{ client: typeof client; diagnosisId?: string; text: string }>();
   const question = draft && draft.client === client && draft.diagnosisId === current?.diagnosis_id ? draft.text : '';
@@ -135,12 +139,14 @@ export function FailureDiagnosisDialog({
   const canChat = !startStatus && current?.status === 'completed' && !current.superseded;
 
   useEffect(() => {
+    setModelsState((prev) => (prev.client === client ? prev : { client, result: null }));
+    setModelsErrorState({ client, message: null });
+    setModelState((prev) => (prev.client === client ? prev : { client, spec: null }));
     if (typeof client?.getL0Models !== 'function') { setModelsLoading(false); return; }
     let active = true;
     setModelsLoading(true);
-    setModelsError(null);
-    client.getL0Models().then((result) => { if (active) setModels(result); },
-      (failure: unknown) => { if (active) setModelsError(localizeGuidedError(failure, locale)); })
+    client.getL0Models().then((result) => { if (active) setModelsState({ client, result }); },
+      (failure: unknown) => { if (active) setModelsErrorState({ client, message: localizeGuidedError(failure, locale) }); })
       .finally(() => { if (active) setModelsLoading(false); });
     return () => { active = false; };
   }, [client, modelsAttempt]);

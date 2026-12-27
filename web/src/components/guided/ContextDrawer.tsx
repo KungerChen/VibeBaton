@@ -292,7 +292,9 @@ function useOverviewEvents(runId: string, events: RunSnapshot['events'], client?
     let active = true;
     void client.getRun(runId).then((snapshot) => {
       if (active) setHistory({ runId, latestEventId, events: snapshot.events.filter(isOverviewEvent) });
-    }, () => { /* Keep using the events already available in the drawer. */ });
+    }, () => {
+      if (active) setHistory({ runId, latestEventId, events: events.filter(isOverviewEvent) });
+    });
     return () => { active = false; };
   }, [client, latestEventId, runId, useFullHistory]);
   if (!useFullHistory) return events;
@@ -1050,11 +1052,15 @@ export function RunDecisionPanel({
   const approvalCopy = messages.approvalPolicy;
   const noteId = useId();
   const draftKey = `${runId}|${decisionId ?? ''}`;
+  const activeDraftKey = useRef(draftKey);
+  activeDraftKey.current = draftKey;
   const [draft, setDraft] = useState<{ key: string; note: string; sameKindVersion?: number }>();
   const { note, sameKindVersion } = draft?.key === draftKey ? draft : { note: '', sameKindVersion: undefined };
-  const [submitting, setSubmitting] = useState(false);
-  const [decisionError, setDecisionError] = useState<string>();
-  const submitPending = useRef(false);
+  const [submittingKeys, setSubmittingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const submitting = submittingKeys.has(draftKey);
+  const [decisionErrorState, setDecisionErrorState] = useState<{ key: string; message: string }>();
+  const decisionError = decisionErrorState?.key === draftKey ? decisionErrorState.message : undefined;
+  const submitPendingKeys = useRef(new Set<string>());
   const lastSubmission = useRef<{ signature: string; key: string }>(undefined);
   const { editor, application, version, blocked, openDecisions: currentDecisions } = useDrawerApprovalPolicy({
     runId, locale, client, snapshotPolicy: approvalPolicy, snapshotDecisions: openDecisions,
@@ -1074,10 +1080,16 @@ export function RunDecisionPanel({
   const holdsUp = formatBlockedScope(decisionId ? decisionBlocking?.[decisionId] : undefined, locale);
 
   async function decide(action: 'approve' | 'reject') {
-    if (decisionBlocked || submitPending.current) return;
-    submitPending.current = true;
-    setSubmitting(true);
-    setDecisionError(undefined);
+    const reqKey = draftKey;
+    if (decisionBlocked || submitPendingKeys.current.has(reqKey)) return;
+    submitPendingKeys.current.add(reqKey);
+    setSubmittingKeys((prev) => {
+      const next = new Set(prev);
+      next.add(reqKey);
+      return next;
+    });
+    setDecisionErrorState((prev) => (prev?.key === reqKey ? undefined : prev));
+    let reqSignature: string | undefined;
     try {
       let accepted: boolean;
       if (decisionId) {
@@ -1087,6 +1099,7 @@ export function RunDecisionPanel({
           ...(action === 'approve' && showSameKind && sameKind ? { auto_approve_same_kind: true } : {}),
         };
         const signature = JSON.stringify([runId, action, note, options]);
+        reqSignature = signature;
         if (lastSubmission.current?.signature !== signature) {
           lastSubmission.current = { signature, key: newIdempotencyKey('run-decision') };
         }
@@ -1095,16 +1108,26 @@ export function RunDecisionPanel({
         accepted = await onDecide(runId, action, note);
       }
       if (accepted) {
-        lastSubmission.current = undefined;
-        setDraft(undefined);
+        if (!reqSignature || lastSubmission.current?.signature === reqSignature) lastSubmission.current = undefined;
+        setDraft((prev) => (prev?.key === reqKey ? undefined : prev));
       }
     } catch (failure) {
       const changed = isConflict(failure);
-      setDecisionError(changed ? approvalCopy.decisionChanged : failureText(failure, approvalCopy.decisionChanged));
+      if (activeDraftKey.current === reqKey) {
+        setDecisionErrorState({
+          key: reqKey,
+          message: changed ? approvalCopy.decisionChanged : failureText(failure, approvalCopy.decisionChanged),
+        });
+      }
       if (changed) onApprovalRefresh?.(runId);
     } finally {
-      submitPending.current = false;
-      setSubmitting(false);
+      submitPendingKeys.current.delete(reqKey);
+      setSubmittingKeys((prev) => {
+        if (!prev.has(reqKey)) return prev;
+        const next = new Set(prev);
+        next.delete(reqKey);
+        return next;
+      });
     }
   }
 
