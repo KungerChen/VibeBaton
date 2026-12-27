@@ -9423,3 +9423,8 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-27 05:30 PST，baton/4d7b42/ms-m1，按 docs/RFC_STUDIO_UX_35.md 修复 M1 前端门禁。修复前 c9f8fdbc 定向复现移动端 8 项、生命周期 1 项、重置 4 项失败。
 - GuidedWorkbench 将离页提醒和移动端保留桌面编辑器分开，普通蓝图切回桌面时提供手动恢复。重置成功只清除确认过且未修改的字段。useGuidedSession 将重置期间冲突的写入留在重置队列，失败时才交给手动恢复。新增普通编辑器卸载、重置回执前恢复缓存状态断言。
 - npm.cmd --prefix web test -- GuidedWorkbench.phase31.mobile GuidedWorkbench.phase31.lifecycle GuidedWorkbench.test guidedLoop.test useGuidedSession.test 通过 373/373。相对 19e4c997 生产 -28、合计 0。已自测，待引擎门禁、宿主 Chrome 复测和用户验收。回退参考为本轮修改前 c9f8fdbc。
+
+## 20261227-053406-ux35-dock
+
+- 2026-12-27 05:34 PST，baton/4d7b42/ms-m1，修复 M1 前端门禁。BottomDock.test.ts 单跑 66 项通过，显式等待高亮模块后 2 项失败。旧断言遗漏了包裹 JSON 冒号的普通 span。
+- 保留高亮加载步骤，按 pre 的完整文本比对两空格缩进 JSON，保留原始视图、结构和转义检查。未改生产代码。npm.cmd --prefix web test -- src/components/guided/BottomDock.test.ts 通过 66/66，体量相对 19e4c997 生产 -28、合计 0。已自测，待引擎全量门禁和用户验收。回退参考为修改前 0a856ae6。
