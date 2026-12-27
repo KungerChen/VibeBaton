@@ -3644,24 +3644,23 @@ def _node_models_body(
     """Each node's current choice and whether it may still change, read without side effects."""
     run_id = run["id"]
     events = store.get_events_by_kinds(run_id, ("node_model_updated",))
+    choices = dict(diagnosis.node_model_choices(events))
     editable = run.get("archived_at") is None and run["status"] not in (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
     settled = (TaskStatus.PASSED.value, TaskStatus.FAILED.value, TaskStatus.SKIPPED.value)
-
-    def chosen(node_kind: str, target_id: str) -> dict[str, str | None]:
-        models = diagnosis.node_models(events, node_kind, target_id)
-        return {key: getattr(models, key) for key in diagnosis.NODE_MODEL_FIELDS[node_kind]}
 
     return {
         "run_id": run_id,
         "editable": editable,
         "tasks": [
             {"id": task["id"], "title": task["title"], "milestone_id": task["milestone_id"], "status": task["status"],
-             "editable": editable and task["status"] in (TaskStatus.PENDING.value, TaskStatus.COOLDOWN.value), **chosen("task", task["id"])}
+             "editable": editable and task["status"] in (TaskStatus.PENDING.value, TaskStatus.COOLDOWN.value),
+             **choices.get(("task", task["id"]), dict.fromkeys(diagnosis.NODE_MODEL_FIELDS["task"]))}
             for task in store.get_tasks(run_id)
         ],
         "milestones": [
             {"id": milestone["id"], "title": milestone["title"], "status": milestone["status"],
-             "editable": editable and milestone["status"] not in settled, **chosen("milestone", milestone["id"])}
+             "editable": editable and milestone["status"] not in settled,
+             **choices.get(("milestone", milestone["id"]), dict.fromkeys(diagnosis.NODE_MODEL_FIELDS["milestone"]))}
             for milestone in store.get_milestones(run_id)
         ],
         "options": _node_model_options(store, run_id, cfg, snapshot),

@@ -44,7 +44,7 @@ class NodeModelsFunctionTests(unittest.TestCase):
             node_event({"node_kind": "milestone", "target_id": "M1-T1", "review_model": "a:ms", "fix_model": "a:fix"}),
             node_event({**self.task, "execute_model": "a:not-a-choice", "review_model": None}, kind="task_allocated"),
         ]
-        self.assertEqual(diagnosis.node_models(events, "task", "M1-T1"), diagnosis.NodeModels(execute_model="a:second"))
+        self.assertEqual(diagnosis.node_models(iter(events), "task", "M1-T1"), diagnosis.NodeModels(execute_model="a:second"))
         self.assertEqual(
             diagnosis.node_models(events, "milestone", "M1-T1"),
             diagnosis.NodeModels(review_model="a:ms", fix_model="a:fix"),
@@ -78,6 +78,8 @@ class NodeModelEngineCase(handoff_tests.HandoffRunCase, unittest.IsolatedAsyncio
     """The Phase 23 run fixture with a reviewer role, scripted replies and a per-call hook."""
 
     model_overrides = {"critical_executor": "local:critical-lineup", "tactical_planner": "local:planner-lineup"}
+    extra_providers: tuple[str, ...] = ()
+    extra_policies: dict[str, int] = {}
     idle: tuple[str, ...] = ()  # nodes whose writers change nothing
 
     def setUp(self) -> None:
@@ -105,8 +107,8 @@ class NodeModelEngineCase(handoff_tests.HandoffRunCase, unittest.IsolatedAsyncio
             "notifications": {"enabled": False},
             "diagnosis": {"auto_on_failure": False, "auto_apply": False},
             "pricing": {"auto_sync": False},
-            "policies": {"max_review_rejects": max_review_rejects},
-            "providers": {name: {} for name in ("local", "scene", "selected", "manual")},
+            "policies": {"max_review_rejects": max_review_rejects, **self.extra_policies},
+            "providers": {name: {} for name in ("local", "scene", "selected", "manual", *self.extra_providers)},
             "roles": {role: {"provider": "local", "model": f"{role}-default"} for role in roles},
         }), encoding="utf-8")
 
@@ -398,17 +400,8 @@ class ReviewModelTests(NodeModelEngineCase):
 
 
 class CooldownHotSwitchTests(NodeModelEngineCase):
-    def configure_engine(self, *, max_review_rejects: int = 0) -> None:
-        roles = ("tactical_planner", "bulk_worker", "critical_executor", "milestone_reviewer", "micro_orchestrator")
-        self.config_path.write_text(json.dumps({
-            "daemon": {"worktree_root": self.cfg.daemon.worktree_root, "prevent_sleep_windows": False},
-            "notifications": {"enabled": False},
-            "diagnosis": {"auto_on_failure": False, "auto_apply": False},
-            "pricing": {"auto_sync": False},
-            "policies": {"max_review_rejects": max_review_rejects, "max_quota_sleep_sec": 60},
-            "providers": {name: {} for name in ("local", "scene", "selected", "manual", "claude_sub", "codex_sub")},
-            "roles": {role: {"provider": "local", "model": f"{role}-default"} for role in roles},
-        }), encoding="utf-8")
+    extra_providers = ("claude_sub", "codex_sub")
+    extra_policies = {"max_quota_sleep_sec": 60}
 
     async def test_same_provider_hot_switch_during_cooldown_applies_after_wake(self) -> None:
         self.use_plan()

@@ -15,7 +15,7 @@ from unittest.mock import patch
 from tests.lineage_fixtures import LineageFixture
 from tests.readiness_fixtures import make_readiness_snapshot
 from tests.test_failure_diagnosis_web import _ServerCase
-from vibebaton import scene_mode, web_server
+from vibebaton import diagnosis, scene_mode, web_server
 from vibebaton.db import StateStore
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
@@ -143,6 +143,8 @@ class NodeModelsReadTests(NodeModelsApiCase):
         milestone = {"node_kind": "milestone", "target_id": "M1", "review_model": AGY, "fix_model": CODEX}
         for entries, chosen, metered in (
             ([choose(AGY), choose(CODEX, AGY), choose(7), ("node_model_updated", milestone),  # 7 is no model
+              ("node_model_updated", {**milestone, "node_kind": []}),
+              ("node_model_updated", {**milestone, "target_id": {}}),
               ("guided_launch_selection", {"subscription_only": False}),
               ("guided_launch_selection", {"subscription_only": True})], [CODEX, AGY], False),
             ([choose(None), ("guided_launch_selection", {})], [None, None], True),  # cleared, back to the configuration
@@ -150,8 +152,11 @@ class NodeModelsReadTests(NodeModelsApiCase):
             for kind, payload in entries:
                 self.store.log_event(self.run_id, kind, payload=payload)
                 self.store.log_event(self.run_id, "gate_progress", message="Still running")
+            expected_ids = [event["id"] for event in self.node_events()]
             with self.subTest(chosen=chosen), patch.object(StateStore, "get_events", side_effect=AssertionError("full history")):
-                status, body = self.request("GET", self.path)
+                with patch.object(diagnosis, "_payload", wraps=diagnosis._payload) as decode:
+                    status, body = self.request("GET", self.path)
+                self.assertCountEqual([call.args[0]["id"] for call in decode.call_args_list], expected_ids)
                 self.assertEqual(status, 200, body)
                 self.assertEqual([body["tasks"][0][key] for key in ("execute_model", "review_model")], chosen)
                 self.assertEqual([body["milestones"][0][key] for key in ("review_model", "fix_model")], [AGY, CODEX])
