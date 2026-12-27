@@ -16,9 +16,9 @@ import type { BlockedScope, LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { deferred, elements, mount as mountDom, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, deferred, elements, mount as mountDom, propsOf, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
-import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+import { dispatchWorkspaceChanged, sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import type { RunListItem } from '../../types/graph';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps, type DockAction } from './BottomDock';
@@ -61,6 +61,7 @@ import {
   type GuidedWorkbenchProps,
   type RelaySelection,
 } from './GuidedWorkbench';
+import { click, createPhase31Harness, server } from './GuidedWorkbench.phase31.testSupport';
 import { useGuidedSignOffView, type GuidedSignOffPanelProps, type SignOffRevisionHandler } from './GuidedSignOffPanel';
 import { SignoffDiffViewer, type SignoffDiffViewerProps } from './SignoffDiffViewer';
 import { summarizeRepairFailures } from './FailureRecoverySection';
@@ -3269,36 +3270,16 @@ describe('GuidedWorkbench live interactions', () => {
       open_decisions: [open], ...extra,
     });
 
-    test('the task decision and the run decision card get the counts of the snapshot', async () => {
-      setup(waiting(task, { decision_blocking: blocking }));
-      await mount();
-      expect(shownPanel('decision')).toBeDefined();
-      expect(find((node) => node.type === GuidedDecisionDrawer).props).toMatchObject({
-        decisionId: 'task-1', decisionBlocking: blocking,
-      });
-      unmountAll();
-
-      setup(waiting(milestone, { decision_blocking: blocking }));
-      await mount();
-      expect(shownPanel('decision')).toBeDefined();
-      expect(find((node) => node.type === RunDecisionPanel).props).toMatchObject({
-        decisionId: 'milestone-1', decisionBlocking: blocking,
-      });
-    });
-
-    test('a snapshot without the counts shows both decisions as before', async () => {
-      setup(waiting(task));
-      await mount();
-      const drawerProps = find((node) => node.type === GuidedDecisionDrawer).props;
-      expect(drawerProps.decisionId).toBe('task-1');
-      expect(drawerProps.decisionBlocking).toBeUndefined();
-      unmountAll();
-
-      setup(waiting(milestone));
-      await mount();
-      const panelProps = find((node) => node.type === RunDecisionPanel).props;
-      expect(panelProps.decisionId).toBe('milestone-1');
-      expect(panelProps.decisionBlocking).toBeUndefined();
+    test.each([blocking, undefined])('the task decision and the run decision card get the counts of the snapshot, or none (%o)', async (counts) => {
+      for (const [open, card] of [[task, GuidedDecisionDrawer], [milestone, RunDecisionPanel]] as const) {
+        setup(waiting(open, counts && { decision_blocking: counts }));
+        await mount();
+        expect(shownPanel('decision')).toBeDefined();
+        const { props } = find((node) => node.type === card);
+        expect(props.decisionId).toBe(open.decision_id);
+        expect(props.decisionBlocking).toEqual(counts);
+        unmountAll();
+      }
     });
   });
 
@@ -3362,26 +3343,6 @@ describe('GuidedWorkbench live interactions', () => {
       },
     );
 
-    test('archiveable run shows Archive button and calls archiveRun with toast and refresh', async () => {
-      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED' }));
-      const archiveRun = vi.fn(async () => ({
-        ok: true as const, run_id: 'r1', status: 'PAUSED', archived_at: 1797050123,
-      }));
-      const onToast = vi.fn();
-      const onRunArchivedChange = vi.fn();
-      api = { ...api, archiveRun } as unknown as BatonApiClient;
-      extra = { onToast, onRunArchivedChange };
-
-      await mount();
-      const button = find((node) => node.type === 'button' && node.props['data-archive-run'] === 'r1');
-      await act(async () => { (button.props.onClick as () => void)(); });
-
-      expect(archiveRun).toHaveBeenCalledWith('r1');
-      expect(onRunArchivedChange).toHaveBeenCalledTimes(1);
-      expect(onToast).toHaveBeenCalledWith(MESSAGES.en.guided.inbox.archivedToast, 'ok');
-      expect(follow).toHaveBeenCalledWith('r1');
-    });
-
     test('sign-off shows the same single archived banner', async () => {
       setup(relaySnapshot({}, { id: 'r1', status: 'READY_FOR_FINAL_GATE', archived_at: 1797050123, archive_reason: 'External handoff' }));
       stored.active_stage = 'signoff';
@@ -3395,27 +3356,27 @@ describe('GuidedWorkbench live interactions', () => {
       expect(html).toContain('data-unarchive-run="r1"');
     });
 
-    test('archived run shows read-only banner with Unarchive action and suppresses paused banner', async () => {
-      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: 1797050123, archive_reason: 'External handoff' }));
-      const unarchiveRun = vi.fn(async () => ({ ok: true as const, run_id: 'r1', status: 'PAUSED', archived_at: null, }));
+    test.each([null, 1797050123])('a run archived at %s offers the opposite action, with toast and refresh', async (archived_at) => {
+      const archived = archived_at !== null;
+      setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at, archive_reason: archived ? 'External handoff' : null }));
+      const archiveRun = vi.fn(async () => ({})), unarchiveRun = vi.fn(async () => ({}));
       const onToast = vi.fn();
       const onRunArchivedChange = vi.fn();
-      api = { ...api, archiveRun: vi.fn(), unarchiveRun } as unknown as BatonApiClient;
+      api = { ...api, archiveRun, unarchiveRun } as unknown as BatonApiClient;
       extra = { onToast, onRunArchivedChange };
 
       await mount();
-      const banner = find((node) => node.props['data-archived-banner'] === 'true');
-      expect(banner.props.children).toBeTruthy();
-      expect(elements(view).some((node) => node.props['data-archive-run'] === 'r1')).toBe(false);
-      expect(elements(view).some((node) => node.props.className === 'guided-workbench__paused')).toBe(false);
-      expect(overview().props.onStop).toBeUndefined();
+      expect(has((node) => node.props['data-archived-banner'] === 'true' && Boolean(node.props.children))).toBe(archived);
+      expect(has((node) => node.props['data-archive-run'] === 'r1')).toBe(!archived);
+      expect(has((node) => node.props.className === 'guided-workbench__paused')).toBe(!archived);
+      if (archived) expect(overview().props.onStop).toBeUndefined();
+      await press(find((node) => node.type === 'button' && node.props[archived ? 'data-unarchive-run' : 'data-archive-run'] === 'r1'));
 
-      const unarchiveButton = find((node) => node.type === 'button' && node.props['data-unarchive-run'] === 'r1');
-      await act(async () => { (unarchiveButton.props.onClick as () => void)(); });
-
-      expect(unarchiveRun).toHaveBeenCalledWith('r1');
+      expect(archived ? unarchiveRun : archiveRun).toHaveBeenCalledExactlyOnceWith('r1');
+      expect(archived ? archiveRun : unarchiveRun).not.toHaveBeenCalled();
       expect(onRunArchivedChange).toHaveBeenCalledTimes(1);
-      expect(onToast).toHaveBeenCalledWith(MESSAGES.en.guided.inbox.unarchivedToast, 'ok');
+      expect(onToast).toHaveBeenCalledWith(MESSAGES.en.guided.inbox[archived ? 'unarchivedToast' : 'archivedToast'], 'ok');
+      expect(follow).toHaveBeenCalledWith('r1');
     });
 
     test.each(['archive', 'history', 'workspace'])('a stop confirmation cannot survive a change to %s', async (change) => {
@@ -3438,6 +3399,90 @@ describe('GuidedWorkbench live interactions', () => {
       expect(confirming()).toBe(false);
       expect(overview().props.onStop).toBeTypeOf('function');
     });
+  });
+});
+
+describe('the workbench opened by a project switch owns its session', () => {
+  const { mount } = createPhase31Harness();
+  const beta = { path: '/beta', generation: 4 };
+  const path = [{ workspace_path: '/beta' }, beta, 0];
+  const copy = MESSAGES.en.guided;
+
+  /** Two projects without a saved path, behind a server that checks the identity and revision of every write. */
+  async function projects(stage: GuidedSession['active_stage'], git = true) {
+    const { api, client, workspace } = server({ restored: true });
+    const repo = { ...await api.getWorkspaceInfo(), is_git_repo: git };
+    const { workspace: _source, ...base } = await api.getGuidedSession();
+    const stored = new Map<string, GuidedSession>([['/repo', { ...base, revision: 2, workspace_path: null }],
+      ['/beta', { ...base, revision: 0, workspace_path: null, active_stage: stage, brainstorm: { ...base.brainstorm, guided_input: 'Saved Beta' } }]]);
+    const select = (next: WorkspaceIdentity) => ({ ...repo, ...Object.assign(workspace, next) });
+    api.getWorkspaceInfo.mockImplementation(async () => ({ ...repo, ...workspace }));
+    api.getGuidedSession.mockImplementation(async () => structuredClone({ ...stored.get(workspace.path)!, workspace }));
+    const save = client.saveGuidedSession = vi.fn<BatonApiClient['saveGuidedSession']>(async (patch, expected, revision) => {
+      const before = stored.get(workspace.path)!;
+      if (!sameWorkspace(expected ?? null, workspace)) throw new ApiError(409, 'Moved', { code: 'WORKSPACE_CHANGED' });
+      if (revision !== undefined && revision !== before.revision) throw new ApiError(409, 'Stale', { code: 'SESSION_CONFLICT' });
+      const saved = { ...merge({ ...before }, patch as Record<string, unknown>), revision: before.revision! + 1 } as unknown as GuidedSession;
+      stored.set(workspace.path, saved);
+      return structuredClone(saved);
+    });
+    const container = await mount(client, 'en');
+    const field = (name: string) => propsOf(collectElements(container, (el) => propsOf(el)['aria-label'] === name
+      || el.className.split(' ').includes(name))[0]) as { value: string; onChange(event: object): void };
+    const type = (name: string, value: string) => act(async () => field(name).onChange({ target: { value }, currentTarget: { value } }));
+    return { api, client, container, stored, save, select, field, type };
+  }
+
+  test.each([
+    ['browse', 'answer', 'blueprint', true], ['select', 'refresh', 'blueprint', true], ['create', 'answer', 'blueprint', true],
+    ['browse', 'refresh', 'setup', true], ['select', 'answer', 'setup', true], ['browse', 'answer', 'setup', false],
+  ] as const)('%s: the %s arrives first, %s stage, Git ready: %s', async (action, first, stage, git) => {
+    const { api, client, container, stored, save, select, field, type } = await projects(stage, git);
+    const answer = deferred<WorkspaceInfo & WorkspaceIdentity>();
+    client.selectWorkspace = client.createWorkspace = () => answer.promise;
+    client.browseWorkspace = async () => ({ cancelled: false, path: '/beta', workspace: await answer.promise });
+    if (action !== 'browse') await type(copy.setup.currentFolder, '/beta');
+    await click(container, { browse: copy.setup.pickFolder, select: copy.setup.applyPath, create: MESSAGES.en.unattended.create }[action]);
+    expect(save).not.toHaveBeenCalled(); // Opening Studio is no switch: the missing path stays missing.
+    const selected = select(beta);
+    if (first === 'refresh') await act(async () => dispatchWorkspaceChanged(beta));
+    await act(async () => answer.resolve(selected));
+    expect(save.mock.calls[0]).toEqual(path);
+    expect(api.scanCliRegistry.mock.calls.filter(([folder]) => folder === '/beta')).toHaveLength(1);
+    if (!git) return expect(save).toHaveBeenCalledOnce();
+    vi.useFakeTimers();
+    try {
+      const input = 'guided-brainstorm__input';
+      expect(field(input).value).toBe('Saved Beta');
+      await type(input, 'First words');
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      const writes = save.mock.calls.length;
+      const alpha = { path: '/repo', generation: 5 };
+      for (const next of [alpha, { ...beta, generation: 6 }]) {
+        select(next);
+        await act(async () => dispatchWorkspaceChanged(next));
+      }
+      expect(field(input).value).toBe('First words');
+      // Each project got its path once, and every write carried the revision confirmed by the one before.
+      expect(save.mock.calls.filter(([patch]) => patch.workspace_path)).toEqual([path, [{ workspace_path: '/repo' }, alpha, 2]]);
+      expect(save.mock.calls.map((call) => call[2])).toEqual([...Array(writes).keys(), 2]);
+      expect(stored.get('/repo')?.brainstorm.guided_input).toBeUndefined();
+    } finally { vi.useRealTimers(); }
+  });
+
+  test.each(['offline', 'conflict'])('a target path that cannot be saved (%s) is shown and never resent by itself', async (reason) => {
+    const { container, save, select } = await projects('blueprint');
+    save.mockRejectedValueOnce(reason === 'offline' ? new Error('Disk is offline')
+      : new ApiError(409, 'Stale', { code: 'SESSION_CONFLICT' }));
+    select(beta);
+    await act(async () => dispatchWorkspaceChanged(beta));
+    expect(save.mock.calls).toEqual([path]);
+    expect(container.textContent).toContain(reason === 'offline' ? 'Disk is offline' : copy.m3.launch.sessionConflict);
+    if (reason === 'conflict') return;
+    const retry = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === copy.m3.session.retrySave)[0];
+    await act(async () => (propsOf(retry).onClick as () => void)());
+    expect(save.mock.calls).toEqual([path, path]);
+    expect(container.textContent).not.toContain('Disk is offline');
   });
 });
 

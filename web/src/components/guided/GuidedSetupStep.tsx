@@ -946,6 +946,8 @@ export interface GuidedSetupStepProps {
   guidedSession?: GuidedSessionState;
   /** Reports the active workspace and any failure to save the selected path. */
   onWorkspaceChanged?(workspace: WorkspaceInfo, saveError?: string): void;
+  /** The host remounts by path and generation, and the remounted session saves the path it was opened for. */
+  workspaceHandoff?: boolean;
   /** Receives what readiness is computed from whenever it changes. */
   onReadiness?(report: SetupReadinessReport): void;
   /** Continue by itself once the workspace is ready, exactly as the Continue button would. */
@@ -992,7 +994,7 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
-  api, guidedSession, onWorkspaceChanged,
+  api, guidedSession, onWorkspaceChanged, workspaceHandoff = false,
   onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast, openCode, custom,
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
@@ -1263,19 +1265,25 @@ function GuidedSetupBody({
     return () => { active = false; };
   }, [catalogVersion, rereadCatalog]);
 
-  const rememberWorkspace = async (target: WorkspaceInfo | null) => {
-    if (!guidedSession || !target?.path) return;
+  /** Resolves false once a keyed host has taken the target over: this form must not save or continue for it. */
+  const rememberWorkspace = async (target: WorkspaceInfo | null): Promise<boolean> => {
+    if (!guidedSession || !target?.path) return true;
     const { path, generation } = target;
     const patch = { workspace_path: path };
     const owned = isWorkspaceIdentity(target) && sameWorkspace(target, guidedSession.workspace ?? null);
+    if (workspaceHandoff && !owned && guidedSession.workspace && isWorkspaceIdentity(target)) {
+      onWorkspaceChanged?.(target);
+      return false;
+    }
     if (!owned && generation !== undefined && api.saveGuidedSession) {
       // The setup form can already show the selected folder while the session owner still belongs to the source.
       await api.saveGuidedSession(patch, { path, generation });
-      return;
+      return true;
     }
     // Only the session owner may write its own workspace: a write beside it leaves its revision behind.
     if (!owned || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
     await guidedSession.flush();
+    return true;
   };
 
   const applyWorkspace = async (info: WorkspaceInfo, epoch: number) => {
@@ -1298,7 +1306,7 @@ function GuidedSetupBody({
     setDetailsOpen(false);
     signInRefresh.current = null;
     try {
-      await rememberWorkspace(info);
+      if (!await rememberWorkspace(info)) return;
     } catch (failure) {
       if (!currentSwitch()) return;
       const current = await api.getWorkspaceInfo().catch(() => info);
@@ -1549,7 +1557,7 @@ function GuidedSetupBody({
   const handleConfirmLineup = () => {
     if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSettled) return;
     void run('continue', async () => {
-      await rememberWorkspace(workspace);
+      if (!await rememberWorkspace(workspace)) return;
       // Standalone setup owns persistence. The workbench saves on acceptance or launch.
       if (firstUse === undefined) void saveLastUsed(effectiveLineup).catch(() => {});
       // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
@@ -1568,7 +1576,7 @@ function GuidedSetupBody({
     setError(null);
     void (async () => {
       try {
-        await rememberWorkspace(workspace);
+        if (!await rememberWorkspace(workspace)) return;
         if (accept) await (onAcceptRecommendation ?? saveLastUsed)(chosen);
         if (!mounted.current) return;
         autoContinued.current = true;
