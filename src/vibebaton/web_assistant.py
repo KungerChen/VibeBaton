@@ -466,7 +466,7 @@ def get_usage(server: _CanvasHTTPServer, query: dict[str, list[str]] | None = No
     from .web_server import _BadRequest
 
     days, since, until = ((query or {}).get(name, [""])[0] for name in ("days", "since", "until"))
-    if days and not (days.isascii() and days.isdigit() and 1 <= int(days) <= 3650):
+    if days and not (days.isascii() and days.isdigit() and len(days) <= 4 and 1 <= int(days) <= 3650):
         raise _BadRequest("days must be a whole number from 1 to 3650")
     start, end = time.time() - int(days) * 86_400 if days else None, math.inf
     if since or until:
@@ -750,6 +750,13 @@ def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
                     key = (repo_root, provider)
                     server.assistant_cooldowns[key] = max(server.assistant_cooldowns.get(key, 0), time.time() + wait)
         if disconnected:
+            return
+        revoked = getattr(handler, "_stream_access_revoked", None)
+        if callable(revoked) and revoked():
+            disconnected = True
+            handler.close_connection = True
+            if event not in ("done", "error"):
+                stop(session)
             return
         try:
             if not opened:

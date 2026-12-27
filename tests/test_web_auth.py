@@ -844,6 +844,36 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         )
         self.assertEqual(st_settings_ok, 200)
 
+    def test_expected_workspace_query_checked_after_remote_auth_and_desktop_only_guards(self) -> None:
+        _desktop, phone = self._pair_remote_phone()
+        tunnel_unauth = {
+            "X-Forwarded-For": "203.0.113.10",
+            "X-Forwarded-Proto": "https",
+            "Host": "studio.example.com",
+            "Origin": "https://studio.example.com",
+        }
+        st_unauth, _, body_unauth = self._raw_http(
+            "GET", "/api/runs?expected_workspace=invalid", headers=tunnel_unauth,
+        )
+        self.assertEqual(st_unauth, 401, body_unauth)
+        self.assertEqual(body_unauth.get("code"), "AUTH_REQUIRED")
+
+        lan_unauth = {
+            "X-Forwarded-For": "192.168.1.50",
+            "Host": "192.168.1.10:7860",
+        }
+        st_lan, _, body_lan = self._raw_http(
+            "GET", "/api/runs?expected_workspace=invalid", headers=lan_unauth,
+        )
+        self.assertEqual(st_lan, 403, body_lan)
+        self.assertEqual(body_lan.get("code"), "PLAINTEXT_LAN_DISABLED")
+
+        st_desktop_only, _, body_desktop_only = self._raw_http(
+            "POST", "/api/workspace/open?expected_workspace=invalid", body={}, headers=phone,
+        )
+        self.assertEqual(st_desktop_only, 403, body_desktop_only)
+        self.assertEqual(body_desktop_only.get("code"), "LOCAL_DESKTOP_ONLY")
+
 
 if __name__ == "__main__":
     unittest.main()

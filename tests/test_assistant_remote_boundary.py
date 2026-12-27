@@ -197,6 +197,52 @@ class PairedRemoteAssistantTests(GuidedApiTestCase):
                 status, _, body = self._raw_http(method, path, body=CONFIG, headers=paired)
                 self.assertEqual((status, json.dumps(body, sort_keys=True)), (403, json.dumps(DESKTOP_ONLY[1], sort_keys=True)))
 
+    def test_assistant_chat_sse_stops_streaming_when_remote_session_is_revoked_mid_stream(self) -> None:
+        status, headers, body = self._raw_http(
+            "PUT", "/api/remote-auth/config",
+            body={"enabled": True, "allow_plaintext_lan": False, "allow_remote_finalize": False},
+        )
+        self.assertEqual(status, 200, body)
+        desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
+        tunnel = {
+            "X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https",
+            "Host": "studio.example.com", "Origin": "https://studio.example.com",
+        }
+        status, _, pair = self._raw_http(
+            "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}, headers=desktop,
+        )
+        self.assertEqual(status, 200, pair)
+        status, headers, body = self._raw_http(
+            "POST", "/api/remote-auth/login", body={"code": pair["pairing_code"], "device_label": "phone"},
+            headers=tunnel,
+        )
+        self.assertEqual(status, 200, body)
+        paired = {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
+
+        stopped_sessions: list[object] = []
+
+        def fake_answer(session, _message, _view, _config, _transport, _store, _repo_root, _ledger, emit, **_kwargs):
+            emit("token", {"text": "before-revoke"})
+            self.server.remote_auth.revoke_sessions()
+            emit("token", {"text": "after-revoke"})
+            emit("done", {"stopped": True})
+
+        with (
+            patch.object(web_server.web_assistant, "answer", side_effect=fake_answer),
+            patch.object(web_server.web_assistant, "stop", side_effect=lambda s: stopped_sessions.append(s) or True),
+        ):
+            status, hdrs, raw = self._raw_http(
+                "POST", "/api/assistant/chat", body={"message": "hello", "view": {}}, headers=paired,
+            )
+
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", hdrs.get("content-type", ""))
+        self.assertIsInstance(raw, str)
+        self.assertIn("before-revoke", raw)
+        self.assertNotIn("after-revoke", raw)
+        self.assertNotIn("event: done", raw)
+        self.assertEqual(len(stopped_sessions), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
