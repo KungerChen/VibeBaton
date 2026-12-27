@@ -3140,18 +3140,18 @@ def _catalog_models(server: _CanvasHTTPServer) -> list[Any]:
 
 def _provider_readiness(
     server: _CanvasHTTPServer, repo: Path, config: BatonConfig, *,
-    scan_result: cli_registry.CliScanResult | None = None, force_refresh: bool = False, l0_only: bool = False,
+    scan_result: cli_registry.CliScanResult | None = None, force_refresh: bool = False, facts_only: bool = False,
 ) -> ReadinessSnapshot:
     try:
         # The setup step recommends from this catalog; the workflow recommendation must match it.
         cache = _model_catalog_cache_path(server.credentials_path)
         models = model_catalog.get_model_catalog(cache_path=cache)["models"]
-        ranking = None if l0_only else panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
+        ranking = None if facts_only else panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
         max_age = (0.0 if force_refresh or scan_result is not None
                    else studio_settings.cli_scan_max_age_sec(server.credentials_path))
         return build_readiness_snapshot(
             repo, config, server.credentials_path, models=models, panel_ranking=ranking,
-            scan_result=scan_result, scan_max_age_sec=max_age, l0_only=l0_only,
+            scan_result=scan_result, scan_max_age_sec=max_age, facts_only=facts_only,
         )
     except (OSError, ValueError) as exc:
         raise _SessionIOError(f"Provider readiness could not be checked: {exc}", code="READINESS_UNAVAILABLE") from exc
@@ -5348,7 +5348,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         cache_path = _model_catalog_cache_path(self.server.credentials_path)
         ranking = panel_ranking.read_scene_ranking(cache_path)
         recommended = scene_mode.recommend_scene_table(snapshot, ranking)
-        offer = scene_mode.scene_offer(snapshot)
         saved_table = saved["table"]
         if saved_table is not None:
             table, adjustments = scene_mode.normalize_scene_table(saved_table, snapshot)
@@ -5358,9 +5357,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "state": saved["state"],
             "customized": saved_table is not None,
             "saved_table": saved_table,
-            "eligible": offer["eligible"],
-            "usable_models": offer["usable_models"],
-            "families": offer["families"],
+            **scene_mode.scene_offer(snapshot),
             "min_models": scene_mode.SCENE_MIN_MODELS,
             "min_families": scene_mode.SCENE_MIN_FAMILIES,
             "recommended": recommended,
@@ -5370,7 +5367,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _get_scene_mode(self) -> None:
-        snapshot = self._readiness()
+        snapshot = self._readiness(facts_only=True)
         saved = studio_settings.load_scene_mode(self.server.credentials_path)
         self._send_json(200, self._scene_mode_payload(snapshot, saved))
 
@@ -5380,7 +5377,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
                 return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
-        snapshot = self._readiness()
+        snapshot = self._readiness(facts_only=True)
         unknown = sorted(set(payload) - {"state", "table", "expected_workspace"})
         if unknown:
             raise _BadRequest(f"Unknown scene-mode field(s): {', '.join(unknown)}")
@@ -5901,7 +5898,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_guided_l0_models(self) -> None:
         with self.server.config_lock:
             repo, config = self.server.repo_path, self.server.loader.current
-        snapshot = self._readiness(repo, config, l0_only=True)
+        snapshot = self._readiness(repo, config, facts_only=True)
         catalog = snapshot.catalog or ()
         selected = snapshot.chosen_roles.get("brainstorm_and_final_gate") or auto_select_l0_model(snapshot, models=catalog)
         ready = _ready_providers(snapshot)

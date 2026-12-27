@@ -1056,7 +1056,7 @@ def build_readiness_snapshot(
     panel_ranking: Mapping[str, Any] | None = None,
     scan_max_age_sec: float = 0.0,
     dsh_refs: Iterable[str] | None = None,
-    l0_only: bool = False,
+    facts_only: bool = False,
 ) -> ReadinessSnapshot:
     """Read config, local credential/CLI scan, presets, and effective panel settings.
 
@@ -1068,7 +1068,7 @@ def build_readiness_snapshot(
     panel in catalog order. ``scan_max_age_sec`` lets the registry scan reuse a recent result.
     A registered CLI provider is ready only with its required keys in place
     (``credentials.provider_keys_ready``); ``dsh_refs`` defaults to the key names in DSH's credential file.
-    ``l0_only`` stops at ``providers``, ``catalog`` and ``chosen_roles``: no panel or lineup is worked out.
+    ``facts_only`` stops at ``providers``, ``catalog`` and ``chosen_roles``: no panel or lineup is worked out.
     """
     registry = cli_registry.load_cli_registry()
     driver_provider_ids = {driver["id"]: cli_registry._driver_provider_ids(driver) for driver in registry["drivers"]}
@@ -1108,7 +1108,7 @@ def build_readiness_snapshot(
     catalog = model_catalog.ensure_resolved(list(models) if models is not None else list(model_catalog.BUNDLED_MODELS))
     ready = _ready_providers(ReadinessSnapshot(provider_tuple))
     facts = ReadinessSnapshot(provider_tuple, catalog=tuple(catalog), chosen_roles=chosen_role_specs(cfg, ready, catalog))
-    if l0_only:
+    if facts_only:
         return facts
     settings, panel_error, plan = resolve_panel(cfg, ready, catalog, panel_ranking)
     panelists = tuple(dict.fromkeys(

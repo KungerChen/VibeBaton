@@ -465,7 +465,7 @@ class SnapshotAndLaunchTests(unittest.TestCase):
             self.assertEqual(issue["reason"], "not_installed")
             probe.assert_not_called()
 
-    def test_l0_only_facts_match_the_full_snapshot_without_team_work(self) -> None:
+    def test_facts_only_matches_the_full_snapshot_without_team_work(self) -> None:
         cfg = example_config()
         cfg.roles["brainstorm_and_final_gate"].model = "gemini-custom@high"
         bundled = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
@@ -477,7 +477,7 @@ class SnapshotAndLaunchTests(unittest.TestCase):
                     ("resolve_panel", "_tiered_lineup", "_host_lineup", "_configured_override"),
                     Mock(side_effect=AssertionError("team work")),
                 )):
-                    facts = build_readiness_snapshot(Path("."), cfg, l0_only=True, **options)
+                    facts = build_readiness_snapshot(Path("."), cfg, facts_only=True, **options)
                 self.assertEqual(facts, ReadinessSnapshot(full.providers, catalog=full.catalog, chosen_roles=full.chosen_roles))
                 self.assertEqual("brainstorm_and_final_gate" in facts.chosen_roles, bool(ready))
                 self.assertEqual(facts.catalog == (), models == [])
