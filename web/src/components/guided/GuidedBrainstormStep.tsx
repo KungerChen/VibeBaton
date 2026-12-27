@@ -1776,7 +1776,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             profile_id: profile?.id ?? null,
             profile_name: profile?.name ?? null,
             ...(request.panelists?.length ? { panelists: request.panelists } : {}),
-          }).then(() => { if (mountedRef.current) onLastUsedSaved?.(); }).catch(() => {});
+          }).then(() => onLastUsedSaved?.()).catch(() => {});
         }
         if (request.panelists?.length) setLastCustomPanelists(request.panelists);
         setPendingLaunch(null);

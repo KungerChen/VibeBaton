@@ -165,7 +165,7 @@ export class TestElement extends TestNode {
     if (!tokens || tokens.join('') !== selector) return false;
     return tokens.every((token) => {
       if (token.startsWith('.')) return this.className.split(/\s+/).includes(token.slice(1));
-      if (token.startsWith(':')) return token === ':disabled' && this.isDisabled();
+      if (token.startsWith(':')) return token === ':disabled' ? this.isDisabled() : token === ':focus-visible';
       if (!token.startsWith('[')) return token.toUpperCase() === this.tagName;
       const [name, value] = token.slice(1, -1).split('=');
       return name in this.attributes && (value === undefined || this.attributes[name] === value.replace(/^['"]|['"]$/g, ''));
