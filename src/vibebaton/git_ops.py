@@ -550,7 +550,7 @@ def resolve_ref_sha(repo: Path, ref: str = "main") -> str:
     """Return the full commit SHA for ``ref``; raise GitError if it cannot be resolved."""
     # Prefer a local branch over an identically named tag: in particular,
     # "main" means the base branch even if a tag named "main" also exists.
-    if ref != "HEAD" and not ref.startswith("refs/") and not _FULL_SHA_RE.fullmatch(ref):
+    if ref != "HEAD" and not ref.startswith("refs/"):
         branch = _run_git(
             repo, ["rev-parse", "--verify", "--end-of-options", f"refs/heads/{ref}^{{commit}}"],
             check=False,

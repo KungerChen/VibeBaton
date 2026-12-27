@@ -660,21 +660,6 @@ class TestGitOpsBatch(unittest.TestCase):
         with self.assertRaises(git_ops.GitError):
             git_ops._check_merge_refs(self.repo, "refs/heads/bad..name", "refs/heads/main")
 
-    def test_resolve_ref_sha_skips_branch_probe_for_full_sha(self) -> None:
-        head_sha = _git(self.repo, "rev-parse", "HEAD")
-        original = git_ops._run_git
-        calls: list[list[str]] = []
-
-        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
-            calls.append(list(args))
-            return original(repo, args, *rest, **kwargs)
-
-        with patch.object(git_ops, "_run_git", side_effect=spy):
-            resolved = git_ops.resolve_ref_sha(self.repo, head_sha)
-        self.assertEqual(resolved, head_sha)
-        self.assertEqual(len(calls), 1, calls)
-        self.assertNotIn(f"refs/heads/{head_sha}^{{commit}}", calls[0])
-
     def test_ancestry_cache_still_verifies_live_head_after_warm(self) -> None:
         cand = self._make_candidate()
         self.assertEqual(git_ops.check_sealed_candidate(self.repo, cand), "refs/heads/main")

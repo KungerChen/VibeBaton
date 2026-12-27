@@ -783,7 +783,7 @@ class StateStore:
     def _init_schema(self, request: _RunRequest | None = None) -> None:
         with self._connect() as conn:
             user_version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if user_version == _SCHEMA_USER_VERSION:
+            if user_version == _SCHEMA_USER_VERSION and request is None:
                 existing = {
                     (row[0], row[1])
                     for row in conn.execute(
