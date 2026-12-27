@@ -6,6 +6,7 @@ Legacy host: run_wsl_regression.py STAGE DESTINATION CANDIDATE "python scripts/r
 """
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import json
@@ -22,7 +23,14 @@ sys.path[:0] = [str(HERE), str(HERE.parents[2] if HERE.parent.name == "_assets" 
 from vibebaton.regression_lock import STUDIO_GATE, STUDIO_MILESTONE, full_run_slot, regression_state_dir
 from vibebaton.regression_proof import NATIVE, checked_attempts, executor_hashes
 from vibebaton.studio_settings import regression_settings
-from wsl_trial import COMMAND, MILESTONE, NO_WINDOW, PARTITION, current_review, git, ref, report_baseline
+from wsl_trial import COMMAND, MAX_WSL_JOBS, MILESTONE, NO_WINDOW, PARTITION, current_review, git, ref, report_baseline
+
+CONFLICT_RESOLVER_MODULES = (
+    "test_conflict_resolver_engine.py",
+    "test_conflict_resolver_gate.py",
+    "test_conflict_resolver_merge.py",
+    "test_conflict_resolver_merge_direct.py",
+)
 from wsl_trial_checkout import checkout, check_platforms, repository, revision
 from wsl_trial_studio import current_studio_gate
 
@@ -77,11 +85,64 @@ def check_attempts(requested, sha, rows, observations, rc, *, no_retry=False, ke
     return values, end
 
 
-def worker_flags(options):
+def worker_flags(options, *, explicit_only=False):
     if not options:
         return []
-    flags = ["-j", str(options.j), "--heavy-jobs", str(options.heavy_jobs)]
+    flags = []
+    if not explicit_only or getattr(options, "explicit_jobs", True):
+        flags += ["-j", str(options.j)]
+    if not explicit_only or getattr(options, "explicit_heavy_jobs", True):
+        flags += ["--heavy-jobs", str(options.heavy_jobs)]
     return flags + (["--no-retry"] if options.no_retry else [])
+
+
+def _overlap_windows_options(options):
+    explicit_j = bool(options and getattr(options, "explicit_jobs", False))
+    explicit_h = bool(options and getattr(options, "explicit_heavy_jobs", False))
+    jobs = min(4, options.j) if explicit_j else 4
+    heavy = min(jobs, min(2, options.heavy_jobs) if explicit_h else 2)
+    return argparse.Namespace(
+        j=jobs,
+        heavy_jobs=heavy,
+        no_retry=bool(options and options.no_retry),
+        keep_going=True,
+        metrics_dir=None,
+        explicit_jobs=True,
+        explicit_heavy_jobs=True,
+    )
+
+
+def _merge_native_batches(win_dir, batch_dirs, modules, sha, options):
+    attempts, observations, summaries = [], [], []
+    start = None
+    with (win_dir / "run-0.log").open("xb") as log:
+        for folder in batch_dirs:
+            rows = load(folder / "measurements.json")
+            if start is None:
+                start = dict(rows[0], modules=len(modules))
+            attempts.extend(rows[1:-1])
+            observations.extend(load(folder / "observations.json"))
+            summaries.append(rows[-1])
+            log.write((folder / "run-0.log").read_bytes())
+    end = dict(
+        event="summary",
+        commit=sha,
+        run_id=start["run_id"],
+        batches=summaries,
+        exit_code=max(s["exit_code"] for s in summaries),
+    )
+    for key in ("tests", "skipped", "missing_metrics", "seconds", "serial_seconds"):
+        end[key] = sum(s[key] for s in summaries)
+    for key in ("failed", "flaky", "not_run"):
+        end[key] = sorted(name for s in summaries for name in s[key])
+    rows = [start, *(dict(row, run_id=start["run_id"]) for row in attempts), end]
+    values, summary = check_attempts(
+        modules, sha, rows, observations, end["exit_code"],
+        no_retry=bool(options and options.no_retry), keep_going=True,
+    )
+    write(win_dir / "measurements.json", rows)
+    write(win_dir / "observations.json", observations)
+    return values, summary
 
 
 def export_metrics(options, root, side, rows):
@@ -103,7 +164,7 @@ def run_linux(sha, stage, out, modules, diagnostic, active, options=None, *, sna
     if stage:
         cmd.append(str(stage))
     cmd.append(str(out))
-    cmd.extend(worker_flags(options))
+    cmd.extend(worker_flags(options, explicit_only=snap is None))
     if snap is not None and not options.keep_going:
         cmd.append("--fail-fast")
     if not diagnostic:
@@ -254,28 +315,54 @@ def dual_report(root, manifest, started, options, wsl, native, full, validate, l
     manifest.update(linux=sorted(wsl), native={key:NATIVE[key] for key in sorted(native)})
     manifest["wsl_unavailable"] = {k: v for k, v in manifest["native"].items() if k not in wsl}
     write(root/"plan.json", manifest)
-    left, lsummary = linux() if wsl else ({}, {})
-    supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())}
-    if full:
-        for name in (
-            "test_conflict_resolver_engine.py",
-            "test_conflict_resolver_gate.py",
-            "test_conflict_resolver_merge.py",
-            "test_conflict_resolver_merge_direct.py",
-        ):
-            if name in expected:
-                supplemental.add(name)
+    static_conflict = {name for name in CONFLICT_RESOLVER_MODULES if name in expected} if full else set()
+    static_win = (native | static_conflict) if (
+        full and manifest.get("selection") != "targeted" and len(wsl) > 1
+    ) else set()
+    native_sha = manifest.get("native_head", manifest["candidate"])
+    static_dir = root / "windows-static"
+    if static_win:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            static_future = pool.submit(
+                run_native, native_sha, static_dir, static_win, _overlap_windows_options(options),
+            )
+            try:
+                left, lsummary = linux()
+            except BaseException:
+                try:
+                    static_future.result()
+                except Exception:
+                    pass
+                raise
+            static_right, static_summary = static_future.result()
+    else:
+        left, lsummary = linux() if wsl else ({}, {})
+        static_right, static_summary = {}, {}
+    supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())} | static_conflict
     native = native | supplemental
     write(root/"native-plan.json", dict(modules=sorted(native), supplemental=sorted(supplemental)))
     validate()
     right, rsummary = {}, {}
-    if native:
+    if static_win:
+        dynamic = native - static_win
+        if not dynamic:
+            static_dir.rename(root/"windows")
+            right, rsummary = static_right, static_summary
+        else:
+            win_dir = root / "windows"
+            win_dir.mkdir()
+            batch0 = win_dir / "batch-0"
+            static_dir.rename(batch0)
+            batch1 = win_dir / "batch-1"
+            run_native(native_sha, batch1, dynamic, options)
+            validate()
+            right, rsummary = _merge_native_batches(win_dir, [batch0, batch1], native, native_sha, options)
+    elif native:
         kwargs = {}
         if manifest.get("selection") == "targeted":
             kwargs["targeted"] = True
             announce(f"Windows · required: {manifest['native']} · WSL2 skipped: {sorted(supplemental)}")
-        right, rsummary = run_native(manifest.get("native_head", manifest["candidate"]),
-                                     root/"windows", native, options, **kwargs)
+        right, rsummary = run_native(native_sha, root/"windows", native, options, **kwargs)
         validate()
     matrix = combine(expected, left, right, native)
     write(root/"cases.json", matrix)
@@ -291,6 +378,8 @@ def dual_report(root, manifest, started, options, wsl, native, full, validate, l
     if left:
         files.append(root/"linux"/"results.json")
         files.extend(sorted((root/"linux").glob("batch-*/*.*")))
+    if right:
+        files.extend(sorted((root/"windows").glob("batch-*/*.*")))
     print(f"{len(expected)} modules, {len(left)} WSL2, {len(right)} Windows. Actual totals: {totals}")
     return finish(root, manifest, matrix, files, started, {"wsl":lsummary, "windows":rsummary},
                   wsl_modules=len(left), windows_modules=len(right))
@@ -352,13 +441,13 @@ def backend_policy(options, enabled=None, *, targeted=False, windows_only=False)
         reason = "WSL2 acceleration is off in Studio settings."
         announce(reason + " Using Windows parallel regression.")
         return "windows-disabled", reason
-    if options and options.j > 20 and not windows_only:
+    if options and options.j > MAX_WSL_JOBS and not windows_only:
         if targeted:
-            reason = "WSL2 supports at most 20 workers."
+            reason = f"WSL2 supports at most {MAX_WSL_JOBS} workers."
             announce(reason + " Using Windows parallel regression to preserve -j.")
             return "windows-fallback", reason
-        announce("Limiting WSL2 concurrency to 20.")
-        options.j, options.heavy_jobs = 20, min(options.heavy_jobs, 20)
+        announce(f"Limiting WSL2 concurrency to {MAX_WSL_JOBS}.")
+        options.j, options.heavy_jobs = MAX_WSL_JOBS, min(options.heavy_jobs, MAX_WSL_JOBS)
     try:
         check_platforms(not windows_only, ())
         if targeted and not windows_only:

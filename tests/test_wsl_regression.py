@@ -160,9 +160,12 @@ class DefaultRoutingTests(unittest.TestCase):
             probe.assert_not_called()
             pref.return_value = {"enabled": True}
             self.assertEqual(runner.select_backend(None), "wsl2")
-            args = parallel.parse_options(["-j21", "--heavy-jobs", "21"])
+            args = parallel.parse_options(["-j25", "--heavy-jobs", "25"])
             self.assertEqual(runner.select_backend(args), "wsl2")
-            self.assertEqual((args.j, args.heavy_jobs), (20, 20))
+            self.assertEqual((args.j, args.heavy_jobs), (24, 24))
+            args24 = parallel.parse_options(["-j24", "--heavy-jobs", "24"])
+            self.assertEqual(runner.select_backend(args24), "wsl2")
+            self.assertEqual((args24.j, args24.heavy_jobs), (24, 24))
             probe.side_effect = FileNotFoundError("wsl.exe")
             self.assertEqual(runner.select_backend(None), "windows-fallback")
 
@@ -606,5 +609,190 @@ class NoWindowFlagTests(unittest.TestCase):
     def test_wsl_trial_default_workers_match_linux_cap(self):
         import wsl_trial
 
-        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(20, os.cpu_count() or 14))
+        self.assertEqual(wsl_trial.MAX_WSL_JOBS, 24)
+        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(24, os.cpu_count() or 14))
+
+    def test_explicit_worker_flags_do_not_leak_windows_defaults_to_wsl(self):
+        with patch.object(parallel, "sys", platform="win32"):
+            default_opts = parallel.parse_options([])
+            self.assertFalse(default_opts.explicit_jobs)
+            self.assertFalse(default_opts.explicit_heavy_jobs)
+            self.assertEqual(runner.worker_flags(default_opts, explicit_only=True), [])
+            self.assertEqual(runner.worker_flags(default_opts, explicit_only=False),
+                             ["-j", str(default_opts.j), "--heavy-jobs", str(default_opts.heavy_jobs)])
+
+            no_retry_opts = parallel.parse_options(["--no-retry"])
+            self.assertEqual(runner.worker_flags(no_retry_opts, explicit_only=True), ["--no-retry"])
+
+            jobs_only = parallel.parse_options(["-j16"])
+            self.assertTrue(jobs_only.explicit_jobs)
+            self.assertFalse(jobs_only.explicit_heavy_jobs)
+            self.assertEqual(runner.worker_flags(jobs_only, explicit_only=True), ["-j", "16"])
+
+            both_opts = parallel.parse_options(["-j16", "--heavy-jobs", "6"])
+            self.assertTrue(both_opts.explicit_jobs)
+            self.assertTrue(both_opts.explicit_heavy_jobs)
+            self.assertEqual(runner.worker_flags(both_opts, explicit_only=True),
+                             ["-j", "16", "--heavy-jobs", "6"])
+
+    def test_wsl_trial_handles_broken_pipe_and_invalid_json_cleanly(self):
+        import wsl_trial
+
+        class _BrokenPipeStdin:
+            def write(self, data):
+                raise BrokenPipeError("guest exited early")
+
+            def flush(self):
+                raise BrokenPipeError("guest exited early")
+
+            def close(self):
+                raise BrokenPipeError("guest exited early")
+
+        class _OkStdin:
+            def write(self, data):
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                pass
+
+        for label, stdin_obj, stdout_lines, rc in (
+            ("broken_pipe", _BrokenPipeStdin(), [], 1),
+            ("invalid_json", _OkStdin(), [b"VB WSL2 [1/1] ok\n", b"not-valid-json\n"], 0),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "out"
+
+                class _FakeProc:
+                    def __init__(self):
+                        self.stdin = stdin_obj
+                        self.stdout = stdout_lines
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        return False
+
+                    def wait(self):
+                        return rc
+
+                argv = ["wsl_trial.py", "standalone", SHA, str(out), "--modules", "test_a"]
+                with patch.object(sys, "argv", argv), \
+                        patch.object(wsl_trial, "ref", return_value=SHA), \
+                        patch.object(wsl_trial, "report_baseline", return_value=(None, None)), \
+                        patch.object(wsl_trial, "git", return_value=b""), \
+                        patch("vibebaton.regression_lock.inside_full_run", return_value=True), \
+                        patch.object(wsl_trial.subprocess, "Popen", return_value=_FakeProc()), \
+                        redirect_stdout(StringIO()):
+                    with self.assertRaisesRegex(RuntimeError, r"WSL2 failed to return results\. See .*guest\.err"):
+                        wsl_trial.main()
+
+    def test_wsl_trial_guest_guards_all_killpg_calls_for_process_lookup_error(self):
+        import ast
+
+        guest_path = SCRIPTS / "wsl_trial_guest.py"
+        tree = ast.parse(guest_path.read_text(encoding="utf-8"), filename=str(guest_path))
+        killpg_nodes = []
+
+        def walk(node, guarded=False):
+            if isinstance(node, ast.Try):
+                handles_lookup = any(
+                    isinstance(h.type, ast.Name) and h.type.id == "ProcessLookupError"
+                    or (isinstance(h.type, ast.Tuple) and any(
+                        isinstance(elt, ast.Name) and elt.id == "ProcessLookupError" for elt in h.type.elts
+                    ))
+                    for h in node.handlers
+                )
+                for child in node.body:
+                    walk(child, guarded or handles_lookup)
+                for child in (*node.handlers, *node.orelse, *node.finalbody):
+                    walk(child, guarded)
+                return
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "os" and node.func.attr == "killpg"):
+                killpg_nodes.append((node.lineno, guarded))
+            for child in ast.iter_child_nodes(node):
+                walk(child, guarded)
+
+        walk(tree)
+        self.assertEqual(len(killpg_nodes), 3)
+        self.assertTrue(all(guarded for _, guarded in killpg_nodes), killpg_nodes)
+
+    def test_dual_report_overlaps_static_windows_with_wsl_and_merges_dynamic_batch(self):
+        import threading
+
+        expected = {"test_desktop_app.py", NAME, "test_dynamic_skip.py", "test_linux_only.py"}
+        wsl = {NAME, "test_dynamic_skip.py", "test_linux_only.py"}
+        native = {"test_desktop_app.py"}
+        manifest = dict(mode="standalone", gate=None, candidate=SHA, source_ref="HEAD",
+                        diagnostic=False, backend="wsl2", enabled=True, expected=sorted(expected), executor={})
+        overlap_started = threading.Event()
+        linux_entered = threading.Event()
+        seen_calls = []
+
+        def fake_linux(run_dir):
+            linux_entered.set()
+            self.assertTrue(overlap_started.wait(timeout=5), "static Windows batch did not overlap with WSL2")
+            linux_dir = run_dir / "linux"
+            linux_dir.mkdir()
+            rows, obs = passing_attempts(sorted(wsl), keep_going=True, no_retry=False)
+            runner.write(linux_dir / "measurements.json", rows)
+            runner.write(linux_dir / "observations.json", obs)
+            (linux_dir / "run-0.log").write_text("wsl log\n", encoding="utf-8")
+            (linux_dir / "results.json").write_text("{}", encoding="utf-8")
+            return {
+                NAME: {"x": ["ok"]},
+                "test_dynamic_skip.py": {"x": ["skip", "Windows only"]},
+                "test_linux_only.py": {"x": ["ok"]},
+            }, rows[-1]
+
+        def fake_native(sha, out, modules, options=None, **kwargs):
+            seen_calls.append((set(modules), options.j if options else None, options.heavy_jobs if options else None))
+            if set(modules) == {"test_desktop_app.py", NAME}:
+                overlap_started.set()
+                self.assertTrue(linux_entered.wait(timeout=5), "WSL2 did not overlap with static Windows batch")
+            out.mkdir()
+            rows, obs = passing_attempts(sorted(modules), keep_going=True, no_retry=False)
+            runner.write(out / "measurements.json", rows)
+            runner.write(out / "observations.json", obs)
+            (out / "run-0.log").write_text(f"win {sorted(modules)}\n", encoding="utf-8")
+            return {m: {"x": ["ok"]} for m in modules}, rows[-1]
+
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(StringIO()), \
+                patch.object(runner, "run_native", side_effect=fake_native):
+            run_dir = Path(td) / "run"
+            rc = runner.dual_report(run_dir, manifest, 0.0, None, wsl, native, True,
+                                    lambda: None, lambda: fake_linux(run_dir))
+            self.assertEqual(rc, 0)
+            self.assertEqual(seen_calls, [
+                ({"test_desktop_app.py", NAME}, 4, 2),
+                ({"test_dynamic_skip.py"}, None, None),
+            ])
+            report = runner.load(run_dir / "report.json")
+            self.assertEqual(report["exit_code"], 0)
+            self.assertEqual(report["windows_modules"], 3)
+            self.assertEqual(report["totals"], {"passed": 4})
+            merged_rows = runner.load(run_dir / "windows" / "measurements.json")
+            merged_obs = runner.load(run_dir / "windows" / "observations.json")
+            self.assertEqual(merged_rows[0]["modules"], 3)
+            self.assertEqual(merged_rows[-1], report["subsystems"]["windows"])
+            self.assertEqual(len(merged_obs), 3)
+            self.assertIn("windows/batch-0/measurements.json", report["hashes"])
+            self.assertIn("windows/batch-1/measurements.json", report["hashes"])
+            log_text = (run_dir / "windows" / "run-0.log").read_text(encoding="utf-8")
+            self.assertIn("test_desktop_app.py", log_text)
+            self.assertIn("test_dynamic_skip.py", log_text)
+
+    def test_overlap_windows_options_respects_smaller_explicit_limits(self):
+        opts = parallel.parse_options(["-j2", "--heavy-jobs", "1", "--no-retry"])
+        capped = runner._overlap_windows_options(opts)
+        self.assertEqual((capped.j, capped.heavy_jobs, capped.no_retry), (2, 1, True))
+        large = parallel.parse_options(["-j16", "--heavy-jobs", "8"])
+        capped_large = runner._overlap_windows_options(large)
+        self.assertEqual((capped_large.j, capped_large.heavy_jobs, capped_large.no_retry), (4, 2, False))
+
 

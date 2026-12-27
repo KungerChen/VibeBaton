@@ -101,7 +101,10 @@ def run(root, report, options):
                     while not finished.is_set():
                         if select.select([sys.stdin], [], [], 0.25)[0] and not os.read(0, 1):
                             if proc.poll() is None:
-                                os.killpg(proc.pid, signal.SIGTERM)
+                                try:
+                                    os.killpg(proc.pid, signal.SIGTERM)
+                                except ProcessLookupError:
+                                    pass
                             return
                 finished = threading.Event()
                 watcher = threading.Thread(target=parent_closed, daemon=True)
@@ -117,11 +120,17 @@ def run(root, report, options):
                 watcher.join()
             finally:
                 if proc.poll() is None:
-                    os.killpg(proc.pid, signal.SIGTERM)
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                     proc.wait()
                 unclosed = read_processes(proc.pid)
                 if unclosed:
-                    os.killpg(proc.pid, signal.SIGTERM)
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
                     for _ in range(50):
                         if not read_processes(proc.pid):
                             break

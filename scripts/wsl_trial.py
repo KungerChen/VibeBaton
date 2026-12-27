@@ -17,7 +17,8 @@ COMMAND = "python scripts/run_tests_parallel.py"
 MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
 DISTRO = "Ubuntu-24.04"
 BASELINE = "2ee37453"
-DEFAULT_WSL_JOBS = min(20, os.cpu_count() or 14)
+MAX_WSL_JOBS = 24
+DEFAULT_WSL_JOBS = min(MAX_WSL_JOBS, os.cpu_count() or 14)
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 # A platform partition can cover the whole inventory. The coordinator already
 # owns the slot. Older checkouts predate the locked_wait entry point.
@@ -153,7 +154,7 @@ def main():
     if (args.stage is None) != (args.mode == "standalone"):
         parser.error("Only standalone runs omit the gate stage")
     start = time.monotonic()
-    if not re.fullmatch("[0-9a-f]{40}", args.candidate) or not (1 <= args.heavy_jobs <= args.j <= 20):
+    if not re.fullmatch("[0-9a-f]{40}", args.candidate) or not (1 <= args.heavy_jobs <= args.j <= MAX_WSL_JOBS):
         parser.error("Require full candidate and bounded worker count")
     sha = ref(args.candidate + "^{commit}")
     if sha != args.candidate:
@@ -222,19 +223,29 @@ def main():
     with (args.out / "guest.err").open("wb") as errors, subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, **NO_WINDOW
     ) as proc:
+        result = None
         try:
-            proc.stdin.write(blob)
-            proc.stdin.flush()
-            if args.mode == "cancel":
-                proc.stdin.close()
-            result = None
+            try:
+                proc.stdin.write(blob)
+                proc.stdin.flush()
+                if args.mode == "cancel":
+                    proc.stdin.close()
+            except OSError:
+                pass
             for line in proc.stdout:
                 if line.startswith(b"VB "):
                     print(line[3:].decode("utf-8", "replace").rstrip(), flush=True)
                 else:
-                    result = json.loads(line)
+                    try:
+                        result = json.loads(line)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        result = None
+                        break
         finally:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         if proc.wait() or result is None:
             raise RuntimeError(f"WSL2 failed to return results. See {args.out / 'guest.err'}")
         data = result
