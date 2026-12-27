@@ -1,6 +1,7 @@
 """AC23/34–37. Offline accepted reviews, historical risk and portable traces."""
 
 import json
+import os
 import unittest
 from dataclasses import asdict, replace
 from unittest.mock import patch
@@ -449,3 +450,40 @@ class WorkspacePathCasingTests(unittest.TestCase):
             ))
             with self.assertRaisesRegex(engine_repair.RepairStopped, "wrong_milestone_workspace"):
                 case.engine._milestone_targets(ms_state, case.store.get_events("run", limit=-1))
+
+    def test_launch_repair_authorization_accepts_equivalent_workspace_path(self):
+        from tests import test_repair_scope as scoped
+        from vibebaton import review_repair as rr
+
+        case = scoped.ScopedEngineTests()
+        case.enterContext = self.enterContext
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.start_run('python -c "print(\'ok\')"')
+
+        raw_snapshots = case.engine._repair_snapshots("run")
+        plans = {"task:T1": raw_snapshots["task:T1"]}
+        expected = {"task:T1": rr.decode_repair_snapshot(raw_snapshots["task:T1"])}
+        repo_str = str(case.repo)
+        variants = [repo_str.swapcase(), repo_str.replace("\\", "/")]
+        if os.name == "nt":
+            variants.append("\\\\?\\" + repo_str)
+        other = str(case.repo.parent / "other_unrelated_workspace")
+
+        def make_selection(workspace_path):
+            return {
+                "allow_repair_effort_step_up": True,
+                "repair_snapshot": {
+                    "allow_repair_effort_step_up": True,
+                    "workspace": {"path": workspace_path},
+                    "plans": plans,
+                },
+            }
+
+        with patch("os.path.normcase", side_effect=str.lower):
+            for variant in variants:
+                with patch.object(case.engine, "_guided_launch_selection", return_value=make_selection(variant)):
+                    self.assertEqual(case.engine._launch_repair_authorization("run"), (True, expected))
+            for bad_path in (other, None, 123, ""):
+                with patch.object(case.engine, "_guided_launch_selection", return_value=make_selection(bad_path)):
+                    self.assertEqual(case.engine._launch_repair_authorization("run"), (False, {}))
