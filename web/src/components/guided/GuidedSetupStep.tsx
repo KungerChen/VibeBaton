@@ -1074,6 +1074,17 @@ function GuidedSetupBody({
   const latest = useRef(loadProps);
   latest.current = loadProps;
 
+  // A newer scan can retire an install's follow-up probe, never the install itself.
+  const replaceScan = useCallback((scanning: boolean) => {
+    if (writeInFlight.current?.probing) {
+      writeInFlight.current = null;
+      setPendingWrite(null);
+    }
+    scanInFlight.current = null;
+    setScanning(scanning);
+    return ++scanGeneration.current;
+  }, []);
+
   const run = useCallback(async <T,>(key: string, task: (current: () => boolean) => Promise<T>, install = false) => {
     // Refreshes can replace other checks, but not a confirmed install or an entry write.
     const writing = install || key === 'accept' || key === 'manual' || key === 'continue' || key === 'auto';
@@ -1094,6 +1105,7 @@ function GuidedSetupBody({
       return current() ? result : undefined;
     } catch (failure) {
       if (!current()) return;
+      if (key === 'check' && writeInFlight.current?.probing) replaceScan(false);
       if (key === 'accept') setRecommendationError(MESSAGES[latest.current.locale].guided.m3.lineup.firstUse.failed);
       else showError(localizeGuidedError(failure, latest.current.locale));
       return null;
@@ -1101,7 +1113,7 @@ function GuidedSetupBody({
       if (current()) setBusy(null);
       if (slot.current === operation) slot.current = null;
     }
-  }, []);
+  }, [replaceScan]);
 
   /** Re-reads the model catalog while `current` still holds; a failed read keeps the list on screen. */
   const rereadCatalog = useCallback((current: () => boolean) => {
@@ -1125,17 +1137,6 @@ function GuidedSetupBody({
       rereadCatalog(() => mounted.current);
     }
   }, [api, rereadCatalog]);
-
-  // A newer scan can retire an install's follow-up probe, never the install itself.
-  const replaceScan = useCallback((scanning: boolean) => {
-    if (writeInFlight.current?.probing) {
-      writeInFlight.current = null;
-      setPendingWrite(null);
-    }
-    scanInFlight.current = null;
-    setScanning(scanning);
-    return ++scanGeneration.current;
-  }, []);
 
   /** Only equivalent scans share a request. Installs skip the catalog refresh. Superseded scans resolve undefined. */
   const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force): Promise<CliRegistryScanResponse | undefined> => {
@@ -1323,17 +1324,16 @@ function GuidedSetupBody({
       return true;
     }
     // Only the session owner may write its own workspace: a write beside it leaves its revision behind.
-    if (!owned || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
+    if ((!owned && generation !== undefined) || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
     await guidedSession.flush();
     return true;
   };
 
   const applyWorkspace = async (info: WorkspaceInfo, epoch: number) => {
     const currentSwitch = () => mounted.current && epoch === workspaceEpoch.current;
-    if (!currentSwitch()) return;
     if (workspacePath.current !== info.path || workspace?.generation !== info.generation) clearProjectCache(api);
     setWorkspaceSaved(false);
-    scanGeneration.current += 1;
+    replaceScan(false);
     // A retried first load still in flight read the folder this one replaces.
     if (!loaded.current) loadRound.current += 1;
     workspacePath.current = info.path;
@@ -1362,8 +1362,8 @@ function GuidedSetupBody({
     if (!currentSwitch()) return;
     setWorkspaceSaved(true);
     onWorkspaceChanged?.(info);
-    // The keyed workbench reloads the destination itself after dispatch.
-    if (!currentSwitch()) return;
+    // The legacy workbench reloads its session locally, without dispatching workspaceChanged.
+    if (!currentSwitch() || (workspaceHandoff && info.generation === undefined)) return;
     setPresetRound(previous => previous + 1);
     await Promise.all([
       scanRegistry(info.path),
@@ -1391,15 +1391,17 @@ function GuidedSetupBody({
     setWorkspaceFeedback(null);
     if (guidedSession) await guidedSession.flush();
     if (!mounted.current || epoch !== workspaceEpoch.current) return;
+    let info: WorkspaceInfo;
     if (action === 'create') {
       if (!createSource || !canCreate || !api.createWorkspace) return;
-      await applyWorkspace(await api.createWorkspace(path, createSource), epoch);
+      info = await api.createWorkspace(path, createSource);
     } else if (action === 'browse' && api.browseWorkspace) {
       const picked = await api.browseWorkspace();
-      if (!picked.cancelled) await applyWorkspace(picked.workspace, epoch);
-    } else {
-      await applyWorkspace(await api.selectWorkspace(path), epoch);
-    }
+      if (picked.cancelled) return;
+      info = picked.workspace;
+    } else info = await api.selectWorkspace(path);
+    // A completed selection takes ownership back from checks started while the picker was open.
+    if (mounted.current && epoch === workspaceEpoch.current) await run(action, () => applyWorkspace(info, epoch));
   });
 
   const initGit = () => run('git', async () => {
@@ -1642,13 +1644,25 @@ function GuidedSetupBody({
       {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
     </div>
   );
-  const workspaceBusyLabel = busy === 'browse'
-    ? copy.browsing
-    : busy === 'workspace' || busy === 'create'
-      ? copy.switchingFolder
-      : busy === 'git'
-        ? copy.initializingGit
-        : null;
+  const workspaceLabels: Record<string, string> = {
+    browse: copy.browsing, workspace: copy.switchingFolder, create: copy.switchingFolder, git: copy.initializingGit,
+  };
+  const workspaceBusyLabel = busy && workspaceLabels[busy];
+  const editPath = (value: string) => {
+    setCreateError(null);
+    setPathInput(value);
+  };
+  const gitLabel = historyState === 'no-commits'
+    ? (busy === 'git' ? copy.creatingFirstCommit : copy.createFirstCommit)
+    : (busy === 'git' ? copy.initializingGit : copy.initGit);
+  const folderButton = (label: string, click: () => void, target?: 'workspace' | 'open' | 'git' | 'presets', disabled = false) => (
+    <button type="button" data-guided-apply-worktree-presets={target === 'presets' ? 'true' : undefined}
+      className={target === 'workspace' || target === 'git' ? 'guided-setup__button guided-setup__button--primary' : 'guided-setup__button'}
+      data-primary={target && primaryTarget === target ? 'true' : undefined}
+      disabled={isBusy || sessionUnavailable || disabled} onClick={click}>
+      {label}
+    </button>
+  );
   const wtCopy = MESSAGES[locale].projectDefaults.worktreePresets;
   const candidates = worktreePresets?.candidates;
   const hasUnappliedWorktreeCandidates = hasPresetSuggestions(worktreePresets);
@@ -1660,22 +1674,9 @@ function GuidedSetupBody({
       {!providersOnly && <section className="guided-setup__card">
         <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
           <h3 className="guided-setup__title">{copy.currentFolder}</h3>
-          <button
-            type="button"
-            className="guided-setup__button guided-setup__button--primary"
-            data-primary={primaryTarget === 'workspace' ? 'true' : undefined}
-            disabled={isBusy || sessionUnavailable}
-            onClick={() => void selectFolder(api.browseWorkspace ? 'browse' : 'workspace')}
-          >
-            {busy === 'browse' ? copy.browsing : copy.pickFolder}
-          </button>
-          {createSource && (
-            <button type="button" className="guided-setup__button"
-              disabled={isBusy || sessionUnavailable || !canCreate}
-              onClick={() => void selectFolder('create')}>
-              {MESSAGES[locale].unattended.create}
-            </button>
-          )}
+          {folderButton(busy === 'browse' ? copy.browsing : copy.pickFolder,
+            () => void selectFolder(api.browseWorkspace ? 'browse' : 'workspace'), 'workspace')}
+          {createSource && folderButton(MESSAGES[locale].unattended.create, () => void selectFolder('create'), undefined, !canCreate)}
         </div>
         {createSource && <p className="guided-setup__path">
           <strong>{MESSAGES[locale].unattended.create}</strong> · {MESSAGES[locale].unattended.createHint}
@@ -1687,40 +1688,17 @@ function GuidedSetupBody({
             disabled={busy === 'create'}
             aria-label={copy.currentFolder}
             placeholder={copy.pathPlaceholder}
-            onChange={(event) => {
-              setCreateError(null);
-              setPathInput(event.target.value);
-            }}
+            onChange={event => editPath(event.target.value)}
             onKeyDown={(event) => {
               if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Enter' && !isBusy && !sessionUnavailable && pathInput.trim() !== '') {
+              if (event.key === 'Enter' && !isBusy && !sessionUnavailable && path) {
                 event.preventDefault();
                 void selectFolder();
               }
             }}
           />
-          {pathPending ? (
-            <button
-              type="button"
-              className="guided-setup__button"
-              disabled={isBusy || sessionUnavailable}
-              onClick={() => {
-                setCreateError(null);
-                setPathInput(workspace.path);
-              }}
-            >
-              {copy.resetPath}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="guided-setup__button"
-            data-primary={primaryTarget === 'open' ? 'true' : undefined}
-            disabled={isBusy || sessionUnavailable || pathInput.trim() === ''}
-            onClick={() => void selectFolder()}
-          >
-            {busy === 'workspace' ? copy.switchingFolder : copy.applyPath}
-          </button>
+          {pathPending && folderButton(copy.resetPath, () => editPath(workspace.path))}
+          {folderButton(busy === 'workspace' ? copy.switchingFolder : copy.applyPath, () => void selectFolder(), 'open', !path)}
         </div>
         {createError && <p className="guided-setup__error" role="alert">{createError}</p>}
         {pathNote && !workspaceBusyLabel ? <p className="guided-setup__git" data-git={false} role="status">{pathNote}</p> : null}
@@ -1736,30 +1714,13 @@ function GuidedSetupBody({
             {historyState === 'ready' ? copy.gitReady : historyState === 'no-commits' ? copy.firstCommitMissing : copy.gitMissing}
           </p>
         ) : null}
-        {needsGit ? (
-          <button type="button" className="guided-setup__button guided-setup__button--primary"
-            data-primary={primaryTarget === 'git' ? 'true' : undefined} disabled={isBusy || sessionUnavailable || pathPending}
-            onClick={() => void initGit()}>
-            {historyState === 'no-commits'
-              ? (busy === 'git' ? copy.creatingFirstCommit : copy.createFirstCommit)
-              : (busy === 'git' ? copy.initializingGit : copy.initGit)}
-          </button>
-        ) : null}
+        {needsGit && folderButton(gitLabel, () => void initGit(), 'git', pathPending)}
         {showWorktreePresetsCard ? (
           <div className="guided-setup__presets" data-guided-worktree-presets="true">
             <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
               <span className="guided-setup__role-label">{wtCopy.title}</span>
-              {hasUnappliedWorktreeCandidates && typeof api.updateWorktreePresets === 'function' ? (
-                <button
-                  type="button"
-                  className="guided-setup__button"
-                  data-guided-apply-worktree-presets="true"
-                  disabled={isBusy || sessionUnavailable || pathPending}
-                  onClick={() => void applyRecommendedWorktreePresets()}
-                >
-                  {wtCopy.applyRecommended}
-                </button>
-              ) : null}
+              {hasUnappliedWorktreeCandidates && typeof api.updateWorktreePresets === 'function' &&
+                folderButton(wtCopy.applyRecommended, () => void applyRecommendedWorktreePresets(), 'presets', pathPending)}
             </div>
             {candidates && (candidates.shared_dirs.length || candidates.copy_files.length) ? (
               <p className="guided-setup__reason">

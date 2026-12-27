@@ -1296,6 +1296,10 @@ describe('GuidedWorkbench live interactions', () => {
   const capsule = () => find((node) => node.type === ReadinessCapsule);
   const wizard = () => find((node) => node.type === GuidedSetupStep);
   const sheet = () => find((node) => node.type === Sheet);
+  function expectWizardHidden() {
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
+  }
   const brainstorm = () => find((node) => node.type === GuidedBrainstormStep);
   const shownStep = () => body().props['data-step'];
   const sharedLaunchResult = () => {
@@ -1336,8 +1340,7 @@ describe('GuidedWorkbench live interactions', () => {
   test('a new session that is ready goes straight to Blueprint through the saved stage, without showing the wizard', async () => {
     await openStage('setup');
     expect(body().props['data-step']).toBe('setup');
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectWizardHidden();
     expect(wizard().props.autoContinue).toBe(false);
     expect(find((node) => node.props.role === 'status' && node.props.children === readinessCopy.checkingHint)).toBeTruthy();
     await report(readinessInput());
@@ -1348,8 +1351,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(stored.active_stage).toBe('blueprint');
     expect(body().props['data-step']).toBe('brainstorm');
     expect(wizard().props.autoContinue).toBe(false);
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectWizardHidden();
   });
 
   test('a retried first load that cannot read the profiles keeps waiting for the first-use consent', async () => {
@@ -1423,15 +1425,13 @@ describe('GuidedWorkbench live interactions', () => {
     await report(readinessInput({ workspace: { has_commits: false } }));
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
     expect(body().props['data-step']).toBe('live');
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectWizardHidden();
     await act(async () => { (capsule().props.onToggle as () => void)(); });
     expect(sheet().props.open).toBe(true);
     expect(body().props['data-step']).toBe('live');
     // Continue inside the wizard during a run only closes it.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); vi.advanceTimersByTime(500); });
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectWizardHidden();
     expect(body().props['data-step']).toBe('live');
     expect(stored.active_stage).toBe('build');
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
@@ -1441,16 +1441,14 @@ describe('GuidedWorkbench live interactions', () => {
     await openStage('blueprint');
     expect(body().props['data-step']).toBe('brainstorm');
     expect(brainstorm().props.launchBlock).toBeNull();
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectWizardHidden();
     await report(readinessInput({ workspace: { is_git_repo: false, branch: null, has_commits: false } }));
     expect(sheet().props.open).toBe(true);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.noGit);
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     expect(body().props['data-step']).toBe('brainstorm');
     await pressButton(readinessCopy.hide);
-    expect(sheet().props.open).toBe(false);
-    expect(wizard()).toBeTruthy();
+    expectWizardHidden();
     await act(async () => { (brainstorm().props.onOpenSetup as () => void)(); });
     expect(sheet().props.open).toBe(true);
     await report(readinessInput());
@@ -3550,6 +3548,23 @@ describe('entering Blueprint from a ready project', () => {
       await toggle();
     }
     expect([step(), drawer(container).open, writes()]).toEqual(['brainstorm', false, savingStage ? [stage] : [folder, stage]]);
+  });
+
+  test.each(['first', 'configured'])('a legacy folder reopens with its own consent (%s)', async next => {
+    const { api, client, profiles } = server();
+    api.getLineupProfiles.mockResolvedValueOnce({ profiles: [], last_used: null });
+    client.getGuidedSession = async () => ({ ...await api.getGuidedSession(), workspace: undefined });
+    const container = await mount(client, 'en');
+    if (next === 'first') profiles.last_used = null;
+    const info = { ...workspaceInfo, branch: 'main', path: '/next' };
+    api.getWorkspaceInfo.mockResolvedValue(info);
+    client.browseWorkspace = async () => ({ cancelled: false, path: info.path, workspace: info });
+    await click(container, MESSAGES.en.guided.setup.pickFolder);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(api.getLineupProfiles.mock.invocationCallOrder[1]).toBeLessThan(api.scanCliRegistry.mock.invocationCallOrder[1]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/next']]);
+    if (next === 'first') await click(container, firstUse.accept);
+    expect(api.saveGuidedSession.mock.calls.map(([patch]) => patch)).toEqual([{ workspace_path: '/next' }, stage]);
   });
 
   test.each([null, '/next'])('a failed stage stays with its project when opening another (saved path %s)', async path => {

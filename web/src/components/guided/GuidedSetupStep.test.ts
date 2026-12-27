@@ -731,23 +731,18 @@ const typePath = (screen: Screen, value: string) => act(async () => {
 });
 
 describe('GuidedSetupStep interactions', () => {
-  test('keeps cards expanded with no ready CLI, and shows no role lineup table', async () => {
-    const { screen } = await openSetup(['missing', 'installed_unauthenticated']);
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
-    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
-    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
-  });
-
-  test('one ready CLI collapses cards, opens on demand and can collapse again', async () => {
-    const { screen } = await openSetup(['missing', 'ready']);
-    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
-    await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
-    await screen.click(screen.button(MESSAGES.en.glossary.close));
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
+  test.each([false, true])('collapses cards only with a ready CLI (%s), never showing the role table', async ready => {
+    const { screen } = await openSetup(['missing', ready ? 'ready' : 'installed_unauthenticated']);
+    const visible = (name: string) => Boolean(screen.container.find('*', node => node.className === name));
+    expect(visible('cli-summary-bar')).toBe(ready);
+    expect(visible('guided-setup__drivers')).toBe(!ready);
+    expect(screen.container.find('*', node => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
+    if (ready) {
+      await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
+      expect(visible('guided-setup__drivers')).toBe(true);
+      await screen.click(screen.button(MESSAGES.en.glossary.close));
+      expect(visible('guided-setup__drivers')).toBe(false);
+    }
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
   });
 
@@ -1365,7 +1360,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   const channelText = (screen: Screen, part: 'models' | 'window') => byAttr(screen, `data-channel-${part}`, 'claude_sub')?.textContent;
 
   const failRegistry = (api: SetupClient) => api.getCliRegistry.mockRejectedValueOnce(new Error('Registry unavailable'));
-  test.each(['resolve', 'reject', 'retry', 'prereq', 'GET resolve', 'GET reject'])('a superseded install scan cannot undo readiness (%s)', async outcome => {
+  test.each(['resolve', 'reject', 'retry', 'prereq', 'GET resolve', 'GET reject', 'GET failure'])('a superseded install scan cannot undo readiness (%s)', async outcome => {
     const prereq = outcome === 'prereq';
     const guidedSession = parentSession();
     const { api, screen, reports } = await mountReporting(prereq ? prereqApi() : undefined, { guidedSession });
@@ -1376,24 +1371,26 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const latest = scanResponse(['ready', 'ready']);
     api.scanCliRegistry.mockResolvedValueOnce(latest);
     const rescan = () => screen.button(MESSAGES.en.guided.setup.rescan);
+    const retry = outcome === 'retry' || outcome === 'GET failure';
+    const info = deferNext<WorkspaceInfo>(api.getWorkspaceInfo);
+    const { stale } = await startCheck(reports.at(-1)!);
     if (install) {
-      const info = deferNext<WorkspaceInfo>(api.getWorkspaceInfo);
-      const { stale } = await startCheck(reports.at(-1)!);
       await act(async () => install.resolve(installResult()));
       expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-      await act(async () => {
-        info.resolve(repo);
-        expect((await stale)?.scan).toEqual(latest.scan);
-      });
-    } else if (outcome === 'retry') {
-      api.getWorkspaceInfo.mockRejectedValueOnce(new Error('offline'));
-      expect(await act(reports.at(-1)!.recheck)).toBeNull();
+    }
+    const result = await act(async () => {
+      if (retry) info.reject(new Error('offline'));
+      else info.resolve(repo);
+      return stale;
+    });
+    if (retry) {
+      expect(result).toBeNull();
       await screen.rerender({ retryCheck: reports.at(-1)!.recheck });
       expect(propsOf(rescan()).disabled).toBe(false);
       await screen.click(rescan());
       expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(3);
       await screen.rerender({});
-    } else await act(reports.at(-1)!.recheck);
+    } else expect(result?.scan).toEqual(latest.scan);
     if (prereq) await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
     expect(reports.at(-1)!.checking).toBe(false);
     const proceed = screen.button(MESSAGES.en.guided.setup.useLineup);
@@ -1551,6 +1548,33 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(propsOf(pathField(screen)).value).toBe('/typed');
     expect(api.selectWorkspace).not.toHaveBeenCalled();
     expect(screen.onReady).not.toHaveBeenCalled();
+  });
+
+  test.each(['success', 'failure', 'pending scan'])('legacy switch retires the previous GET: %s', async stage => {
+    const { client, calls } = sessionBackedApi();
+    const { screen, reports } = await mountReporting(client);
+    const browse = client.browseWorkspace.getMockImplementation()!;
+    const pick = deferNext<Awaited<ReturnType<typeof browse>>>(client.browseWorkspace);
+    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+    const old = deferNext<WorkspaceInfo>(client.getWorkspaceInfo);
+    const { stale } = await startCheck(reports.at(-1)!);
+    const scan = deferNext<CliRegistryScanResponse>(client.scanCliRegistry);
+    const next = scanResponse(['ready', 'ready']);
+    await act(async () => pick.resolve(await browse()));
+    if (stage !== 'pending scan') await act(async () => scan.resolve(next));
+    await act(async () => {
+      if (stage === 'failure') old.reject(new Error('Late failure'));
+      else old.resolve(repo);
+      expect(await stale).toBeUndefined();
+    });
+    expect(reports.at(-1)!.checking).toBe(stage === 'pending scan');
+    if (stage === 'pending scan') expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.browsing);
+    if (stage === 'pending scan') await act(async () => scan.resolve(next));
+    expect(calls).toEqual(['browse', 'save:/next:/next']);
+    expect(client.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/next']]);
+    expect(reports.at(-1)).toMatchObject({ checking: false, input: { workspace: { path: '/next' }, scan: next.scan } });
+    expect(propsOf(pathField(screen)).value).toBe('/next');
+    expect(screen.container.textContent).not.toContain('Late failure');
   });
 
   test.each(['folder', 'scan', 'unmount', 'switch failure', 'unmount failure'])('drops a replaced retry (%s)', async stage => {
