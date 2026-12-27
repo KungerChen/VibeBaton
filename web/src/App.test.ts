@@ -6,6 +6,8 @@ import { isTermLensOn, setTermLensOn } from './components/term/termStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
 import { GuidedWorkbench } from './components/guided';
 import { SETTINGS_COPY } from './components/settings/copy';
+// Loaded up front so that transforming the lazy settings page is not timed as part of the first test.
+import './components/settings/SettingsCentre';
 import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
 import { GlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import { RemoteLoginView, type RemoteLoginViewProps } from './components/guided/RemoteLoginView';
@@ -431,7 +433,7 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
         briefing: { window: 20, cursor: { event_id: 1, at: 10 }, has_attention: true, runs: [] },
       });
       case '/api/briefing/seen': return Response.json({ cursor: { event_id: 1, at: 10 }, run_id: null });
-      case '/api/workspace/info': return Response.json({ path: '/repo', generation: 1, workspace_key: 'snapkey' });
+      case '/api/workspace/info?identity=key': return Response.json({ path: '/repo', generation: 1, workspace_key: 'snapkey' });
       default:
         return String(path).startsWith('/api/runs/run-1')
           ? Response.json({ run: { id: 'run-1', status: 'WAITING_HUMAN' }, milestones: [], tasks: [], events: [] })

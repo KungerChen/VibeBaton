@@ -171,7 +171,8 @@ describe('AssistantApiClient', () => {
       .mockResolvedValueOnce(Response.json(replay))
       .mockResolvedValueOnce(Response.json(refreshed))
       .mockResolvedValueOnce(Response.json({ status: 'dismissed' }))
-      .mockResolvedValueOnce(Response.json(details));
+      .mockResolvedValueOnce(Response.json(details))
+      .mockResolvedValueOnce(Response.json(workspace));
     const client = new AssistantApiClient(fetch);
 
     await expect(client.confirmCard(card.cardId)).resolves.toEqual({ ok: true, data: executed });
@@ -182,11 +183,12 @@ describe('AssistantApiClient', () => {
     } });
     await expect(client.dismissCard(card.cardId)).resolves.toEqual({ ok: true, data: { status: 'dismissed' } });
     await expect(client.fetchWorkspaceInfo()).resolves.toEqual(details);
+    await expect(client.fetchWorkspaceInfo('key')).resolves.toEqual(workspace);
     const url = '/api/assistant/cards/card%2Fwith%20space';
     expect(fetch.mock.calls).toEqual([
       [`${url}/confirm`, { method: 'POST' }], [`${url}/confirm`, { method: 'POST' }], [`${url}/confirm`, { method: 'POST' }],
       [`${url}/refresh`, { method: 'POST' }], [`${url}/dismiss`, { method: 'POST' }],
-      ['/api/workspace/info', { method: 'GET' }],
+      ['/api/workspace/info', { method: 'GET' }], ['/api/workspace/info?identity=key', { method: 'GET' }],
     ]);
   });
 

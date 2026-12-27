@@ -942,13 +942,13 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     const before = state.currentWorkspace;
     const read = ++workspaceRead;
     update({ workspaceVerification: 'checking' });
-    void verify(source.fetchWorkspaceInfo.bind(source));
+    void verify();
     return result;
 
-    async function verify(fetchWorkspaceInfo: AssistantApiClient['fetchWorkspaceInfo']) {
+    async function verify() {
       let workspace: WorkspaceIdentity | null;
       try {
-        workspace = await fetchWorkspaceInfo();
+        workspace = (await source.fetchWorkspaceInfo?.('key')) ?? null;
       } catch {
         workspace = null;
       }
