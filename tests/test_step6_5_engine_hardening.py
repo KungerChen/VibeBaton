@@ -387,3 +387,33 @@ class CleanWorktreesScriptTests(unittest.TestCase):
             archive_ref = applied["removed_worktrees"][0]["archive_ref"]
             self.assertEqual(git_ops._run_git(repo, ["show-ref", "--verify", "--quiet", archive_ref], check=False).returncode, 0)
 
+    def test_read_db_blocks_handles_malformed_state_json(self):
+        import importlib.util
+        import sqlite3
+
+        spec = importlib.util.spec_from_file_location(
+            "clean_worktrees", Path(__file__).resolve().parents[1] / "scripts" / "clean_worktrees.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "state.sqlite"
+            conn = sqlite3.connect(db_path)
+            with conn:
+                conn.execute("CREATE TABLE review_repair_state (run_id TEXT, node_kind TEXT, target_id TEXT, state_json TEXT)")
+                rows = [
+                    ("run-null", "task", "T1", None),
+                    ("run-bad-json", "task", "T1", "{not-json"),
+                    ("run-list", "task", "T1", "[]"),
+                    ("run-json-null", "task", "T1", "null"),
+                    ("run-deep", "task", "T1", "[" * 1500 + "]" * 1500),
+                    ("run-clean", "task", "T1", '{"pending": false}'),
+                ]
+                conn.executemany("INSERT INTO review_repair_state VALUES (?, ?, ?, ?)", rows)
+            conn.close()
+
+            blocked_runs, _, unreadable = mod._read_db_blocks(db_path)
+            self.assertFalse(unreadable)
+            self.assertEqual(blocked_runs, {"run-null", "run-bad-json", "run-list", "run-json-null", "run-deep"})
+

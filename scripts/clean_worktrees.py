@@ -99,7 +99,10 @@ def _read_db_blocks(db_path: Path) -> tuple[set[str], set[str], bool]:
                 for r in conn.execute("SELECT run_id, node_kind, target_id, state_json FROM review_repair_state").fetchall():
                     try:
                         st = json.loads(r["state_json"])
-                    except ValueError:
+                    except (ValueError, TypeError, RecursionError):
+                        blocked_runs.add(r["run_id"])
+                        continue
+                    if not isinstance(st, dict):
                         blocked_runs.add(r["run_id"])
                         continue
                     node_passed = (r["run_id"], r["node_kind"], r["target_id"]) in passed_nodes

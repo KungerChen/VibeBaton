@@ -9,6 +9,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = {
@@ -106,13 +107,22 @@ class RepairDistributionTests(unittest.TestCase):
         build.mkdir()
         for directory in ("src", "presets", "prompts", "scripts"):
             shutil.copytree(ROOT / directory, build / directory, ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
-        for name in ("pyproject.toml", "LICENSE", "README.md", "baton.example.toml"):
+        for name in ("pyproject.toml", "LICENSE", "README.md", "baton.example.toml", "conftest.py"):
             shutil.copy2(ROOT / name, build / name)
-        run("-c", "from setuptools.build_meta import build_wheel; build_wheel('dist')", cwd=build)
+        build_proc = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", "from setuptools.build_meta import build_wheel; build_wheel('dist')"],
+            cwd=build, env=env, capture_output=True, text=True, errors="replace",
+        )
+        self.assertEqual(build_proc.returncode, 0, f"{build_proc.stdout}\n{build_proc.stderr}")
+        self.assertNotIn("SetuptoolsDeprecationWarning", build_proc.stderr)
         wheel, = (build / "dist").glob("vibebaton-*.whl")
+        with zipfile.ZipFile(wheel) as zf:
+            names = zf.namelist()
+        self.assertFalse(any(n.endswith("conftest.py") for n in names), f"conftest.py bundled in wheel: {names}")
         target = tmp / "installed"
         run("-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-index",
             "--no-deps", "--no-cache-dir", "--no-compile", "--target", target, wheel)
+        self.assertFalse((target / "vibebaton/_assets/conftest.py").exists())
 
         scripts = target / "vibebaton/_assets/scripts"
         self.assertIn("--standalone", run("-S", scripts / "run_wsl_regression.py", "--standalone", "--help"))
