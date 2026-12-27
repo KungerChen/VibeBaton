@@ -287,18 +287,18 @@ function useOverviewEvents(runId: string, events: RunSnapshot['events'], client?
     if (seen.client !== client || seen.runId !== runId || missesOverviewEvents(seen.events, events)) source = {};
     setSeen({ client, runId, events, source });
   }
-  const [history, setHistory] = useState<{ source: object; events: RunSnapshot['events'] }>();
+  const [history, setHistory] = useState<{ source: object; events?: RunSnapshot['events'] }>();
   useEffect(() => {
     if (!useFullHistory || !client?.getRun) return;
     let active = true;
-    // An older service, or a client with only getRun, answers with the whole history.
-    void (client.getRunOverviewEvents?.(runId) ?? client.getRun(runId)).catch(() => ({ events })).then((run) => {
-      if (active) setHistory({ source, events: run.events.filter(isOverviewEvent) });
+    // An older service, or a client with only getRun, answers with the whole history. A failed read stores no events.
+    void (client.getRunOverviewEvents?.(runId) ?? client.getRun(runId)).catch(() => undefined).then((run) => {
+      if (active) setHistory({ source, events: run?.events.filter(isOverviewEvent) });
     });
     return () => { active = false; };
   }, [client, runId, source, useFullHistory]);
   if (!useFullHistory) return events;
-  return history?.source === source ? history.events : undefined;
+  return history?.source === source ? history.events ?? events : undefined;
 }
 
 function readPlanCheck(events: RunSnapshot['events']) {
