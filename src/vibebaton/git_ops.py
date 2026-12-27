@@ -724,12 +724,12 @@ def _integrate_commits(repo: Path, base_ref: str, result_sha: str, worktree_root
             if removed.returncode != 0:
                 # A failed add may still have registered a worktree. Do not
                 # report success if removal left that registration behind.
-                entries = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0")
+                records = _list_worktree_records(repo)
                 target = os.path.normcase(os.path.realpath(worktree))
                 if any(
-                    entry.startswith("worktree ")
-                    and os.path.normcase(os.path.realpath(entry[len("worktree "):])) == target
-                    for entry in entries
+                    fields and fields[0].startswith("worktree ")
+                    and os.path.normcase(os.path.realpath(fields[0][len("worktree "):])) == target
+                    for fields in records
                 ):
                     detail = removed.stderr.strip() or removed.stdout.strip()
                     raise GitError(f"Could not remove integration worktree '{worktree}': {detail}")
@@ -945,6 +945,138 @@ def _read_head_live(git_dir: Path, common: Path) -> tuple[str | None, str | None
             if target_val and _FULL_SHA_RE.fullmatch(target_val):
                 return target_val, target_ref
     return None, None
+
+
+_BARE_OR_WORKTREE_CONFIG_RE = re.compile(
+    r"(?im)^[ \t]*(?:bare[ \t]*=(?![ \t]*(?:false|0|no|off)(?:[ \t]*$|[ \t]*[#;]))|worktree[ \t]*=)"
+)
+
+
+def _list_worktree_records_fast(repo: Path) -> list[list[str]] | None:
+    if _is_link_or_reparse(repo):
+        return None
+    dirs = _resolve_git_dirs_fast(repo)
+    if dirs is None:
+        return None
+    _, common = dirs
+    if os.path.lexists(common / "reftable") or common.name != ".git" or _is_link_or_reparse(common):
+        return None
+    config_file = common / "config"
+    if _is_link_or_reparse(config_file):
+        return None
+    try:
+        cfg_text = config_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if _BARE_OR_WORKTREE_CONFIG_RE.search(cfg_text):
+        return None
+    main_root = common.parent
+    if _is_link_or_reparse(main_root) or not main_root.is_dir():
+        return None
+    main_head_sha, main_sym_ref = _read_head_live(common, common)
+    if main_head_sha is None or main_sym_ref is None:
+        return None
+    if main_sym_ref != "HEAD" and not main_sym_ref.startswith("refs/heads/"):
+        return None
+    records: list[list[str]] = [[
+        f"worktree {main_root.as_posix()}",
+        f"HEAD {main_head_sha}",
+        "detached" if main_sym_ref == "HEAD" else f"branch {main_sym_ref}",
+    ]]
+    worktrees_dir = common / "worktrees"
+    try:
+        has_worktrees_dir = os.path.lexists(worktrees_dir)
+    except OSError:
+        return None
+    if not has_worktrees_dir:
+        return records
+    if _is_link_or_reparse(worktrees_dir) or not worktrees_dir.is_dir():
+        return None
+    try:
+        wt_admins = sorted(worktrees_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return None
+    for wt_admin in wt_admins:
+        if _is_link_or_reparse(wt_admin) or not wt_admin.is_dir():
+            return None
+        gitdir_file = wt_admin / "gitdir"
+        if _is_link_or_reparse(gitdir_file):
+            return None
+        try:
+            st_gd = os.lstat(gitdir_file)
+            if not stat.S_ISREG(st_gd.st_mode):
+                return None
+            raw_gitdir = gitdir_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            return None
+        if not raw_gitdir or "\0" in raw_gitdir or "\n" in raw_gitdir or "\r" in raw_gitdir:
+            return None
+        gitdir_path = Path(raw_gitdir)
+        if not gitdir_path.is_absolute() or gitdir_path.name != ".git":
+            return None
+        wt_root = gitdir_path.parent
+        if (
+            _is_link_or_reparse(wt_root)
+            or not wt_root.is_dir()
+            or _is_link_or_reparse(gitdir_path)
+            or not gitdir_path.is_file()
+        ):
+            return None
+        try:
+            dot_git_lines = gitdir_path.read_text(encoding="utf-8").splitlines()
+            if len(dot_git_lines) != 1 or not dot_git_lines[0].startswith("gitdir:"):
+                return None
+            back_str = dot_git_lines[0][len("gitdir:"):].strip()
+            if not back_str:
+                return None
+            back_path = Path(back_str)
+            if not back_path.is_absolute():
+                back_path = wt_root / back_path
+            if back_path.resolve() != wt_admin.resolve():
+                return None
+        except (OSError, UnicodeError):
+            return None
+        wt_head_sha, wt_sym_ref = _read_head_live(wt_admin, common)
+        if wt_head_sha is None or wt_sym_ref is None:
+            return None
+        if wt_sym_ref != "HEAD" and not wt_sym_ref.startswith("refs/heads/"):
+            return None
+        fields = [
+            f"worktree {wt_root.as_posix()}",
+            f"HEAD {wt_head_sha}",
+            "detached" if wt_sym_ref == "HEAD" else f"branch {wt_sym_ref}",
+        ]
+        locked_file = wt_admin / "locked"
+        try:
+            has_locked = os.path.lexists(locked_file)
+        except OSError:
+            return None
+        if has_locked:
+            if _is_link_or_reparse(locked_file):
+                return None
+            try:
+                st_lk = os.lstat(locked_file)
+                if not stat.S_ISREG(st_lk.st_mode):
+                    return None
+                reason = locked_file.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeError):
+                return None
+            if "\0" in reason or "\n" in reason or "\r" in reason:
+                return None
+            fields.append(f"locked {reason}" if reason else "locked")
+        records.append(fields)
+    return records
+
+
+def _list_worktree_records(repo: Path) -> list[list[str]]:
+    fast = _list_worktree_records_fast(repo)
+    if fast is not None:
+        return fast
+    return [
+        record.split("\0")
+        for record in _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+        if record
+    ]
 
 
 def _preset_meta_path(worktree_dir: Path) -> Path | None:
@@ -1854,11 +1986,10 @@ def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = No
     worktree_dir = worktree_dir.absolute()
     if worktree_dir != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
         raise GitError(f"Refusing redirected worktree path '{worktree_dir}'")
-    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+    records = _list_worktree_records(repo)
     # Git lists the main worktree first. Only a registered linked checkout is disposable.
     expected = expected_branch or branch_name
-    for record in records[1:]:
-        path, *fields = record.split("\0")
+    for path, *fields in records[1:]:
         if path.startswith("worktree ") and Path(path[9:]) == worktree_dir:
             if expected and f"branch refs/heads/{expected}" not in fields and not (allow_detached and "detached" in fields):
                 raise GitError(f"Worktree '{worktree_dir}' is not on expected branch '{expected}'")
@@ -2286,8 +2417,8 @@ def _check_merge_refs(repo: Path, source: str, target: str) -> None:
 
 def _require_free_target(repo: Path, target: str) -> None:
     # A source checkout cannot see another worktree's HEAD via symbolic-ref.
-    fields = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0")
-    if "branch " + target in fields:
+    target_field = "branch " + target
+    if any(target_field in fields for fields in _list_worktree_records(repo)):
         raise GitError(f"Target branch '{target}' is currently checked out in a worktree")
 
 
@@ -2331,8 +2462,7 @@ def merge_pending(repo: Path, intent: MergeIntent) -> bool:
 
 def release_milestone_branch(repo: Path, branch: str) -> None:
     """An engine that died during the final merge left its checkout on the milestone branch. Give it its own back."""
-    for record in _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0"):
-        root, *fields = record.split("\0")
+    for root, *fields in _list_worktree_records(repo):
         checkout = Path(root.removeprefix("worktree "))
         if f"branch refs/heads/{branch}" in fields and checkout.name.startswith("_ms_"):
             if checkout.is_dir():
@@ -2403,9 +2533,7 @@ def read_merge_facts(repo: Path, intent: MergeIntent, *, allow_descendant: bool 
 
 def _pinned_checkout(repo: Path, source: str, sha: str) -> Path | None:
     """Older callers pass the main repo, with the source in a separate checkout."""
-    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
-    for record in records:
-        root, *fields = record.split("\0")
+    for root, *fields in _list_worktree_records(repo):
         if f"branch {source}" in fields:
             checkout = Path(root.removeprefix("worktree "))
             if (f"HEAD {sha}" not in fields or _repair_dirty(checkout)
@@ -3034,20 +3162,8 @@ def release_candidate_ref(repo: Path, candidate: Candidate) -> Literal["released
     return "moved" if deleted.returncode else "released"
 
 
-def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
-                             candidates: Iterable[Candidate]) -> bool:
-    """True when the task checkout and branch hold nothing beyond sealed candidates.
-
-    Only then may create_worktree reset the branch or the task cleanup remove the checkout.
-    Unregistered, redirected, dirty or unsealed content is left for a human takeover.
-    """
-    sealed = set()
-    for candidate in candidates:
-        try:
-            check_candidate_ref(repo, candidate)
-        except CandidateRefError:
-            continue
-        sealed.add(candidate.candidate_sha)
+def _candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
+                              sealed: set[str]) -> bool:
     ref = "refs/heads/" + branch_name
     if _branch_exists(repo, branch_name) and resolve_ref_sha(repo, ref) not in sealed:
         return False
@@ -3056,9 +3172,7 @@ def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
         return True
     if worktree_dir != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
         return False
-    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
-    for record in records[1:]:
-        path, *fields = record.split("\0")
+    for path, *fields in _list_worktree_records(repo)[1:]:
         if path.startswith("worktree ") and Path(path[9:]) == worktree_dir:
             if "branch " + ref not in fields:
                 return False
@@ -3074,19 +3188,34 @@ def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
         return False  # hidden index entries or modified presets are not provably sealed
 
 
+def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
+                             candidates: Iterable[Candidate]) -> bool:
+    """True when the task checkout and branch hold nothing beyond sealed candidates.
+
+    Only then may create_worktree reset the branch or the task cleanup remove the checkout.
+    Unregistered, redirected, dirty or unsealed content is left for a human takeover.
+    """
+    sealed = set()
+    for candidate in candidates:
+        try:
+            check_candidate_ref(repo, candidate)
+        except CandidateRefError:
+            continue
+        sealed.add(candidate.candidate_sha)
+    return _candidate_checkout_owned(repo, worktree_dir, branch_name, sealed)
+
+
 def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate: Candidate,
                                settings: WorktreeSettings | None = None) -> None:
     """Reattach a verified candidate without resetting a branch or replacing an existing directory."""
     check_candidate_ref(repo, candidate)
     if (workdir.absolute() != workdir.resolve() or _is_link_or_reparse(workdir)
-            or not candidate_checkout_owned(repo, workdir, branch, (candidate,))):
+            or not _candidate_checkout_owned(repo, workdir, branch, {candidate.candidate_sha})):
         raise GitError("Unowned or changed recovery checkout")
     if not workdir.exists():
         # Git keeps a registration after a directory disappears. Remove only this
         # missing, unlocked checkout, preserving the branch and every other worktree.
-        records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
-        for record in records[1:]:
-            path, *fields = record.split("\0")
+        for path, *fields in _list_worktree_records(repo)[1:]:
             if path.startswith("worktree ") and Path(path[9:]) == workdir.absolute():
                 if ("branch refs/heads/" + branch not in fields or "HEAD " + candidate.candidate_sha not in fields
                         or any(s == "locked" or s.startswith("locked ") for s in fields)
@@ -3248,8 +3377,20 @@ def collect_repair_delta(repo: Path, baseline: RepairBaseline, candidate: Candid
 
 def writer_snapshot(repo: Path) -> tuple[str, str, str, str, tuple[str, ...]]:
     """Track HEAD, its attachment, index and working files independently across a failed call."""
-    head = resolve_ref_sha(repo, "HEAD")
-    branch = _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+    head: str | None = None
+    branch: str | None = None
+    dirs = _resolve_git_dirs_fast(repo) if not _is_link_or_reparse(repo) else None
+    if dirs is not None and not os.path.lexists(dirs[1] / "reftable"):
+        live_sha, live_ref = _read_head_live(dirs[0], dirs[1])
+        if live_sha and live_ref and _is_verified_commit(dirs[1], live_sha):
+            head, branch = live_sha, live_ref
+    if head is None or branch is None:
+        lines = _run_git(repo, ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"]).stdout.splitlines()
+        if len(lines) != 2:
+            raise GitError("Could not read HEAD snapshot")
+        head, branch = lines[0].strip(), lines[1].strip()
+        if dirs is not None:
+            _record_verified_commit(dirs[1], head)
     index = _run_git(repo, ["write-tree"]).stdout.strip()
     dirty = _repair_dirty(repo)
     digest = hashlib.sha256()
@@ -3320,9 +3461,9 @@ def commit_repair_changes(repo: Path, message: str, scope: RepairScope, receipt:
         raise GitError("Repair HEAD or index changed before staging")
     if dirty:
         _run_git(repo, ["add", "-A", "-f"], paths=dirty)
-    if (_run_git(repo, ["write-tree"]).stdout.strip() != tree or _repair_dirty(repo)
-            or resolve_ref_sha(repo, "HEAD") != head):
-        raise GitError("Repair tree changed before commit")
+        if (_run_git(repo, ["write-tree"]).stdout.strip() != tree or _repair_dirty(repo)
+                or resolve_ref_sha(repo, "HEAD") != head):
+            raise GitError("Repair tree changed before commit")
     if _run_git(repo, ["rev-parse", head + "^{tree}"]).stdout.strip() != tree:
         _run_git(repo, ["commit", "-m", message])
         committed = resolve_ref_sha(repo, "HEAD")
