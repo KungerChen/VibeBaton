@@ -32,6 +32,10 @@
 }
 
 @media (max-width: 375px) {
+  .diagnosis-defaults__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .diagnosis-defaults__actions {
     flex-direction: column;
   }
