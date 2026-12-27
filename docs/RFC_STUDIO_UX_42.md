@@ -6,7 +6,7 @@
 
 ## 约束
 
-仅改 scene_mode.py 的推荐筛选与 test_scene_mode.py。沿用 RFC-004、HTTP-007、TEST-009，全部合成数据，禁止更改型号线规则、有效性、就绪、版本和排名规则、服务商次序、功能开关、用户配置和接口。体量相对 dcb7b8bc 生产与合计净增各 <=0，合并局部重复处理、测试准备，不挤行、不删除原验证。
+仅改 scene_mode.py 的推荐筛选与 test_scene_mode.py。沿用 RFC-004、HTTP-007、TEST-009，全部合成数据，禁止更改型号线规则、有效性、就绪、版本和排名规则、服务商次序、功能开关、用户配置和接口。体量相对 4b163b8a 生产与合计净增各 <=0，合并局部重复处理、测试准备，不挤行、不删除原验证。
 
 ### 并发与边界
 
@@ -23,6 +23,6 @@ python scripts/gen_studio_locations.py --check
 npm.cmd --prefix web run typecheck
 npm.cmd --prefix web test
 npm.cmd --prefix web run build -- --configLoader runner
-python scripts/size_budget.py --base dcb7b8bc --max-net-production 0 --max-net-total 0
+python scripts/size_budget.py --base 4b163b8a --max-net-production 0 --max-net-total 0
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
 ```
