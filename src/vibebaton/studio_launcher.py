@@ -699,6 +699,18 @@ def resolve_python_executable(install_root: Path, *, windowed: bool) -> Path:
 
 
 def _is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
+    if (
+        sys.platform == "win32" and host == "127.0.0.1"
+        and type(port) is int and 0 < port <= 65535
+        and hasattr(socket, "SO_EXCLUSIVEADDRUSE") and socket.has_ipv6
+    ):
+        # An IPv4-only bind can miss a dual-stack wildcard listener on Windows.
+        with suppress(OSError):
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                probe.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                probe.bind(("::", port))
+            return False
     try:
         with socket.create_connection((host, port), timeout=0.4):
             return True
@@ -945,13 +957,17 @@ def _spawn_studio_server(
             env=env,
             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
         )
+    return _spawn_logged(cmd, install_root, env, log_file)
+
+
+def _spawn_logged(cmd: list[str], root: Path, env: dict[str, str], log_file: Path) -> subprocess.Popen[Any]:
     log_file.parent.mkdir(parents=True, exist_ok=True)
-    log_handle = log_file.open("a", encoding="utf-8")
+    handle = log_file.open("a", encoding="utf-8")
     kwargs: dict[str, Any] = {
-        "cwd": str(install_root),
+        "cwd": str(root),
         "env": env,
         "stdin": subprocess.DEVNULL,
-        "stdout": log_handle,
+        "stdout": handle,
         "stderr": subprocess.STDOUT,
     }
     if sys.platform == "win32":
@@ -965,7 +981,7 @@ def _spawn_studio_server(
         return subprocess.Popen(cmd, **kwargs)
     finally:
         with suppress(OSError):
-            log_handle.close()
+            handle.close()
 
 
 def spawn_restart_launcher(
@@ -1000,27 +1016,7 @@ def spawn_restart_launcher(
     if show_console:
         cmd.append("--console")
     log_file = studio_log_path(cred)
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    handle = log_file.open("a", encoding="utf-8")
-    kwargs: dict[str, Any] = {
-        "cwd": str(root),
-        "env": _build_env(root),
-        "stdin": subprocess.DEVNULL,
-        "stdout": handle,
-        "stderr": subprocess.STDOUT,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        )
-    else:
-        kwargs["start_new_session"] = True
-    try:
-        subprocess.Popen(cmd, **kwargs)
-    finally:
-        with suppress(OSError):
-            handle.close()
+    _spawn_logged(cmd, root, _build_env(root), log_file)
 
 
 class _SplashState:
