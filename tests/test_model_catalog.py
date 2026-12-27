@@ -1188,6 +1188,30 @@ class CorruptCatalogCacheTests(unittest.TestCase):
         close_spy3.assert_called_once()
         self.assertTrue(fp3.closed)
 
+    def test_safe_redirect_handler_closes_fp_and_fetch_json_uses_patched_urlopen(self) -> None:
+        handler = model_catalog._SafeRedirectHandler()
+        req = urllib.request.Request("https://example.invalid/models.json")
+        for bad_target in ("file:///etc/passwd", "ftp://example.invalid/x", "https:///no-host"):
+            fp = io.BytesIO(b"redirect")
+            with self.subTest(target=bad_target), self.assertRaises(ValueError):
+                handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
+            self.assertTrue(fp.closed)
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, _n: int = -1) -> bytes:
+                return b'{"data": []}'
+
+        with patch("vibebaton.model_catalog.urllib.request.urlopen", return_value=_FakeResp()) as mock_urlopen:
+            payload = model_catalog._fetch_json_request(req, 5.0, None)
+        self.assertEqual(payload, {"data": []})
+        mock_urlopen.assert_called_once_with(req, timeout=5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

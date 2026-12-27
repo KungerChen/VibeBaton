@@ -516,3 +516,12 @@ class TestPricing(unittest.TestCase):
             raw = pricing._fetch_pricing(f"  {url} \n", 5.0)
         self.assertEqual(raw, b"{}")
         self.assertEqual(seen, [url])
+
+    def test_safe_redirect_handler_closes_fp_on_disallowed_redirect(self) -> None:
+        handler = pricing._SafeRedirectHandler()
+        req = urllib.request.Request("https://example.invalid/pricing.json")
+        for bad_target in ("file:///etc/passwd", "ftp://example.invalid/x", "https:///no-host"):
+            fp = io.BytesIO(b"redirect")
+            with self.subTest(target=bad_target), self.assertRaises(ValueError):
+                handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
+            self.assertTrue(fp.closed)

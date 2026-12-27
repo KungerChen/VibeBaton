@@ -47,6 +47,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
         parts = urllib.parse.urlsplit(newurl)
         if parts.scheme not in ("http", "https") or not parts.hostname:
+            if fp is not None and hasattr(fp, "close"):
+                fp.close()
             raise ValueError("Pricing feed redirected to an unsupported URL scheme.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
