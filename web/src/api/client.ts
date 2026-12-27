@@ -2240,6 +2240,27 @@ export function runReportPath(id: string, locale?: 'en' | 'zh'): string {
   return `/api/runs/${encodeURIComponent(id)}/report${locale === 'zh' ? '?lang=zh' : ''}`;
 }
 
+async function withDeadline<T>(ms: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Request timed out'));
+    }, ms);
+  });
+  try {
+    return await Promise.race([request(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type HealthProbe =
+  | { kind: 'ok'; health: Record<string, unknown> }
+  | { kind: 'auth_required'; transportAllowed: boolean }
+  | null;
+
 export class BatonApiClient {
   mode: ApiMode = 'demo';
   health: Record<string, unknown> | null = null;
@@ -2301,65 +2322,54 @@ export class BatonApiClient {
     return client;
   }
 
-  private parseRemoteAuthInfo(raw: unknown): RemoteAuthHealthInfo | null {
-    if (!isRecord(raw) || typeof raw.enabled !== 'boolean') return null;
-    return {
+  private notify(listeners: Set<() => void>) {
+    for (const listener of listeners) {
+      try { listener(); } catch { /* ignore listener errors */ }
+    }
+  }
+
+  private publishHealth(probe: HealthProbe) {
+    this.authRequired = probe?.kind === 'auth_required';
+    this.transportAllowed = probe?.kind !== 'auth_required' || probe.transportAllowed;
+    this.health = probe?.kind === 'ok' ? probe.health : null;
+    const raw = this.health?.remote_auth;
+    if (!this.authRequired) this.remoteAuthInfo = isRecord(raw) && typeof raw.enabled === 'boolean' ? {
       enabled: raw.enabled,
       is_remote: raw.is_remote === true,
       allow_remote_finalize: raw.allow_remote_finalize === true,
       allow_remote_launch: raw.allow_remote_launch === true,
-    };
+    } : null;
+    this.notify(this.healthListeners);
+  }
+
+  private initEpoch = 0;
+  private healthEpoch = 0;
+  private appliedHealth = 0;
+  private readonly healthListeners = new Set<() => void>();
+
+  subscribeHealth(listener: () => void) {
+    this.healthListeners.add(listener);
+    return () => { this.healthListeners.delete(listener); };
   }
 
   async init(): Promise<ApiMode> {
-    this.authRequired = false;
+    const round = ++this.initEpoch;
+    const epoch = ++this.healthEpoch;
     this.desktopExchangeFailed = false;
-    this.transportAllowed = true;
-    this.remoteAuthInfo = null;
-    let redeemTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const code = takeDesktopCode(this.baseUrl);
-      if (code) {
-        const controller = new AbortController();
-        const deadline = new Promise<never>((_resolve, reject) => {
-          redeemTimeout = setTimeout(() => {
-            controller.abort();
-            reject(new Error('Desktop login timed out'));
-          }, 5000);
-        });
-        await Promise.race([this.desktopLogin(code, controller.signal), deadline]);
-      }
+      if (code) await withDeadline(5000, signal => this.desktopLogin(code, signal));
     } catch (err) {
       // Only a rejected code means it expired; back-off, timeouts and outages leave the plain login page.
-      if (err instanceof ApiError && err.status === 401) this.desktopExchangeFailed = true;
-    } finally {
-      clearTimeout(redeemTimeout);
+      if (round === this.initEpoch && err instanceof ApiError && err.status === 401) this.desktopExchangeFailed = true;
     }
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const controller = new AbortController();
-      const deadline = new Promise<null>((resolve) => {
-        timeout = setTimeout(() => {
-          controller.abort();
-          resolve(null);
-        }, 1500);
-      });
-      const probe = await Promise.race([this.probeHealthOutcome(controller.signal), deadline]);
-      if (probe && probe.kind === 'auth_required') {
-        this.authRequired = true;
-        this.transportAllowed = probe.transportAllowed;
-        this.health = null;
-        this.mode = 'local';
-        return this.mode;
-      }
-      this.health = probe && probe.kind === 'ok' ? probe.health : null;
-      this.remoteAuthInfo = this.health ? this.parseRemoteAuthInfo(this.health.remote_auth) : null;
-    } catch {
-      this.health = null;
-    } finally {
-      clearTimeout(timeout);
-    }
-    this.mode = this.health === null ? 'demo' : 'local';
+    const probe = await withDeadline(1500, signal => this.probeHealthOutcome(signal)).catch(() => null);
+    // Quota probes may supersede health data, but cannot cancel an authentication lock.
+    if (round !== this.initEpoch || (epoch < this.appliedHealth && probe?.kind !== 'auth_required')) return this.mode;
+    if (!probe && this.authRequired) return this.mode;
+    this.appliedHealth = Math.max(this.appliedHealth, epoch);
+    this.mode = probe ? 'local' : 'demo';
+    this.publishHealth(probe);
     return this.mode;
   }
 
@@ -3463,7 +3473,8 @@ export class BatonApiClient {
     return `${this.baseUrl}${this.workspaceRequestPath('/api/runs/stream')}`;
   }
 
-  private parseQuotaRows(raw: unknown): ProviderQuotaEntry[] {
+  cachedQuotas(): ProviderQuotaEntry[] {
+    const raw = this.health?.quotas;
     if (!Array.isArray(raw)) return [];
     const parsed: ProviderQuotaEntry[] = [];
     for (const item of raw) {
@@ -3482,21 +3493,16 @@ export class BatonApiClient {
     return parsed;
   }
 
-  cachedQuotas(): ProviderQuotaEntry[] {
-    return this.parseQuotaRows(this.health?.quotas);
-  }
-
   async refreshQuotas(signal?: AbortSignal): Promise<ProviderQuotaEntry[]> {
-    if (this.mode === 'demo') return [];
-    const controller = signal ? null : new AbortController();
-    const effectiveSignal = signal ?? controller!.signal;
-    try {
-      const health = await this.probeHealth(effectiveSignal);
-      if (health) this.health = health;
-      return this.parseQuotaRows(health?.quotas);
-    } catch {
-      return [];
-    }
+    if (this.mode === 'demo' || this.authRequired) return [];
+    const epoch = ++this.healthEpoch;
+    const probe = await this.probeHealthOutcome(signal ?? new AbortController().signal).catch(() => null);
+    if (!probe || signal?.aborted || this.authRequired) return [];
+    if (epoch <= this.appliedHealth) return probe.kind === 'ok' ? this.cachedQuotas() : [];
+    this.appliedHealth = epoch;
+    this.publishHealth(probe);
+    if (this.authRequired) this.notify(this.authLostListeners);
+    return this.cachedQuotas();
   }
 
   async getRemoteSession(): Promise<RemoteAuthSessionStatus> {
@@ -3566,27 +3572,14 @@ export class BatonApiClient {
     return `${path}${path.includes('?') ? '&' : '?'}${query}`;
   }
 
-  private async probeHealthOutcome(signal: AbortSignal): Promise<
-    | { kind: 'ok'; health: Record<string, unknown> }
-    | { kind: 'auth_required'; transportAllowed: boolean }
-    | null
-  > {
+  private async probeHealthOutcome(signal: AbortSignal): Promise<HealthProbe> {
     const response = await this.fetchImpl(`${this.baseUrl}/api/health`, { method: 'GET', signal });
-    if (response.status === 401) {
-      const body: unknown = await response.json().catch(() => null);
-      if (isRecord(body) && (body.status === 'auth_required' || body.auth_required === true)) {
-        return { kind: 'auth_required', transportAllowed: body.transport_allowed !== false };
-      }
-      return null;
-    }
-    if (response.status !== 200) return null;
-    const health: unknown = await response.json();
-    return isRecord(health) && health.status === 'ok' ? { kind: 'ok', health } : null;
-  }
-
-  private async probeHealth(signal: AbortSignal): Promise<Record<string, unknown> | null> {
-    const outcome = await this.probeHealthOutcome(signal);
-    return outcome?.kind === 'ok' ? outcome.health : null;
+    if (response.status !== 200 && response.status !== 401) return null;
+    const body: unknown = await response.json();
+    if (!isRecord(body)) return null;
+    if (response.status === 200) return body.status === 'ok' ? { kind: 'ok', health: body } : null;
+    return body.status === 'auth_required' || body.auth_required === true
+      ? { kind: 'auth_required', transportAllowed: body.transport_allowed !== false } : null;
   }
 
   private async requestJson<T>(
@@ -3619,17 +3612,8 @@ export class BatonApiClient {
       const basePath = path.split('?')[0];
       const isAuthLost = (response.status === 401 && apiError.code === 'AUTH_REQUIRED')
         || (response.status === 403 && apiError.code === 'PLAINTEXT_LAN_DISABLED');
-      if (
-        isAuthLost
-        && basePath !== '/api/health'
-        && basePath !== '/api/remote-auth/session'
-        && basePath !== '/api/remote-auth/login'
-        && basePath !== DESKTOP_LOGIN_PATH
-      ) {
-        for (const listener of this.authLostListeners) {
-          try { listener(); } catch { /* ignore listener errors */ }
-        }
-      }
+      const authPaths = ['/api/health', '/api/remote-auth/session', '/api/remote-auth/login', DESKTOP_LOGIN_PATH];
+      if (isAuthLost && !authPaths.includes(basePath)) this.notify(this.authLostListeners);
       throw apiError;
     }
     try {

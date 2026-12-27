@@ -1,8 +1,9 @@
+import { activeProviderQuotas } from '../components/guided/QuotaStatus';
 import { act, createElement, StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, expectTypeOf, test, vi } from 'vitest';
+import { expect, expectTypeOf, onTestFinished, test, vi } from 'vitest';
 import { useHashRoute, type Route } from '../lib/hashRoute';
-import { TestDocument } from '../testSupport/reactDom';
+import { deferred, TestDocument } from '../testSupport/reactDom';
 import { formatProviderDisplay } from '../i18n/presets';
 import { presetToItem, specialist_panel, starter_2tier } from '../data/presets';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
@@ -65,9 +66,8 @@ import {
   type RunTaskDetail,
   type UpdateRunApprovalPolicyResult,
   type WorkspaceInfo,
-} from './client';
-import type { BlockedScope, LiveOutputChunk } from './client';
-import {
+  type BlockedScope,
+  type LiveOutputChunk,
   RepairPlanChangedError,
   type GuidedLaunchRunRequest,
   type RepairPlanChangedResponse,
@@ -88,21 +88,29 @@ import {
 
 const health = { status: 'ok', version: 'test' };
 
-function healthyFetch() {
-  return vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(health));
+function healthyFetch(redeem?: typeof fetch, probe = Response.json(health)) {
+  const fetchImpl = vi.fn<typeof fetch>();
+  if (redeem) fetchImpl.mockImplementationOnce(redeem);
+  return fetchImpl.mockResolvedValueOnce(probe);
 }
 
-async function localClient(...responses: unknown[]) {
+const localClient = (...responses: unknown[]) => localClientAt('', ...responses);
+
+async function localClientAt(baseUrl: string, ...responses: unknown[]) {
   const fetchImpl = healthyFetch();
   for (const body of responses) fetchImpl.mockResolvedValueOnce(body instanceof Response ? body : Response.json(body));
-  const client = new BatonApiClient('', fetchImpl);
-  await client.init();
+  const client = new BatonApiClient(baseUrl, fetchImpl);
+  await expect(client.init()).resolves.toBe('local');
   return { client, fetchImpl };
 }
 
-function demoClient() {
-  const fetchImpl = vi.fn<typeof fetch>();
+function demoClient(fetchImpl = vi.fn<typeof fetch>()) {
   return { client: new BatonApiClient('', fetchImpl), fetchImpl };
+}
+
+function useClientClock() {
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
 }
 
 test('notification settings retry failures and bind edits to the original workspace', async () => {
@@ -153,33 +161,35 @@ const desktopSession = {
   created_at: 1, last_seen_at: 2, expires_at: 3,
 };
 
-test('init erases the desktop code before exchanging it and probing health', async () => {
+const desktopLogin = async () => Response.json({ authenticated: true, session: desktopSession });
+const rejectedCode = async () => Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 });
+const loginRequired = (transport_allowed?: boolean) => Response.json({ status: 'auth_required', transport_allowed }, { status: 401 });
+
+function stubLoginPage(suffix: string, fetchImpl = healthyFetch(), base = '') {
   const replaceState = vi.fn();
-  const base = 'http://localhost:7860';
   vi.stubGlobal('window', {
-    location: { href: `${base}/?desktop=abc&lang=zh#/x` }, history: { replaceState },
+    location: { href: (base || 'http://localhost') + '/' + suffix }, history: { replaceState },
   });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  return { client: new BatonApiClient(base, fetchImpl), fetchImpl, replaceState };
+}
+
+test('init erases the desktop code before exchanging it and probing health', async () => {
+  const base = 'http://localhost:7860';
+  const { client, fetchImpl, replaceState } = stubLoginPage('?desktop=abc&lang=zh#/x', healthyFetch(desktopLogin), base);
   vi.stubGlobal('navigator', { userAgent: 'A'.repeat(100) });
-  try {
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }))
-      .mockResolvedValueOnce(Response.json(health));
-    const client = new BatonApiClient(base, fetchImpl);
-    expect(client.desktopLoginFailed).toBe(false);
-    const initializing = client.init();
-    expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', `${base}/?lang=zh#/x`);
-    expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    await expect(initializing).resolves.toBe('local');
-    expect(fetchImpl.mock.calls).toEqual([
-      [`${base}/api/remote-auth/desktop-login`, { ...jsonRequest('POST', { code: 'abc' }), signal: expect.any(AbortSignal) }],
-      [`${base}/api/health`, { method: 'GET', signal: expect.any(AbortSignal) }],
-    ]);
-    expect(client.desktopLoginFailed).toBe(false);
-    expect(client.health).toEqual(health);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  expect(client.desktopLoginFailed).toBe(false);
+  const initializing = client.init();
+  expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', `${base}/?lang=zh#/x`);
+  expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  await expect(initializing).resolves.toBe('local');
+  expect(fetchImpl.mock.calls).toEqual([
+    [`${base}/api/remote-auth/desktop-login`, { ...jsonRequest('POST', { code: 'abc' }), signal: expect.any(AbortSignal) }],
+    [`${base}/api/health`, { method: 'GET', signal: expect.any(AbortSignal) }],
+  ]);
+  expect(client.desktopLoginFailed).toBe(false);
+  expect(client.health).toEqual(health);
 });
 
 test.each([false, true])('settings startup exchanges the code before health and preserves the group (StrictMode=%s)', async (strict) => {
@@ -193,9 +203,7 @@ test.each([false, true])('settings startup exchanges the code before health and 
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', Object.assign(new EventTarget(), { location, history: { state, replaceState } }));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const fetchImpl = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }))
-    .mockResolvedValueOnce(Response.json(health));
+  const fetchImpl = healthyFetch(desktopLogin);
   const root = createRoot(document.createElement('div') as unknown as HTMLElement);
   try {
     // Load the client with the launch URL in place, then follow AppContent's hook order.
@@ -233,47 +241,31 @@ test('only the Studio origin can consume a pending launch code', async () => {
   const location = new URL('http://localhost:7860/#/settings/data?desktop=abc');
   const replaceState = (_state: unknown, _title: string, href: string) => { location.href = href; };
   vi.stubGlobal('window', { location, history: { replaceState } });
-  try {
-    vi.resetModules();
-    const { BatonApiClient } = await import('./client');
-    expect(location.hash).toBe('#/settings/data');
-    const other = healthyFetch();
-    await new BatonApiClient('http://localhost:7861', other).init();
-    expect(other.mock.calls.map(([url]) => url)).toEqual(['http://localhost:7861/api/health']);
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  vi.resetModules();
+  const { BatonApiClient } = await import('./client');
+  expect(location.hash).toBe('#/settings/data');
+  const other = healthyFetch();
+  await new BatonApiClient('http://localhost:7861', other).init();
+  expect(other.mock.calls.map(([url]) => url)).toEqual(['http://localhost:7861/api/health']);
 
-    const local = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
-      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
-    const client = new BatonApiClient(location.origin, local);
-    await client.init();
-    expect(local.mock.calls.map(([url]) => url)).toEqual([
-      'http://localhost:7860/api/remote-auth/desktop-login', 'http://localhost:7860/api/health',
-    ]);
-    expect(client.desktopLoginFailed).toBe(true);
-    expect(client.authRequired).toBe(true);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  const local = healthyFetch(rejectedCode, loginRequired());
+  const client = new BatonApiClient(location.origin, local);
+  await client.init();
+  expect(local.mock.calls.map(([url]) => url)).toEqual([
+    'http://localhost:7860/api/remote-auth/desktop-login', 'http://localhost:7860/api/health',
+  ]);
+  expect(client.desktopLoginFailed).toBe(true);
+  expect(client.authRequired).toBe(true);
 });
 
 test('init still detects required authentication after a rejected desktop code', async () => {
-  const replaceState = vi.fn();
-  vi.stubGlobal('window', {
-    location: { href: 'http://localhost/#/x?desktop=expired' }, history: { replaceState },
-  });
-  try {
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
-      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
-    const client = new BatonApiClient('', fetchImpl);
-    await expect(client.init()).resolves.toBe('local');
-    expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', 'http://localhost/#/x');
-    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
-    expect(client.desktopLoginFailed).toBe(true);
-    expect(client.authRequired).toBe(true);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  const { client, fetchImpl, replaceState } = stubLoginPage('#/x?desktop=expired', healthyFetch(rejectedCode, loginRequired()));
+  await expect(client.init()).resolves.toBe('local');
+  expect(replaceState).toHaveBeenCalledExactlyOnceWith(null, '', 'http://localhost/#/x');
+  expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+  expect(client.desktopLoginFailed).toBe(true);
+  expect(client.authRequired).toBe(true);
 });
 
 test.each([
@@ -281,88 +273,42 @@ test.each([
   ['server error', () => Promise.resolve(Response.json({ error: 'boom' }, { status: 500 }))],
   ['network error', () => Promise.reject(new TypeError('Failed to fetch'))],
 ])('init does not call a desktop code invalid after a %s', async (_name, redeem) => {
-  vi.stubGlobal('window', {
-    location: { href: 'http://localhost/?desktop=abc' }, history: { replaceState: vi.fn() },
-  });
-  try {
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockImplementationOnce(redeem)
-      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
-    const client = new BatonApiClient('', fetchImpl);
-    await expect(client.init()).resolves.toBe('local');
-    expect(client.desktopLoginFailed).toBe(false);
-    expect(client.authRequired).toBe(true);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  const { client } = stubLoginPage('?desktop=abc', healthyFetch(redeem, loginRequired()));
+  await expect(client.init()).resolves.toBe('local');
+  expect(client.desktopLoginFailed).toBe(false);
+  expect(client.authRequired).toBe(true);
 });
 
 test('init gives up on a hanging desktop redeem after 5 seconds and still probes health', async () => {
-  vi.useFakeTimers();
-  vi.stubGlobal('window', {
-    location: { href: 'http://localhost/?desktop=abc' }, history: { replaceState: vi.fn() },
-  });
-  try {
-    let redeemSignal: AbortSignal | undefined;
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockImplementationOnce((_url, init) => {
-        redeemSignal = init?.signal ?? undefined;
-        return new Promise<Response>(() => {});
-      })
-      .mockResolvedValueOnce(Response.json(health));
-    const client = new BatonApiClient('', fetchImpl);
-    const initializing = client.init();
-    await vi.advanceTimersByTimeAsync(4999);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(initializing).resolves.toBe('local');
-    expect(redeemSignal?.aborted).toBe(true);
-    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
-    expect(client.desktopLoginFailed).toBe(false);
-  } finally {
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  }
+  useClientClock();
+  const { client, fetchImpl } = stubLoginPage('?desktop=abc', healthyFetch(() => new Promise<Response>(() => {})));
+  const initializing = client.init();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(initializing).resolves.toBe('local');
+  expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+  expect(client.desktopLoginFailed).toBe(false);
 });
 
 test('init opens the workbench when a reused desktop code is rejected but the cookie is still valid', async () => {
-  vi.stubGlobal('window', {
-    location: { href: 'http://localhost/?desktop=used' }, history: { replaceState: vi.fn() },
-  });
-  try {
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
-      .mockResolvedValueOnce(Response.json(health));
-    const client = new BatonApiClient('', fetchImpl);
-    await expect(client.init()).resolves.toBe('local');
-    expect(client.authRequired).toBe(false);
-    expect(client.health).toEqual(health);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  const { client } = stubLoginPage('?desktop=used', healthyFetch(rejectedCode));
+  await expect(client.init()).resolves.toBe('local');
+  expect(client.authRequired).toBe(false);
+  expect(client.health).toEqual(health);
 });
 
 test('init leaves a pairing URL alone and only probes health without a desktop code', async () => {
-  const replaceState = vi.fn();
-  vi.stubGlobal('window', {
-    location: { href: 'http://localhost/?pair=abc' }, history: { replaceState },
-  });
-  try {
-    const fetchImpl = healthyFetch();
-    const client = new BatonApiClient('', fetchImpl);
-    await expect(client.init()).resolves.toBe('local');
-    expect(client.desktopLoginFailed).toBe(false);
-    expect(replaceState).not.toHaveBeenCalled();
-    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('/api/health', { method: 'GET', signal: expect.any(AbortSignal) });
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  const { client, fetchImpl, replaceState } = stubLoginPage('?pair=abc');
+  await expect(client.init()).resolves.toBe('local');
+  expect(client.desktopLoginFailed).toBe(false);
+  expect(replaceState).not.toHaveBeenCalled();
+  expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('/api/health', { method: 'GET', signal: expect.any(AbortSignal) });
 });
 
 test('desktopLogin returns the issued session before the first health probe', async () => {
-  const fetchImpl = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(Response.json({ authenticated: true, session: desktopSession }));
-  const client = new BatonApiClient('', fetchImpl);
+  const { client } = demoClient(vi.fn<typeof fetch>().mockImplementationOnce(desktopLogin));
   const session = await client.desktopLogin('abc');
   expect(session).toEqual(desktopSession);
   expectTypeOf(session.kind).toEqualTypeOf<'desktop' | 'remote' | undefined>();
@@ -378,9 +324,7 @@ test('proposeBindings posts the exact RFC with the supplied cancellation signal'
     bindings: [{ criterion_index: 1, criterion_text: 'Import works.', gate_commands: ['npm test'], source: 'model_proposed' }],
     status: 'proposed', model: 'test:model', error: null,
   };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(response));
-  const client = new BatonApiClient('http://localhost', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClientAt('http://localhost', response);
   const { signal } = new AbortController();
 
   await expect(client.proposeBindings(markdown, signal)).resolves.toEqual(response);
@@ -399,10 +343,8 @@ test('proposeBindings returns an unavailable proposal offline without fetching',
 test('confirmCriterionBinding posts to the encoded run and returns the recorded binding', async () => {
   const body = { criterion_index: 2, criterion_text: 'Import works.', gate_commands: ['npm test'] };
   const response = { ok: true, run_id: 'r/2', binding: { ...body, criterion_id: 'AC-2', confirmed: true, source: 'human_confirmed' } };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(response))
-    .mockResolvedValueOnce(Response.json({ code: 'RUN_SUPERSEDED' }, { status: 409 }));
-  const client = new BatonApiClient('http://localhost', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClientAt('http://localhost', response,
+    Response.json({ code: 'RUN_SUPERSEDED' }, { status: 409 }));
   await expect(client.confirmCriterionBinding('r/2', body)).resolves.toEqual(response);
   expect(fetchImpl).toHaveBeenLastCalledWith('http://localhost/api/runs/r%2F2/criterion-bindings/confirm', jsonRequest('POST', body));
   await expect(client.confirmCriterionBinding('r/2', body)).rejects.toMatchObject({ status: 409, code: 'RUN_SUPERSEDED' });
@@ -646,8 +588,7 @@ test('M3 lineage operations preserve success variants and structured failures', 
 });
 
 test('serves presets and graph operations offline after a rejected probe', async () => {
-  const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Offline'));
-  const client = new BatonApiClient('', fetchImpl);
+  const { client, fetchImpl } = demoClient(vi.fn<typeof fetch>().mockRejectedValue(new TypeError('Offline')));
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
   try {
@@ -695,39 +636,76 @@ test.each([
   ['a null JSON body', () => Response.json(null)],
   ['invalid JSON', () => new Response('<html>Static site</html>')],
 ])('returns to demo on a later probe with %s', async (_, response) => {
-  const client = new BatonApiClient('', healthyFetch().mockResolvedValueOnce(response()));
-
-  await expect(client.init()).resolves.toBe('local');
+  const { client } = await localClient(response());
   await expect(client.init()).resolves.toBe('demo');
   expect(client.mode).toBe('demo');
   expect(client.health).toBeNull();
 });
 
-test('aborts an unresponsive health probe at 1500 ms', async () => {
-  vi.useFakeTimers();
-  try {
-    const fetchImpl = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}));
-    const client = new BatonApiClient('', fetchImpl);
-    const probing = client.init();
-    const signal = fetchImpl.mock.calls[0][1]?.signal;
+test.each(['init', 'refreshQuotas'] as const)('late quotas preserve the cooldown from %s', async method => {
+  const earlier = deferred<Response>();
+  const now = Math.floor(Date.now() / 1000);
+  const quotas = [{ provider: 'codex', cooldown_until: now + 120 }];
+  const { client, fetchImpl } = await localClient();
+  fetchImpl.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(Response.json({ ...health, trusted_local: false, quotas }));
+  const pending = client.refreshQuotas();
+  await client[method]();
+  earlier.resolve(Response.json({ ...health, trusted_local: true }));
+  const shown = await pending;
+  expect(shown).toEqual(client.cachedQuotas());
+  expect(activeProviderQuotas(shown, now)).toHaveLength(1);
+  expect(client.health).toMatchObject({ trusted_local: false, quotas });
+});
 
-    await vi.advanceTimersByTimeAsync(1499);
-    expect(signal?.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(signal?.aborted).toBe(true);
-    await expect(probing).resolves.toBe('demo');
-    expect(client.health).toBeNull();
-  } finally {
-    vi.useRealTimers();
+test.each([[0, true], [1, false]] as const)('remote permissions follow health when probe %i finishes first', async (first, transportAllowed) => {
+  const old = { enabled: true, is_remote: true, allow_remote_launch: true, allow_remote_finalize: true };
+  const remote_auth = { ...old, allow_remote_launch: false, allow_remote_finalize: false };
+  const { client, fetchImpl } = demoClient(healthyFetch(undefined, Response.json({ ...health, remote_auth: old })));
+  await client.init();
+  expect(client.remoteAuthInfo).toEqual(old);
+  const probes = [deferred<Response>(), deferred<Response>()];
+  for (const probe of probes) fetchImpl.mockReturnValueOnce(probe.promise);
+  const requests = [client.init(), client.refreshQuotas()];
+  for (const index of [first, 1 - first]) {
+    probes[index].resolve(Response.json({ ...health, remote_auth }));
+    await requests[index];
+    expect(client.health?.remote_auth).toEqual(remote_auth);
+    expect(client.remoteAuthInfo).toEqual(remote_auth);
   }
+
+  // A quota challenge locks the client before the previous health request completes.
+  const lost = vi.fn(() => client.remoteAuthInfo);
+  client.subscribeAuthLost(lost);
+  const earlier = deferred<Response>();
+  fetchImpl.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce(loginRequired(transportAllowed));
+  const pending = client.init();
+  await expect(client.refreshQuotas()).resolves.toEqual([]);
+  earlier.resolve(Response.json({ ...health, trusted_local: true }));
+  await pending;
+  expect(client).toMatchObject({ health: null, authRequired: true, transportAllowed, remoteAuthInfo: remote_auth });
+  expect(lost).toHaveBeenCalledTimes(1);
+  expect(lost).toHaveReturnedWith(remote_auth);
+});
+
+test('aborts an unresponsive health probe at 1500 ms', async () => {
+  useClientClock();
+  const { client, fetchImpl } = demoClient(vi.fn<typeof fetch>(() => new Promise<Response>(() => {})));
+  const probing = client.init();
+  const signal = fetchImpl.mock.calls[0][1]?.signal;
+
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(signal?.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(signal?.aborted).toBe(true);
+  await expect(probing).resolves.toBe('demo');
+  expect(client.health).toBeNull();
 });
 
 test.each([
   [404, 'nope', () => Response.json({ error: 'nope' }, { status: 404 })],
   [503, 'Service Unavailable', () => new Response('Unavailable', { status: 503, statusText: 'Service Unavailable' })],
 ])('surfaces HTTP %i as ApiError with the message %s', async (status, message, response) => {
-  const client = new BatonApiClient('', healthyFetch().mockResolvedValueOnce(response()));
-  await client.init();
+  const { client } = await localClient(response());
 
   const result = client.getPreset('missing');
   await expect(result).rejects.toBeInstanceOf(ApiError);
@@ -1091,9 +1069,7 @@ test('formatRfc posts the selected spec and exact markdown with the cancellation
     readiness: { score: 30, safe_for_overnight: false, missing_sections: ['acceptance'], warnings: [], detected_commands: [] },
     responding_model: 'codex_sub:gpt-6.2-sol@high',
   };
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(result));
-  const client = new BatonApiClient('http://localhost', fetchImpl);
-  await client.init();
+  const { client, fetchImpl } = await localClientAt('http://localhost', result);
   const { signal } = new AbortController();
 
   await expect(client.formatRfc(req, signal)).resolves.toEqual(result);
@@ -1141,37 +1117,33 @@ test('keeps the demo budget profile and model catalog in the client instance', a
 
 test('simulates a five-second Doctor with deterministic readiness and install hints', async () => {
   const { client, fetchImpl } = demoClient();
-  vi.useFakeTimers();
-  try {
-    const ready = client.doctorRole({ provider: 'host_native', role: 'bulk_worker', model: 'codex_sub:demo' });
-    const byRole = client.doctorRole({ role: 'bulk_worker' });
-    const legacyDsh = client.doctorRole({ provider: 'dsh_opencode' });
-    const byModel = client.doctorRole({ role: 'bulk_worker', model: 'codex_sub:demo' });
-    const noSelection = client.doctorRole({});
-    const onReady = vi.fn();
-    void ready.then(onReady);
+  useClientClock();
+  const ready = client.doctorRole({ provider: 'host_native', role: 'bulk_worker', model: 'codex_sub:demo' });
+  const byRole = client.doctorRole({ role: 'bulk_worker' });
+  const legacyDsh = client.doctorRole({ provider: 'dsh_opencode' });
+  const byModel = client.doctorRole({ role: 'bulk_worker', model: 'codex_sub:demo' });
+  const noSelection = client.doctorRole({});
+  const onReady = vi.fn();
+  void ready.then(onReady);
 
-    await vi.advanceTimersByTimeAsync(4999);
-    expect(onReady).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(ready).resolves.toEqual({
-      provider: 'host_native', ok: true, detail: 'Ready in standalone demo.', latency_ms: 5000, install_hint: '',
-    });
-    await expect(byRole).resolves.toMatchObject({
-      provider: 'opencode_cli', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('OpenCode Go'),
-    });
-    await expect(legacyDsh).resolves.toMatchObject({
-      provider: 'dsh_opencode', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('DeepSeek Harness'),
-    });
-    expect((await legacyDsh).install_hint).not.toMatch(/opencode/i);
-    await expect(byModel).resolves.toMatchObject({
-      provider: 'codex_sub', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('codex login'),
-    });
-    await expect(noSelection).resolves.toMatchObject({ provider: '', ok: false, latency_ms: 5000 });
-    expect(fetchImpl).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(onReady).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(ready).resolves.toEqual({
+    provider: 'host_native', ok: true, detail: 'Ready in standalone demo.', latency_ms: 5000, install_hint: '',
+  });
+  await expect(byRole).resolves.toMatchObject({
+    provider: 'opencode_cli', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('OpenCode Go'),
+  });
+  await expect(legacyDsh).resolves.toMatchObject({
+    provider: 'dsh_opencode', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('DeepSeek Harness'),
+  });
+  expect((await legacyDsh).install_hint).not.toMatch(/opencode/i);
+  await expect(byModel).resolves.toMatchObject({
+    provider: 'codex_sub', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('codex login'),
+  });
+  await expect(noSelection).resolves.toMatchObject({ provider: '', ok: false, latency_ms: 5000 });
+  expect(fetchImpl).not.toHaveBeenCalled();
 });
 
 test('masks, merges and clears credentials in demo memory', async () => {
@@ -1352,9 +1324,7 @@ test('launches a specialist panel run with mode panel', async () => {
 });
 
 test('exports a local run case with encoded options and normalizes the backend models', async () => {
-  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(goldenCase));
-  const client = new BatonApiClient('', fetchImpl);
-  await expect(client.init()).resolves.toBe('local');
+  const { client, fetchImpl } = await localClient(goldenCase);
 
   const bundle = await client.exportRunCase('run-#1', {
     title: 'Release & review',
@@ -1426,30 +1396,23 @@ test('returns empty live data and rejects backend-only run operations in demo mo
 
 test.each([15000, undefined])('aborts a hanging startRun at the configured or default deadline (%s)', async timeout => {
   expect(DEFAULT_START_RUN_TIMEOUT_MS).toBe(60_000);
-  vi.useFakeTimers();
-  try {
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(health))
-      .mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          reject(new DOMException('The operation was aborted.', 'AbortError'));
-        });
-      }));
-    const client = new BatonApiClient('', fetchImpl);
-    await client.init();
+  useClientClock();
+  const { client, fetchImpl } = await localClient();
+  fetchImpl.mockImplementationOnce((_url, init) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => {
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    });
+  }));
 
-    let settled = false;
-    const starting = client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'key' }, timeout);
-    const rejection = expect(starting).rejects.toMatchObject({ name: 'ApiError', status: 408 });
-    starting.catch(() => { settled = true; });
-    await vi.advanceTimersByTimeAsync((timeout ?? DEFAULT_START_RUN_TIMEOUT_MS) - 1);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await rejection;
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-  } finally {
-    vi.useRealTimers();
-  }
+  let settled = false;
+  const starting = client.startRun({ rfc_markdown: '# RFC', launch_request_id: 'key' }, timeout);
+  const rejection = expect(starting).rejects.toMatchObject({ name: 'ApiError', status: 408 });
+  starting.catch(() => { settled = true; });
+  await vi.advanceTimersByTimeAsync((timeout ?? DEFAULT_START_RUN_TIMEOUT_MS) - 1);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  await rejection;
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });
 
 test('reads not_ready entries from a launch refusal and warnings from a successful launch', async () => {
@@ -1477,26 +1440,21 @@ test('reads not_ready entries from a launch refusal and warnings from a successf
 });
 
 test('requestChanges waits past 60 seconds and returns the revision warnings', async () => {
-  vi.useFakeTimers();
-  try {
-    const revision = { run_id: 'parent', revision_run_id: 'child', status: 'SUPERSEDED', warnings: [{
-      code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
-      reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
-    }] };
-    const fetchImpl = healthyFetch().mockImplementationOnce(() => new Promise<Response>((resolve) => {
-      setTimeout(() => resolve(Response.json(revision)), 75_000);
-    }));
-    const client = new BatonApiClient('', fetchImpl);
-    await client.init();
+  useClientClock();
+  const revision = { run_id: 'parent', revision_run_id: 'child', status: 'SUPERSEDED', warnings: [{
+    code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
+    reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
+  }] };
+  const { client, fetchImpl } = await localClient();
+  fetchImpl.mockImplementationOnce(() => new Promise<Response>((resolve) => {
+    setTimeout(() => resolve(Response.json(revision)), 75_000);
+  }));
 
-    const request = client.requestChanges('parent', 'Revise the blueprint');
-    const response = expect(request).resolves.toEqual(revision);
-    expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/parent/request-changes', jsonRequest('POST', { note: 'Revise the blueprint' }));
-    await vi.advanceTimersByTimeAsync(75_000);
-    await response;
-  } finally {
-    vi.useRealTimers();
-  }
+  const request = client.requestChanges('parent', 'Revise the blueprint');
+  const response = expect(request).resolves.toEqual(revision);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/parent/request-changes', jsonRequest('POST', { note: 'Revise the blueprint' }));
+  await vi.advanceTimersByTimeAsync(75_000);
+  await response;
 });
 
 test('calls every Guided Studio endpoint with typed payloads', async () => {
@@ -1658,8 +1616,7 @@ test('the run evidence reads surface a missing artifact and stay unavailable in 
     name: 'ApiError', status: 404, message: 'Unknown artifact',
   });
 
-  const demoFetch = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', demoFetch);
+  const { client: demo, fetchImpl: demoFetch } = demoClient();
   const calls = [demo.getRunHandoffs('run-1'), demo.getRunArtifact('run-1', 'key'), demo.getRunEvidence('run-1')];
   await Promise.all(calls.map((call) => expect(call).rejects.toMatchObject({
     name: 'ApiError', status: 0, message: 'Not available in standalone demo',
@@ -1739,8 +1696,7 @@ test('reads auth details for waiting items from the briefing response', async ()
 });
 
 test('returns empty inbox and relay timeline responses without fetching in demo mode', async () => {
-  const fetchImpl = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', fetchImpl);
+  const { client: demo, fetchImpl } = demoClient();
   await expect(demo.getInbox()).resolves.toEqual({ window: 20, items: [] });
   await expect(demo.getRelayTimeline('run-1')).resolves.toEqual({ run_id: 'run-1', calls: 0, range: null, lanes: [] });
   expect(fetchImpl).not.toHaveBeenCalled();
@@ -1754,8 +1710,7 @@ test('getRunRfc reads the encoded run snapshot and returns null without fetching
   await expect(client.getRunRfc(runId)).resolves.toEqual(snapshot);
   expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/run%20with%2F%23/rfc', { method: 'GET' });
 
-  const demoFetch = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', demoFetch);
+  const { client: demo, fetchImpl: demoFetch } = demoClient();
   await expect(demo.getRunRfc(runId)).resolves.toEqual({ run_id: runId, rfc: null });
   expect(demoFetch).not.toHaveBeenCalled();
 });
@@ -1789,8 +1744,7 @@ test('Guided endpoints surface backend errors and stay unavailable in demo mode'
   });
   await expect(client.finalizeRun('run-1', { action: 'approve' })).rejects.toMatchObject({ status: 409 });
 
-  const demoFetch = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', demoFetch);
+  const { client: demo, fetchImpl: demoFetch } = demoClient();
   const calls = [
     demo.getCliRegistry(),
     demo.scanCliRegistry(),
@@ -1812,10 +1766,8 @@ test('Guided endpoints surface backend errors and stay unavailable in demo mode'
 });
 
 test('requestJson converts 2xx non-JSON responses into ApiError instead of raw SyntaxError', async () => {
-  const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(new Response('<html>Gateway Page</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }));
-  const client = new BatonApiClient('http://localhost', fetchImpl);
-  await client.init();
+  const { client } = await localClientAt('http://localhost',
+    new Response('<html>Gateway Page</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }));
 
   await expect(client.getWorkspaceInfo()).rejects.toMatchObject({
     name: 'ApiError',
@@ -1900,8 +1852,7 @@ test('getSceneMode and updateSceneMode call /api/scene-mode in local mode and re
     ['/api/scene-mode', jsonRequest('PUT', { state: 'on', table: null })],
   ]);
 
-  const demoFetch = vi.fn<typeof fetch>().mockRejectedValue(new Error('offline'));
-  const demo = new BatonApiClient('', demoFetch);
+  const { client: demo, fetchImpl: demoFetch } = demoClient(vi.fn<typeof fetch>().mockRejectedValue(new Error('offline')));
   await demo.init();
   demoFetch.mockClear();
   await expect(demo.getSceneMode()).resolves.toEqual({
@@ -1959,8 +1910,7 @@ test('node model preview sends the workspace path and generation as its request 
 });
 
 test('the standalone demo reads no node models and refuses to change them, without a request', async () => {
-  const fetchImpl = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', fetchImpl);
+  const { client: demo, fetchImpl } = demoClient();
   await expect(demo.getNodeModels('run-1')).resolves.toEqual({
     run_id: 'run-1', editable: false, tasks: [], milestones: [], options: { execute: [], review: [] },
   });
@@ -2003,8 +1953,7 @@ test('getRunLiveOutput asks by target or by call, with the offset and raw only w
 });
 
 test('getRunLiveOutput answers that no call has started without fetching in demo mode', async () => {
-  const fetchImpl = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', fetchImpl);
+  const { client: demo, fetchImpl } = demoClient();
   await expect(demo.getRunLiveOutput('run-1', { target: 'T1', offset: 40, raw: true })).resolves.toEqual({
     call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
   });
@@ -2351,30 +2300,19 @@ test('getBriefingRun binds expected_workspace when runWorkspace is set while get
 });
 
 test('subscribeAuthLost notifies on 401 AUTH_REQUIRED and 403 PLAINTEXT_LAN_DISABLED across workspace clones', async () => {
-  const { client } = await localClient(
-    Response.json({ code: 'AUTH_REQUIRED', error: 'Authentication required' }, { status: 401 }),
-    Response.json({ code: 'PLAINTEXT_LAN_DISABLED', error: 'Plaintext disabled' }, { status: 403 }),
-    Response.json({ code: 'OTHER_ERROR', error: 'Other' }, { status: 403 }),
-    Response.json({ code: 'AUTH_REQUIRED', error: 'Session check' }, { status: 401 }),
-    Response.json({ code: 'AUTH_REQUIRED', error: 'After unsubscribe' }, { status: 401 }),
-  );
+  const { client, fetchImpl } = await localClient();
   const onAuthLost = vi.fn();
   const unsubscribe = client.subscribeAuthLost(onAuthLost);
   const scoped = client.withRunWorkspace({ path: '/repo-a', generation: 1 });
-
-  await expect(scoped.listRuns()).rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
-  expect(onAuthLost).toHaveBeenCalledTimes(1);
-
-  await expect(client.getInboxBriefing()).rejects.toMatchObject({ status: 403, code: 'PLAINTEXT_LAN_DISABLED' });
-  expect(onAuthLost).toHaveBeenCalledTimes(2);
-
-  await expect(client.getInboxBriefing()).rejects.toMatchObject({ status: 403, code: 'OTHER_ERROR' });
-  expect(onAuthLost).toHaveBeenCalledTimes(2);
-
-  await expect(client.getRemoteSession()).rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
-  expect(onAuthLost).toHaveBeenCalledTimes(2);
-
+  async function check(request: () => Promise<unknown>, status: number, code: string, error: string, count: number) {
+    fetchImpl.mockResolvedValueOnce(Response.json({ code, error }, { status }));
+    await expect(request()).rejects.toMatchObject({ status, code });
+    expect(onAuthLost).toHaveBeenCalledTimes(count);
+  }
+  await check(() => scoped.listRuns(), 401, 'AUTH_REQUIRED', 'Authentication required', 1);
+  await check(() => client.getInboxBriefing(), 403, 'PLAINTEXT_LAN_DISABLED', 'Plaintext disabled', 2);
+  await check(() => client.getInboxBriefing(), 403, 'OTHER_ERROR', 'Other', 2);
+  await check(() => client.getRemoteSession(), 401, 'AUTH_REQUIRED', 'Session check', 2);
   unsubscribe();
-  await expect(scoped.listRuns()).rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
-  expect(onAuthLost).toHaveBeenCalledTimes(2);
+  await check(() => scoped.listRuns(), 401, 'AUTH_REQUIRED', 'After unsubscribe', 2);
 });

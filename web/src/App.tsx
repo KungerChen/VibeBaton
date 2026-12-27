@@ -102,44 +102,36 @@ function AppContent() {
   const { locale, messages, setLocale } = useI18n();
   const { soundEnabled, soundVolume } = useTheme();
   const [client] = useState(() => new BatonApiClient());
-  const initialization = useRef<Promise<ApiMode> | null>(null);
-  const [mode, setMode] = useState<ApiMode | null>(null);
-  const [authRequired, setAuthRequired] = useState(false);
-  const modeRef = useRef<ApiMode | null>(mode);
-  modeRef.current = mode;
-  const authRequiredRef = useRef(authRequired);
-  authRequiredRef.current = authRequired;
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+  const initialization = useRef<Promise<void> | null>(null);
+  const session = useRef<{ mode: ApiMode | null; authRequired: boolean }>({ mode: null, authRequired: false });
+  const [{ mode, authRequired }, setSession] = useState(session.current);
+  const mounted = useRef(false);
   const sessionReloadRef = useRef<Promise<void> | null>(null);
-  const reloadSession = useCallback(async () => {
-    if (sessionReloadRef.current) return sessionReloadRef.current;
-    const run = (async () => {
-      const nextMode = await client.init();
-      if (!mountedRef.current) return;
-      const nextAuthRequired = client.authRequired === true;
-      modeRef.current = nextMode;
-      authRequiredRef.current = nextAuthRequired;
-      setMode(nextMode);
-      setAuthRequired(nextAuthRequired);
-    })().finally(() => {
-      if (sessionReloadRef.current === run) sessionReloadRef.current = null;
-    });
-    sessionReloadRef.current = run;
-    return run;
+  const syncSession = useCallback((mode: ApiMode) => {
+    if (!mounted.current) return;
+    session.current = { mode, authRequired: client.authRequired === true };
+    setSession(session.current);
   }, [client]);
+  const reloadSession = useCallback((fresh = false) => {
+    if (!fresh && sessionReloadRef.current) return sessionReloadRef.current;
+    const pending = client.init().then(mode => {
+      if (sessionReloadRef.current === pending) syncSession(mode);
+    }).finally(() => {
+      if (sessionReloadRef.current === pending) sessionReloadRef.current = null;
+    });
+    sessionReloadRef.current = pending;
+    return pending;
+  }, [client, syncSession]);
   const handleAuthLost = useCallback(() => {
-    if (authRequiredRef.current) return;
+    if (session.current.authRequired) return;
+    if (client.authRequired) return syncSession(client.mode);
     void reloadSession().catch(() => {});
-  }, [reloadSession]);
+  }, [client, reloadSession, syncSession]);
   useEffect(() => client.subscribeAuthLost(handleAuthLost), [client, handleAuthLost]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== REMOTE_AUTH_LOCK_STORAGE_KEY || event.newValue === null) return;
-      if (modeRef.current !== 'local' || authRequiredRef.current) return;
+      if (session.current.mode !== 'local' || session.current.authRequired) return;
       void reloadSession().catch(() => {});
     };
     window.addEventListener?.('storage', onStorage);
@@ -752,17 +744,12 @@ function AppContent() {
   }, [client, mode, authRequired, hasOpenedGuided]);
 
   useEffect(() => {
-    let active = true;
-    void (initialization.current ??= client.init()).then(
-      (nextMode) => {
-        if (!active) return;
-        setMode(nextMode);
-        setAuthRequired(client.authRequired === true);
-      },
-      (error) => { if (active) push(errorMessage(error), 'err'); },
-    );
-    return () => { active = false; };
-  }, [client, push]);
+    mounted.current = true;
+    void (initialization.current ??= reloadSession()).catch(error => {
+      if (mounted.current) push(errorMessage(error), 'err');
+    });
+    return () => { mounted.current = false; };
+  }, [reloadSession, push]);
 
   // Before a sign-in the server does not say it, so this looks again after one.
   useEffect(() => { if (client.health?.system_animates === true) trustSystemAnimations(); }, [client, mode, authRequired]);
@@ -899,7 +886,7 @@ function AppContent() {
             client={client}
             locale={locale}
             onChangeLocale={setLocale}
-            onAuthenticated={reloadSession}
+            onAuthenticated={() => reloadSession(true)}
           />
         </Suspense>
         <ToastHost toasts={toasts} onDismiss={dismiss} />

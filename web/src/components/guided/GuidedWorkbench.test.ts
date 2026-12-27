@@ -3259,6 +3259,7 @@ describe('GuidedWorkbench live interactions', () => {
 
 describe('the workbench opened by a project switch owns its session', () => {
   const { mount, renderWorkbench } = createPhase31Harness();
+  afterEach(() => { vi.useRealTimers(); });
   const beta = { path: '/beta', generation: 4 };
   const path = [{ workspace_path: '/beta' }, beta, 0];
   const copy = MESSAGES.en.guided;
@@ -3266,7 +3267,7 @@ describe('the workbench opened by a project switch owns its session', () => {
 
   /** Two projects without a saved path, behind a server that checks the identity and revision of every write. */
   async function projects(stage: GuidedSession['active_stage'], git = true) {
-    const { api, client, workspace } = server({ restored: true });
+    const { api, client, workspace, fetch } = server({ restored: true });
     const repo = { ...await api.getWorkspaceInfo(), is_git_repo: git };
     const { workspace: _source, ...base } = await api.getGuidedSession();
     const stored = new Map<string, GuidedSession>([['/repo', { ...base, revision: 2, workspace_path: null }],
@@ -3290,11 +3291,12 @@ describe('the workbench opened by a project switch owns its session', () => {
       await type(input, text);
       await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     };
-    return { api, client, container, stored, save, select, field, type, write };
+    return { api, client, fetch, container, stored, save, select, field, type, write };
   }
 
-  test('only a trusted local window remembers confirmed folders across switches', async () => {
-    const { client, container, select } = await projects('setup');
+  async function localProjects() {
+    const fixture = await projects('setup');
+    const { client, container } = fixture;
     Object.assign(window, { location: { hostname: 'localhost' } });
     const recent = () => container.find('*', el => el.className === 'recent-path');
     expect(recent()).toBeUndefined();
@@ -3303,13 +3305,64 @@ describe('the workbench opened by a project switch owns its session', () => {
     expect(recent()).toBeUndefined();
     client.health = { trusted_local: true };
     await renderWorkbench(client, 'en');
+    const disconnect = () => renderWorkbench(client, 'en', undefined, undefined, { reconnecting: true });
+    expect(recent()?.textContent).toContain('/repo');
+    return { ...fixture, recent, disconnect };
+  }
+
+  test.each([
+    ['offline', null, null],
+    ['init', { trusted_local: false }, null],
+    ['init', {}, null],
+    ['quota', { trusted_local: true, is_remote: true }, null],
+    ['quota', { trusted_local: true, auth_required: true }, null],
+    ['quota', { trusted_local: false }, [0, 1]],
+    ['quota', { trusted_local: false }, [1, 0]],
+    ['init', { trusted_local: false }, [0, 1]],
+    ['init', { trusted_local: false }, [1, 0]],
+    ...(['503', 'network', 'abort', 'abort-delivered'] as const).flatMap(failure =>
+      [[0, 1], [1, 0]].map(order => [failure, { trusted_local: false }, order] as const)),
+  ] as const)('only a trusted local window remembers confirmed folders across switches: %s %j %j', async (loss, health, order) => {
+    const { client, select, fetch, field, recent, disconnect } = await localProjects();
     for (const next of [beta, { path: '/repo', generation: 5 }, { ...beta, generation: 6 }]) {
       select(next);
-      await act(async () => dispatchWorkspaceChanged(next));
+      if (loss === 'init') await disconnect();
+      await act(async () => {
+        dispatchWorkspaceChanged(next);
+        if (loss !== 'offline' && loss !== 'init') await disconnect();
+      });
+      if (loss !== 'offline') expect(recent()).toBeUndefined();
+      await renderWorkbench(client, 'en');
     }
-    expect(collectElements(recent()!, el => el.tagName === 'BUTTON').map(el => propsOf(el).title)).toEqual(['/repo']);
-    await renderWorkbench(client, 'en', undefined, undefined, { reconnecting: true });
+    const buttons = collectElements(recent()!, el => el.tagName === 'BUTTON');
+    expect(buttons.map(el => propsOf(el).title)).toEqual(['/repo']);
+    await act(async () => { buttons[0].dispatchEvent(new Event('click', { bubbles: true })); });
+    expect(field(copy.setup.currentFolder).value).toBe('/repo');
+    if (loss === 'offline') await disconnect();
+    else {
+      const denied = loss === 'quota' || loss === 'init' ? 1 : 0;
+      const cancel = new AbortController();
+      const check = (init: boolean) => init ? client.init() : BatonApiClient.prototype.refreshQuotas.call(client, cancel.signal);
+      const answers = [deferred<Response>(), deferred<Response>()];
+      if (order) fetch.mockReturnValueOnce(answers[0].promise);
+      fetch.mockReturnValueOnce(answers[1].promise);
+      const pending = [order && check(loss !== 'init'), check(loss === 'init')];
+      for (const index of order ?? [1]) {
+        await act(async () => {
+          const reply = answers[index];
+          if (index === 1 && loss.startsWith('abort')) cancel.abort();
+          if (index === 1 && (loss === 'abort' || loss === 'network')) reply.reject(cancel.signal.reason ?? new TypeError('offline'));
+          else if (index === 1 && loss === '503') reply.resolve(new Response(null, { status: 503 }));
+          else reply.resolve(Response.json({ status: 'ok', ...(index === denied ? health : { trusted_local: true }) }));
+          await pending[index];
+        });
+        if (index === denied) expect(recent()).toBeUndefined();
+      }
+      expect(client.health).toEqual({ status: 'ok', ...health });
+    }
+    expect(field(copy.setup.currentFolder).value).toBe('/beta');
     expect(recent()).toBeUndefined();
+    client.health = { trusted_local: true };
     await renderWorkbench(client, 'en');
     expect(recent()?.textContent).not.toContain('/repo');
   });
@@ -3332,44 +3385,91 @@ describe('the workbench opened by a project switch owns its session', () => {
     expect(api.scanCliRegistry.mock.calls.filter(([folder]) => folder === '/beta')).toHaveLength(1);
     if (!git) return expect(save).toHaveBeenCalledOnce();
     vi.useFakeTimers();
-    try {
-      expect(field(input).value).toBe('Saved Beta');
-      await write('First words');
-      const writes = save.mock.calls.length;
-      const alpha = { path: '/repo', generation: 5 };
-      for (const next of [alpha, { ...beta, generation: 6 }]) {
-        select(next);
-        await act(async () => dispatchWorkspaceChanged(next));
-      }
-      expect(field(input).value).toBe('First words');
-      // Each project got its path once, and every write carried the revision confirmed by the one before.
-      expect(save.mock.calls.filter(([patch]) => patch.workspace_path)).toEqual([path, [{ workspace_path: '/repo' }, alpha, 2]]);
-      expect(save.mock.calls.map((call) => call[2])).toEqual([...Array(writes).keys(), 2]);
-      expect(stored.get('/repo')?.brainstorm.guided_input).toBeUndefined();
-    } finally { vi.useRealTimers(); }
+    expect(field(input).value).toBe('Saved Beta');
+    await write('First words');
+    const writes = save.mock.calls.length;
+    const alpha = { path: '/repo', generation: 5 };
+    for (const next of [alpha, { ...beta, generation: 6 }]) {
+      select(next);
+      await act(async () => dispatchWorkspaceChanged(next));
+    }
+    expect(field(input).value).toBe('First words');
+    // Each project got its path once, and every write carried the revision confirmed by the one before.
+    expect(save.mock.calls.filter(([patch]) => patch.workspace_path)).toEqual([path, [{ workspace_path: '/repo' }, alpha, 2]]);
+    expect(save.mock.calls.map((call) => call[2])).toEqual([...Array(writes).keys(), 2]);
+    expect(stored.get('/repo')?.brainstorm.guided_input).toBeUndefined();
   });
 
   test.each([beta, { path: '/repo', generation: 5 }])('after another window opens %o this editor still works but saves only once reopened', async (moved) => {
     const { client, container, stored, save, select, field, write } = await projects('blueprint');
     const drafts = () => [...stored.values()].map(({ brainstorm }) => brainstorm.guided_input);
     vi.useFakeTimers();
-    try {
-      select(moved);
-      await renderWorkbench(client, 'en', undefined, undefined, { defaultsVersion: 1 });
-      expect(container.textContent).not.toContain(copy.m3.brainstorm.stale);
-      await write('Kept words');
-      expect(save.mock.calls.map((call) => call.slice(1))).toEqual([[{ path: '/repo', generation: 3 }, 2]]);
-      expect(container.textContent).toContain('Moved');
-      expect(field(input).value).toBe('Kept words');
-      const back = { path: '/repo', generation: 6 };
-      select(back);
-      await write('More words'); // The server is back, but this session still belongs to the earlier opening.
-      expect(drafts()).toEqual([undefined, 'Saved Beta']);
-      await act(async () => dispatchWorkspaceChanged(back));
-      await write('Saved words');
-      expect(save.mock.lastCall?.[1]).toEqual(back);
-      expect(drafts()).toEqual(['Saved words', 'Saved Beta']);
-    } finally { vi.useRealTimers(); }
+    select(moved);
+    await renderWorkbench(client, 'en', undefined, undefined, { defaultsVersion: 1 });
+    expect(container.textContent).not.toContain(copy.m3.brainstorm.stale);
+    await write('Kept words');
+    expect(save.mock.calls.map((call) => call.slice(1))).toEqual([[{ path: '/repo', generation: 3 }, 2]]);
+    expect(container.textContent).toContain('Moved');
+    expect(field(input).value).toBe('Kept words');
+    const back = { path: '/repo', generation: 6 };
+    select(back);
+    await write('More words'); // The server is back, but this session still belongs to the earlier opening.
+    expect(drafts()).toEqual([undefined, 'Saved Beta']);
+    await act(async () => dispatchWorkspaceChanged(back));
+    await write('Saved words');
+    expect(save.mock.lastCall?.[1]).toEqual(back);
+    expect(drafts()).toEqual(['Saved words', 'Saved Beta']);
+  });
+
+  test('a failed edit keeps confirmed folders but opening one still waits for the draft', async () => {
+    const { client, container, recent, write, select, save, stored } = await localProjects();
+    select(beta);
+    await act(async () => dispatchWorkspaceChanged(beta));
+    const failure = new Error('Draft not saved');
+    save.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    vi.useFakeTimers();
+    await write('PENDING-B');
+    expect(recent()?.textContent).toContain('/repo');
+    const open = client.selectWorkspace = vi.fn(async () => select({ path: '/repo', generation: 5 }));
+    await act(async () => { recent()!.find('button', () => true)!.dispatchEvent(new Event('click', { bubbles: true })); });
+    await click(container, copy.setup.applyPath);
+    expect(open).not.toHaveBeenCalled();
+    expect(stored.get('/beta')?.brainstorm.guided_input).toBe('Saved Beta');
+    await click(container, copy.setup.applyPath);
+    expect(open).toHaveBeenCalledExactlyOnceWith('/repo');
+    expect(stored.get('/beta')?.brainstorm.guided_input).toBe('PENDING-B');
+  });
+
+  test.each(['getWorkspaceInfo', 'getCliRegistry', 'conflict', 'unversioned', 'stale', 'elsewhere'] as const)(
+    'a failed switch (%s) drops inherited folders on retry', async read => {
+    const { api, client, container, select, recent, disconnect, save, stored } = await localProjects();
+    const info = select(beta);
+    const failed = read === 'getWorkspaceInfo' || read === 'getCliRegistry';
+    if (read === 'conflict') save.mockRejectedValueOnce(new ApiError(409, 'Stale', { code: 'SESSION_CONFLICT' }));
+    else if (failed) api[read].mockRejectedValueOnce(new Error('Setup failed'));
+    else {
+      stored.get(beta.path)!.workspace_path = beta.path;
+      const identity = read === 'elsewhere' ? { path: '/other' } : { generation: read === 'stale' ? 8 : undefined };
+      api.getWorkspaceInfo.mockResolvedValueOnce({ ...info, ...identity, has_commits: false });
+    }
+    if (read === 'getCliRegistry') await disconnect();
+    await act(async () => dispatchWorkspaceChanged(beta));
+    if (read === 'conflict' || failed) expect(container.textContent).toContain(read === 'conflict' ? copy.m3.launch.sessionConflict : 'Setup failed');
+    else expect(recent()).toBeUndefined();
+    if (read === 'conflict') {
+      expect(save.mock.calls).toEqual([path]);
+      const reload = deferred();
+      const readSession = api.getGuidedSession.getMockImplementation()!;
+      api.getGuidedSession.mockImplementationOnce(() => reload.promise.then(readSession));
+      await click(container, copy.m3.brainstorm.reload);
+      await act(async () => reload.resolve());
+    } else await act(async () => {
+      container.find('button', node => node.className === 'readiness-capsule__refresh')!.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await renderWorkbench(client, 'en');
+    if (read === 'conflict') expect(save.mock.calls.filter(([patch]) => patch.workspace_path)).toEqual([path, path]);
+    expect(recent()?.textContent).toContain('/beta');
+    expect(recent()?.textContent).not.toContain('/repo');
   });
 
   test.each(['offline', 'conflict'])('a target path that cannot be saved (%s) is shown and never resent by itself', async (reason) => {
