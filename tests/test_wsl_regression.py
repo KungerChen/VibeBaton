@@ -546,3 +546,8 @@ class NoWindowFlagTests(unittest.TestCase):
         for key, value in expected.items():
             self.assertEqual(mocked_run.call_args.kwargs.get(key), value)
 
+    def test_wsl_trial_default_workers_match_linux_cap(self):
+        import wsl_trial
+
+        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(14, os.cpu_count() or 14))
+

@@ -351,6 +351,19 @@ class T(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertLess(again.stdout.index("test_measured.py"), again.stdout.index("test_node_models_engine.py"))
 
+    def test_cold_priority_non_heavy_modules_precede_unprioritized_heavy_modules(self) -> None:
+        modules = {
+            "test_run_recovery": PASS, "test_limited_repairs": PASS,
+            "test_commit_failure_patch": PASS + PADDING, "test_light": PASS + PADDING * 2,
+        }
+        result, attempts, _ = self.measured(modules, "-j", "1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([a["module"] for a in attempts], [
+            "test_run_recovery.py", "test_limited_repairs.py",
+            "test_commit_failure_patch.py", "test_light.py",
+        ])
+        self.assertEqual([a["heavy"] for a in attempts], [False, False, True, False])
+
     def test_git_history_uses_measured_first_runs_only_and_changes_heavy_recheck(self) -> None:
         first = self.run_script({"test_hot": PASS, "test_cold": PASS}, "-j", "1")
         root = self.ran_marker(first).parents[1]
