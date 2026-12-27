@@ -419,3 +419,33 @@ sys.stderr.flush()
         self.assertIn("测试输出\n", result["text"])
         self.assertTrue(result["text"].endswith("测试输出\n"))
         self.assertNotIn("\ufffd", result["text"])
+
+    def test_detect_editable_venv_warnings_decodes_percent_encoded_and_localhost_file_urls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "My Repo 测试"
+            repo.mkdir()
+            sp = repo / ".venv" / "Lib" / "site-packages"
+            sp.mkdir(parents=True)
+            (repo / ".venv" / "pyvenv.cfg").write_text("home = C:/Python\n", encoding="utf-8")
+            dist_info = sp / "demo-0.1.dist-info"
+            dist_info.mkdir()
+
+            uri = repo.resolve().as_uri()
+            self.assertIn("%20", uri)
+            localhost_uri = uri.replace("file:///", "file://localhost/", 1)
+
+            for label, candidate_url, expected_count in (
+                ("percent_encoded_utf8", uri, 1),
+                ("localhost_file_uri", localhost_uri, 1),
+                ("remote_host_ignored", uri.replace("file:///", "file://otherhost/", 1), 0),
+                ("https_scheme_ignored", "https://example.com/repo", 0),
+            ):
+                with self.subTest(case=label):
+                    (dist_info / "direct_url.json").write_text(
+                        json.dumps({"url": candidate_url, "dir_info": {"editable": True}}),
+                        encoding="utf-8",
+                    )
+                    warnings = gates.detect_editable_venv_warnings(repo)
+                    self.assertEqual(len(warnings), expected_count)
+                    if expected_count:
+                        self.assertEqual(Path(warnings[0]["target"]), repo.resolve())

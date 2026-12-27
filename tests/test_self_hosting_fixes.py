@@ -274,6 +274,58 @@ class TestPromoteSeedSafetyGuard(unittest.TestCase):
             self.assertTrue((dest / "src" / "vibebaton" / "cli.py").is_file())
             self.assertTrue((dest / "presets" / "dsh-headless-opencode-go.patch.yml").is_file())
 
+    def test_rmtree_readonly_retry_clears_readonly_files_and_retries_transient_locks(self) -> None:
+        import os
+        import stat
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backup = Path(tmp) / "runner.previous-old"
+            nested = backup / "runner" / ".git" / "objects"
+            nested.mkdir(parents=True)
+            ro_file = nested / "obj"
+            ro_file.write_text("immutable", encoding="utf-8")
+            os.chmod(ro_file, stat.S_IREAD)
+
+            cli._rmtree_readonly_retry(backup)
+            self.assertFalse(backup.exists())
+
+            # Simulate transient WinError 32 / PermissionError before succeeding on retry.
+            locked = Path(tmp) / "runner.previous-locked"
+            locked.mkdir()
+            locked_file = locked / "lock.txt"
+            locked_file.write_text("busy", encoding="utf-8")
+            real_unlink = os.unlink
+            attempts = {"count": 0}
+
+            def flaky_rmtree(path: Path, **kwargs: object) -> None:
+                handler = kwargs.get("onexc") or kwargs.get("onerror")
+                self.assertIsNotNone(handler)
+
+                def flaky_unlink(target: str) -> None:
+                    attempts["count"] += 1
+                    if attempts["count"] < 2:
+                        exc = PermissionError("sharing violation")
+                        exc.winerror = 32  # type: ignore[attr-defined]
+                        raise exc
+                    real_unlink(target)
+
+                try:
+                    flaky_unlink(str(locked_file))
+                except OSError as exc:
+                    if "onexc" in kwargs:
+                        handler(flaky_unlink, str(locked_file), exc)
+                    else:
+                        handler(flaky_unlink, str(locked_file), (type(exc), exc, None))
+                locked.rmdir()
+
+            with (
+                mock.patch.object(cli.time, "sleep"),
+                mock.patch.object(cli.shutil, "rmtree", side_effect=flaky_rmtree),
+            ):
+                cli._rmtree_readonly_retry(locked)
+            self.assertEqual(attempts["count"], 2)
+            self.assertFalse(locked.exists())
+
 
 class TestSandboxArchiveCompleteness(unittest.TestCase):
     def test_runtime_archive_includes_preset_patch_overlays(self) -> None:
