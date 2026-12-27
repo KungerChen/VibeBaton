@@ -2243,11 +2243,16 @@ def _display_command(command: list[str], literals: tuple[re.Pattern[str], ...]) 
     return shown
 
 
-def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+def _provider_names_payload(config: BatonConfig) -> dict[str, dict[str, str]]:
     from . import dsh_profiles
 
-    literals = case_export._literal_secret_patterns(None, credentials_path, config)
     display_names = dsh_profiles.discovered_dsh_display_names()
+    return {name: {"display_name": display_names[name]} if name in display_names else {} for name in config.providers}
+
+
+def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+    literals = case_export._literal_secret_patterns(None, credentials_path, config)
+    names = _provider_names_payload(config)
     return {
         "config_path": str(path),
         "providers": {
@@ -2255,7 +2260,7 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
                 "max_concurrency": provider.max_concurrency,
                 "command": _display_command(provider.command, literals),
                 **({"billing_kind": provider.billing_kind} if provider.billing_kind is not None else {}),
-                **({"display_name": display_names[name]} if name in display_names else {}),
+                **names[name],
             }
             for name, provider in config.providers.items()
         },
@@ -4770,6 +4775,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {key: result[key] for key in ("status", "visited_nodes", "trace")})
 
     def _get_config_roles(self) -> None:
+        if parse_qs(urlsplit(self.path).query).get("providers") == ["1"]:
+            # The setup wizard only needs the configured names; the full reply below also checks every provider.
+            with self.server.config_lock:
+                config = self.server.loader.current
+                workspace = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
+            self._send_json(200, {"workspace": workspace, "providers": _provider_names_payload(config)})
+            return
         with self.server.config_lock:
             config = self.server.loader.current
             payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)

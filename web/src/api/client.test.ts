@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vitest';
 import { useHashRoute, type Route } from '../lib/hashRoute';
 import { TestDocument } from '../testSupport/reactDom';
+import { formatProviderDisplay } from '../i18n/presets';
 import { presetToItem, specialist_panel, starter_2tier } from '../data/presets';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
 import { filterPresets } from '../components/recipePlaza';
@@ -767,6 +768,25 @@ test('reads and updates roles with CLI-style fallback targets', async () => {
     ['/api/config/roles', { method: 'GET' }],
     ['/api/config/roles/bulk_worker', jsonRequest('PUT', payload)],
   ]);
+});
+
+test('reads configured provider names from the light query, and from the full config an older server sends', async () => {
+  const light = {
+    workspace: { path: '/repo', generation: 2 },
+    providers: { claude_sub: {}, dsh_light_fixture: { display_name: 'Light fixture' } },
+  };
+  const older = {
+    config_path: '.baton/baton.toml', roles: {}, budget_profile: 'balanced', model_catalog: [],
+    provider_display_names: { dsh_older_fixture: 'Top-level name' },
+    providers: { dsh_older_fixture: { command: ['dsh'], max_concurrency: 1, display_name: ' ' } },
+  };
+  const { client, fetchImpl } = await localClient(light, older);
+  await expect(client.getConfiguredProviders()).resolves.toEqual(light);
+  expect(formatProviderDisplay('dsh_light_fixture')).toBe('Light fixture');
+  expect(Object.keys((await client.getConfiguredProviders())!.providers)).toEqual(['dsh_older_fixture']);
+  expect(formatProviderDisplay('dsh_older_fixture')).toBe('Top-level name');
+  expect(fetchImpl.mock.calls.slice(1)).toEqual(Array(2).fill(['/api/config/roles?providers=1', { method: 'GET' }]));
+  await expect(demoClient().client.getConfiguredProviders()).resolves.toBeNull();
 });
 
 test('reads the roles and model catalog and saves the budget profile over HTTP', async () => {
