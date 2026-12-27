@@ -82,6 +82,8 @@ export interface GuidedSessionState {
   workspace?: WorkspaceIdentity;
   loading: boolean;
   saving: boolean;
+  /** Includes edits still in the debounce queue and writes waiting for retry. */
+  pendingInput?: boolean;
   error: unknown | null;
   canSave?: boolean;
   /** A lost launch preparation receipt must be checked by reading, never by resending the write. */
@@ -429,7 +431,9 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     }
   }, [api]);
 
-  return { session, workspace, loading, saving, error, needsLaunchCheck, sessionConflict,
+  const pendingInput = inFlightWrite.current?.edits.guided_input !== undefined
+    || queue.current.some(write => write.edits.guided_input !== undefined);
+  return { session, workspace, loading, saving, pendingInput, error, needsLaunchCheck, sessionConflict,
     canSave: Boolean(session && !isResetting && !needsLaunchCheck && !sessionConflict),
     syncRevision, save, flush, ensureLaunchRequestId, reset };
 }

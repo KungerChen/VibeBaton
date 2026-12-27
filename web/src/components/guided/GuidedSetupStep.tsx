@@ -752,6 +752,7 @@ export interface SetupReadinessReport {
   input: SetupReadinessInput;
   /** Loading, scanning, or another action of this step is still running. */
   checking: boolean;
+  draftAllowed?: boolean;
   /** Reads the folder and scans the tools again; null when that check failed (the step shows why), undefined when it was replaced. */
   recheck(): Promise<SetupReadinessInput | null | undefined>;
 }
@@ -761,10 +762,6 @@ export function confirmLineup(lineup: RecommendedLineup | null, onReady: (lineup
   if (!lineup?.ready) return false;
   onReady(lineup);
   return true;
-}
-
-function errorText(error: unknown, locale: Locale): string {
-  return localizeGuidedError(error, locale);
 }
 
 export interface GuidedDriverRowProps {
@@ -804,6 +801,13 @@ function safeHttpUrl(raw: string): string | null {
   } catch {
     return null;
   }
+}
+
+function progress(label: string) {
+  return <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
+    <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
+    <span className="guided-setup__progress-text">{label}</span>
+  </div>;
 }
 
 /** One toolkit row: name, tier badge, status pill, diagnostics, and action. */
@@ -888,12 +892,7 @@ export function GuidedDriverRow({
           </button>
         </div>
       ) : null}
-      {isInstalling || isLoggingIn ? (
-        <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
-          <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
-          <span className="guided-setup__progress-text">{isInstalling ? copy.installing : copy.openingLogin}</span>
-        </div>
-      ) : null}
+      {(isInstalling || isLoggingIn) && progress(isInstalling ? copy.installing : copy.openingLogin)}
       {feedback ? <p className="guided-setup__done-note" role="status">{feedback}</p> : null}
       {login ? (
         <p className="guided-setup__login-note">
@@ -966,12 +965,10 @@ function hasSessionApi(api: GuidedSetupApi): api is GuidedSetupApi & GuidedSessi
 /** Guided step 1: choose a workspace, prepare Git and inspect the available coding tools. */
 export function GuidedSetupStep(props: GuidedSetupStepProps) {
   const api = props.api ?? getDefaultApi();
-  if (props.providersOnly) return <GuidedSetupBody {...props} api={api} guidedSession={null} />;
-  if (props.guidedSession) return <GuidedSetupBody {...props} api={api} guidedSession={props.guidedSession} />;
-  if (props.apiMode !== null && hasSessionApi(api)) {
+  if (!props.providersOnly && !props.guidedSession && props.apiMode !== null && hasSessionApi(api)) {
     return <GuidedSetupWithSession {...props} api={api} />;
   }
-  return <GuidedSetupBody {...props} api={api} guidedSession={null} />;
+  return <GuidedSetupBody {...props} api={api} guidedSession={props.providersOnly ? null : props.guidedSession ?? null} />;
 }
 
 function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetupApi & GuidedSessionApi }) {
@@ -997,18 +994,15 @@ function GuidedSetupBody({
   }), [api]);
   const [pathInput, setPathInput] = useState('');
   const [drivers, setDrivers] = useState<CliDriver[]>([]);
-  const [entries, setEntries] = useState<Record<string, CliScanEntry>>({});
-  const [httpApiKeysPresent, setHttpApiKeysPresent] = useState<string[]>([]);
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<string[] | undefined>(undefined);
-  const [modelCatalog, setModelCatalog] = useState<Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers' | 'efforts'>>(
-    () => BUILTIN_MODEL_CATALOG,
-  );
+  const [modelCatalog, setModelCatalog] = useState(BUILTIN_MODEL_CATALOG);
   const cancelCatalogRefetch = useRef<(() => void) | null>(null);
   const [customRoles, setCustomRoles] = useState<Record<string, string> | null>(() => initialRoles);
   const [customModelOverrides, setCustomModelOverrides] = useState<Record<string, string> | null>(() => initialModelOverrides);
   // Saved settings the server just corrected (shown once; the server already saved the fix).
-  const [savedCorrections, setSavedCorrections] = useState<EffortCorrection[]>([]);
+  const [profiles, setProfiles] = useState<Awaited<ReturnType<BatonApiClient['getLineupProfiles']>>>();
+  const savedCorrections = profiles?.corrections ?? [];
   // Restoring the session can supply initialRoles while the first profile read is still pending.
   const readProfiles = useMemo(() => {
     let pending: ReturnType<BatonApiClient['getLineupProfiles']> | undefined;
@@ -1018,9 +1012,10 @@ function GuidedSetupBody({
       return pending.catch(() => null);
     };
   }, [api, apiMode, providersOnly]);
-  const [savedProfiles, setSavedProfiles] = useState<SavedLineupProfile[]>([]);
   const [driverFilter, setDriverFilter] = useState<DriverFilter>('all');
   const [scanResult, setScanResult] = useState<CliScanResult | null>(null);
+  const entries = useMemo(() => Object.fromEntries(scanResult?.drivers.map(entry => [entry.id, entry]) ?? []), [scanResult]);
+  const httpApiKeysPresent = scanResult?.http_api_keys_present ?? [];
   const [deferredScan, setDeferredScan] = useState<{ api: GuidedSetupApi; path: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -1056,20 +1051,13 @@ function GuidedSetupBody({
   const [busy, setBusy] = useState<string | null>('load');  // The first load is due from the start.
   const busyGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
-  const [acceptingRecommendation, setAcceptingRecommendation] = useState(false);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
-  const firstUseInFlight = useRef(false);
+  const entryInFlight = useRef(false);
   const autoContinued = useRef(false);
 
-  const localeRef = useRef(locale);
-  localeRef.current = locale;
-  const initialRolesRef = useRef(initialRoles);
-  initialRolesRef.current = initialRoles;
-  const initialModelOverridesRef = useRef(initialModelOverrides);
-  initialModelOverridesRef.current = initialModelOverrides;
-  const onFirstUseReadRef = useRef(onFirstUseRead);
-  onFirstUseReadRef.current = onFirstUseRead;
-
+  const loadProps = { locale, onFirstUseRead, hasTeam: initialRoles !== null || initialModelOverrides !== null };
+  const latest = useRef(loadProps);
+  latest.current = loadProps;
   const run = useCallback(async (key: string, task: () => Promise<void>) => {
     const generation = ++busyGeneration.current;
     const epoch = workspaceEpoch.current;
@@ -1080,8 +1068,8 @@ function GuidedSetupBody({
       await task();
     } catch (failure) {
       if (!mounted.current || epoch !== workspaceEpoch.current) return;
-      if (key === 'create') setCreateError(errorText(failure, localeRef.current));
-      else setError(errorText(failure, localeRef.current));
+      if (key === 'accept') setRecommendationError(MESSAGES[latest.current.locale].guided.m3.lineup.firstUse.failed);
+      else (key === 'create' ? setCreateError : setError)(localizeGuidedError(failure, latest.current.locale));
     } finally {
       if (mounted.current && generation === busyGeneration.current) setBusy(null);
     }
@@ -1099,12 +1087,10 @@ function GuidedSetupBody({
     if (signInRefresh.current && result.scan.drivers.some((entry) =>
       entry.id === signInRefresh.current?.driverId && entry.status === 'ready')) signInRefresh.current = null;
     setScanResult(result.scan);
-    setEntries(Object.fromEntries(result.scan.drivers.map((entry) => [entry.id, entry])));
     setInstallOpen((current) => current && result.scan.drivers.some((entry) => entry.id === current && entry.status === 'missing') ? current : null);
     setPrereqOpen((current) => current && result.scan.drivers.some((entry) =>
       entry.id === current.driverId && entry.prereq_missing.includes(current.prereqId)) ? current : null);
     setScanPrereqs(result.prereqs ?? []);
-    setHttpApiKeysPresent(result.scan.http_api_keys_present);
     setLineup(result.lineup);
     if (refreshCatalog) {
       invalidateProjectModelCatalog(api);
@@ -1151,7 +1137,7 @@ function GuidedSetupBody({
   /** One fresh scan; a failure shows as the step's error. */
   const rescanOrShowError = useCallback((refreshCatalog: boolean) => (
     scanRegistry(workspacePath.current, true, refreshCatalog).catch((failure: unknown) => {
-      if (mounted.current) setError(errorText(failure, localeRef.current));
+      if (mounted.current) setError(localizeGuidedError(failure, latest.current.locale));
       return undefined;
     })
   ), [scanRegistry]);
@@ -1215,7 +1201,7 @@ function GuidedSetupBody({
     const current = () => round === loadRound.current && epoch === workspaceEpoch.current;
     const profiles = readProfiles();
     void profiles.then(store => {
-      if (current()) onFirstUseReadRef.current?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
+      if (current()) latest.current.onFirstUseRead?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
     });
     const read = await Promise.all([
       api.getWorkspaceInfo(),
@@ -1238,14 +1224,8 @@ function GuidedSetupBody({
     setRegistryPrereqs(registry.prereqs ?? []);
     setConfiguredProviders(providers);
     if (lineupStore) {
-      setSavedProfiles(lineupStore.profiles);
-      setSavedCorrections(lineupStore.corrections ?? []);
-      if (
-        initialRolesRef.current === null
-        && initialModelOverridesRef.current === null
-        && lineupStore.last_used
-        && Object.keys(lineupStore.last_used.roles).length > 0
-      ) {
+      setProfiles(lineupStore);
+      if (!latest.current.hasTeam && lineupStore.last_used && Object.keys(lineupStore.last_used.roles).length) {
         setCustomRoles(lineupStore.last_used.roles);
         setCustomModelOverrides(lineupStore.last_used.model_overrides);
       }
@@ -1316,7 +1296,6 @@ function GuidedSetupBody({
     setConfiguredProviders(undefined);
     setLineup(null);
     setRecommendationError(null);
-    setEntries({});
     setScanResult(null);
     setDetailsOpen(false);
     signInRefresh.current = null;
@@ -1329,7 +1308,7 @@ function GuidedSetupBody({
       workspacePath.current = current.path;
       setWorkspace(current);
       setPathInput(current.path);
-      onWorkspaceChanged?.(current, errorText(failure, locale));
+      onWorkspaceChanged?.(current, localizeGuidedError(failure, locale));
       throw failure;
     }
     if (!currentSwitch()) return;
@@ -1353,6 +1332,8 @@ function GuidedSetupBody({
   // A typed path changes nothing until it is opened, so nothing may act on the current project meanwhile.
   const pathPending = !providersOnly && workspace !== null && path !== workspace.path;
   const workspaceSettled = workspaceSaved && !pathPending;
+  const confirming = busy === 'accept' || busy === 'continue' || busy === 'manual';
+  const draftAllowed = workspaceSettled && !confirming && (workspace !== null || !path);
   // An automatic step checks this again after saving: the user may have opened the tools or typed another path.
   const mayAutoContinue = useRef(false);
   mayAutoContinue.current = autoContinue && workspaceSettled;
@@ -1398,7 +1379,7 @@ function GuidedSetupBody({
     try {
       await task();
     } catch (failure) {
-      if (mounted.current) setInstallError(errorText(failure, locale));
+      if (mounted.current) setInstallError(localizeGuidedError(failure, locale));
     } finally {
       installInFlight.current = false;
       if (mounted.current) setBusy(null);
@@ -1423,7 +1404,6 @@ function GuidedSetupBody({
         return;
       }
       const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
-      setEntries((current) => ({ ...current, [driver.id]: installed }));
       setScanResult((current) => current ? {
         ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
       } : current);
@@ -1473,18 +1453,10 @@ function GuidedSetupBody({
     [configuredProviders, drivers, entries, httpApiKeysPresent, lineup],
   );
 
-  const pendingApiDrivers = useMemo(
-    () => driversNeedingApiKey(drivers, entries, httpApiKeysPresent),
-    [drivers, entries, httpApiKeysPresent],
-  );
-  const pendingApiKeyByDriver = useMemo(
-    () => Object.fromEntries(pendingApiDrivers.map(({ driver, envKey }) => [driver.id, envKey])),
-    [pendingApiDrivers],
-  );
-  const baselineLineup = useMemo<RecommendedLineup | null>(
-    () => (lineup && lineup.ready ? buildTieredLineup(lineup, selectableProviders, modelCatalog) : lineup),
-    [lineup, modelCatalog, selectableProviders],
-  );
+  const pendingApiDrivers = driversNeedingApiKey(drivers, entries, httpApiKeysPresent);
+  const pendingApiKeyByDriver = Object.fromEntries(pendingApiDrivers.map(({ driver, envKey }) => [driver.id, envKey]));
+  const baselineLineup = useMemo(() => lineup?.ready ? buildTieredLineup(lineup, selectableProviders, modelCatalog) : lineup,
+    [lineup, modelCatalog, selectableProviders]);
 
   const effectiveLineup = useMemo<RecommendedLineup | null>(() => {
     if (!baselineLineup || !baselineLineup.ready) return baselineLineup;
@@ -1514,25 +1486,18 @@ function GuidedSetupBody({
 
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
   const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;
-  const firstUseBlocksAutoContinue = firstUse === 'loading' || firstUseActive;
   const lineupWithStatus = effectiveLineup ? { ...effectiveLineup, customized: lineupCustomized } : null;
   const isBusy = busy !== null || scanning;
   const sessionUnavailable = Boolean(guidedSession && !guidedSession.session);
 
-  const matchedProfile = useMemo(
-    () => matchSavedProfile(savedProfiles, effectiveLineup),
-    [effectiveLineup, savedProfiles],
-  );
-
-  const readinessInput = useMemo<SetupReadinessInput>(
-    () => ({ workspace, drivers, scan: scanResult, recommended: lineup, configuredProviders }),
-    [configuredProviders, drivers, lineup, scanResult, workspace],
-  );
+  const matchedProfile = useMemo(() => matchSavedProfile(profiles?.profiles ?? [], effectiveLineup), [effectiveLineup, profiles]);
+  const readinessInput = useMemo(() => ({ workspace, drivers, scan: scanResult, recommended: lineup, configuredProviders }),
+    [configuredProviders, drivers, lineup, scanResult, workspace]);
   const readiness = workspaceReadiness(readinessInput, effectiveLineup?.roles);
   const canContinue = readiness !== null && readiness.state !== 'blocked';
   const cannotContinue = isBusy || sessionUnavailable || !workspaceSettled || !canContinue;
 
-  const readinessInputRef = useRef(readinessInput);
+  const readinessInputRef = useRef<SetupReadinessInput>(readinessInput);
   readinessInputRef.current = readinessInput;
 
   const recheck = useCallback(async (): Promise<SetupReadinessInput | null | undefined> => {
@@ -1554,56 +1519,26 @@ function GuidedSetupBody({
   const scan = (repoPath?: string) => loaded.current
     ? run('scan', async () => { await scanRegistry(repoPath, true); }) : recheck();
 
-  const saveLastUsed = async (selected: RecommendedLineup) => {
-    await api.saveLastUsedLineup?.({
-      roles: selected.roles,
-      model_overrides: selected.model_overrides ?? {},
-      profile_id: matchedProfile?.id ?? null,
-      profile_name: matchedProfile?.name ?? null,
-    });
-  };
+  const saveLastUsed = async ({ roles, model_overrides = {} }: RecommendedLineup) => api.saveLastUsedLineup?.({
+    roles, model_overrides, profile_id: matchedProfile?.id ?? null, profile_name: matchedProfile?.name ?? null,
+  });
 
-  const handleConfirmLineup = (automatic = false) => {
-    if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSettled) return;
+  // All entry paths flush the same session. Only explicit acceptance persists the first recommendation.
+  const confirm = (action: 'auto' | 'continue' | 'accept' | 'manual') => {
+    if (!lineupWithStatus?.ready || cannotContinue || entryInFlight.current || firstUse === 'loading') return;
     const epoch = workspaceEpoch.current;
-    void run('continue', async () => {
-      if (!await rememberWorkspace(workspace)) return;
-      if (!mounted.current || epoch !== workspaceEpoch.current) return;
-      autoContinued.current = !automatic || mayAutoContinue.current;
-      if (!autoContinued.current) return;
-      // Standalone setup owns persistence. The workbench saves on acceptance or launch.
-      if (firstUse === undefined) void saveLastUsed(effectiveLineup).catch(() => {});
-      // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
-      confirmLineup({ ...effectiveLineup, customized: lineupCustomized }, onReady);
-    });
-  };
-
-  /** Leaves the first-use card: accept saves the recommended team, otherwise the lineup editor opens next. */
-  const finishFirstUse = (accept: boolean) => {
-    if (!lineupWithStatus?.ready || cannotContinue || firstUseInFlight.current) return;
-    const epoch = workspaceEpoch.current;
-    firstUseInFlight.current = true;
-    setAcceptingRecommendation(accept);
+    const current = () => mounted.current && epoch === workspaceEpoch.current;
+    entryInFlight.current = true;
     setRecommendationError(null);
-    setError(null);
-    void (async () => {
-      try {
-        if (!await rememberWorkspace(workspace)) return;
-        if (!mounted.current || epoch !== workspaceEpoch.current) return;
-        if (accept) await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
-        if (!mounted.current || epoch !== workspaceEpoch.current) return;
-        autoContinued.current = true;
-        if (!accept) onConfigureManually?.(lineupWithStatus);
-        confirmLineup(lineupWithStatus, onReady);
-      } catch (failure) {
-        if (!mounted.current || epoch !== workspaceEpoch.current) return;
-        if (accept) setRecommendationError(lineupCopy.firstUse.failed);
-        else setError(errorText(failure, locale));
-      } finally {
-        firstUseInFlight.current = false;
-        if (mounted.current) setAcceptingRecommendation(false);
-      }
-    })();
+    void run(action, async () => {
+      if (!await rememberWorkspace(workspace) || !current()) return;
+      autoContinued.current = action !== 'auto' || mayAutoContinue.current;
+      if (!autoContinued.current) return;
+      if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
+      else if (action === 'manual') onConfigureManually?.(lineupWithStatus);
+      else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
+      if (current()) confirmLineup(lineupWithStatus, onReady);
+    }).finally(() => { entryInFlight.current = false; });
   };
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
@@ -1616,18 +1551,17 @@ function GuidedSetupBody({
 
   const checking = isBusy || deferredScan !== null;
   useEffect(() => {
-    onReadiness?.({ input: readinessInput, checking, recheck });
-  }, [checking, onReadiness, readinessInput, recheck]);
+    onReadiness?.({ input: readinessInput, checking, recheck, draftAllowed });
+  }, [checking, onReadiness, readinessInput, recheck, draftAllowed]);
 
   // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {
     if (!autoContinue) autoContinued.current = false;
-    // Acceptance hands its own team over; releasing the gate must not continue a second time.
-    if (!autoContinue || firstUseBlocksAutoContinue || firstUseInFlight.current) return;
-    if (autoContinued.current || readiness?.state !== 'ready' || isBusy || sessionUnavailable || !workspaceSettled) return;
+    if (!autoContinue || firstUseActive || firstUse === 'loading' || entryInFlight.current) return;
+    if (autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
     autoContinued.current = true;
-    handleConfirmLineup(true);
-  }, [autoContinue, firstUseBlocksAutoContinue, readiness?.state, isBusy, sessionUnavailable, workspaceSettled]);
+    confirm('auto');
+  }, [autoContinue, firstUseActive, firstUse, readiness?.state, cannotContinue]);
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
@@ -1646,25 +1580,33 @@ function GuidedSetupBody({
     <div className="guided-setup__team-actions">
       <button type="button" className="guided-setup__button guided-setup__button--primary"
         data-primary={primaryTarget === 'continue' ? 'true' : undefined}
-        disabled={cannotContinue || acceptingRecommendation || firstUse === 'loading'}
-        onClick={() => firstUseActive ? finishFirstUse(true) : handleConfirmLineup()}>
-        {firstUseActive ? (acceptingRecommendation ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
+        disabled={cannotContinue || firstUse === 'loading'}
+        onClick={() => confirm(firstUseActive ? 'accept' : 'continue')}>
+        {firstUseActive ? (busy === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
           : continueLabel ?? copy.useLineup}
       </button>
       {firstUseActive && <button type="button" className="guided-setup__button"
-        disabled={cannotContinue || acceptingRecommendation} onClick={() => finishFirstUse(false)}>
+        disabled={cannotContinue} onClick={() => confirm('manual')}>
         {lineupCopy.firstUse.manual}
       </button>}
       {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
     </div>
   );
-  const workspaceBusyLabel = busy === 'browse'
-    ? copy.browsing
-    : busy === 'workspace' || busy === 'create'
-      ? copy.switchingFolder
-      : busy === 'git'
-        ? copy.initializingGit
-        : null;
+  const workspaceBusyLabel = busy === 'browse' ? copy.browsing : busy === 'git' ? copy.initializingGit
+    : busy === 'workspace' || busy === 'create' ? copy.switchingFolder : null;
+  const folderBusy = isBusy || sessionUnavailable;
+  const changePath = (value: string) => {
+    setCreateError(null);
+    setPathInput(value);
+  };
+  const folderButton = (label: string, action: () => void, target?: 'workspace' | 'open' | 'git' | 'presets', blocked = false) => (
+    <button type="button" className={target === 'workspace' || target === 'git'
+      ? 'guided-setup__button guided-setup__button--primary' : 'guided-setup__button'}
+      data-guided-apply-worktree-presets={target === 'presets' ? 'true' : undefined}
+      data-primary={target === primaryTarget ? 'true' : undefined} disabled={folderBusy || blocked} onClick={action}>
+      {label}
+    </button>
+  );
   const wtCopy = MESSAGES[locale].projectDefaults.worktreePresets;
   const candidates = worktreePresets?.candidates;
   const hasUnappliedWorktreeCandidates = hasPresetSuggestions(worktreePresets);
@@ -1676,22 +1618,9 @@ function GuidedSetupBody({
       {!providersOnly && <section className="guided-setup__card">
         <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
           <h3 className="guided-setup__title">{copy.currentFolder}</h3>
-          <button
-            type="button"
-            className="guided-setup__button guided-setup__button--primary"
-            data-primary={primaryTarget === 'workspace' ? 'true' : undefined}
-            disabled={isBusy || sessionUnavailable}
-            onClick={() => void selectFolder(api.browseWorkspace ? 'browse' : 'workspace')}
-          >
-            {busy === 'browse' ? copy.browsing : copy.pickFolder}
-          </button>
-          {createSource && (
-            <button type="button" className="guided-setup__button"
-              disabled={isBusy || sessionUnavailable || !canCreate}
-              onClick={() => void selectFolder('create')}>
-              {MESSAGES[locale].unattended.create}
-            </button>
-          )}
+          {folderButton(busy === 'browse' ? copy.browsing : copy.pickFolder,
+            () => void selectFolder(api.browseWorkspace ? 'browse' : 'workspace'), 'workspace')}
+          {createSource && folderButton(MESSAGES[locale].unattended.create, () => void selectFolder('create'), undefined, !canCreate)}
         </div>
         {createSource && <p className="guided-setup__path">
           <strong>{MESSAGES[locale].unattended.create}</strong> · {MESSAGES[locale].unattended.createHint}
@@ -1703,79 +1632,36 @@ function GuidedSetupBody({
             disabled={busy === 'create'}
             aria-label={copy.currentFolder}
             placeholder={copy.pathPlaceholder}
-            onChange={(event) => {
-              setCreateError(null);
-              setPathInput(event.target.value);
-            }}
+            onChange={event => changePath(event.target.value)}
             onKeyDown={(event) => {
               if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Enter' && !isBusy && !sessionUnavailable && pathInput.trim() !== '') {
+              if (event.key === 'Enter' && !folderBusy && path) {
                 event.preventDefault();
                 void selectFolder();
               }
             }}
           />
-          {pathPending ? (
-            <button
-              type="button"
-              className="guided-setup__button"
-              disabled={isBusy || sessionUnavailable}
-              onClick={() => {
-                setCreateError(null);
-                setPathInput(workspace.path);
-              }}
-            >
-              {copy.resetPath}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="guided-setup__button"
-            data-primary={primaryTarget === 'open' ? 'true' : undefined}
-            disabled={isBusy || sessionUnavailable || pathInput.trim() === ''}
-            onClick={() => void selectFolder()}
-          >
-            {busy === 'workspace' ? copy.switchingFolder : copy.applyPath}
-          </button>
+          {pathPending && folderButton(copy.resetPath, () => changePath(workspace.path))}
+          {folderButton(busy === 'workspace' ? copy.switchingFolder : copy.applyPath, () => void selectFolder(), 'open', !path)}
         </div>
         {createError && <p className="guided-setup__error" role="alert">{createError}</p>}
         {pathNote && !workspaceBusyLabel ? <p className="guided-setup__git" data-git={false} role="status">{pathNote}</p> : null}
-        {workspaceBusyLabel ? (
-          <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
-            <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
-            <span className="guided-setup__progress-text">{workspaceBusyLabel}</span>
-          </div>
-        ) : null}
+        {workspaceBusyLabel && progress(workspaceBusyLabel)}
         {workspaceFeedback ? <p className="guided-setup__done-note" role="status">{workspaceFeedback}</p> : null}
         {workspace ? (
           <p className="guided-setup__git" data-git={historyState === 'ready'}>
             {historyState === 'ready' ? copy.gitReady : historyState === 'no-commits' ? copy.firstCommitMissing : copy.gitMissing}
           </p>
         ) : null}
-        {needsGit ? (
-          <button type="button" className="guided-setup__button guided-setup__button--primary"
-            data-primary={primaryTarget === 'git' ? 'true' : undefined} disabled={isBusy || sessionUnavailable || pathPending}
-            onClick={() => void initGit()}>
-            {historyState === 'no-commits'
-              ? (busy === 'git' ? copy.creatingFirstCommit : copy.createFirstCommit)
-              : (busy === 'git' ? copy.initializingGit : copy.initGit)}
-          </button>
-        ) : null}
+        {needsGit && folderButton(historyState === 'no-commits'
+          ? (busy === 'git' ? copy.creatingFirstCommit : copy.createFirstCommit)
+          : (busy === 'git' ? copy.initializingGit : copy.initGit), () => void initGit(), 'git', pathPending)}
         {showWorktreePresetsCard ? (
           <div className="guided-setup__presets" data-guided-worktree-presets="true">
             <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
               <span className="guided-setup__role-label">{wtCopy.title}</span>
-              {hasUnappliedWorktreeCandidates && typeof api.updateWorktreePresets === 'function' ? (
-                <button
-                  type="button"
-                  className="guided-setup__button"
-                  data-guided-apply-worktree-presets="true"
-                  disabled={isBusy || sessionUnavailable || pathPending}
-                  onClick={() => void applyRecommendedWorktreePresets()}
-                >
-                  {wtCopy.applyRecommended}
-                </button>
-              ) : null}
+              {hasUnappliedWorktreeCandidates && typeof api.updateWorktreePresets === 'function'
+                && folderButton(wtCopy.applyRecommended, () => void applyRecommendedWorktreePresets(), 'presets', pathPending)}
             </div>
             {candidates && (candidates.shared_dirs.length || candidates.copy_files.length) ? (
               <p className="guided-setup__reason">
@@ -1894,7 +1780,7 @@ function GuidedSetupBody({
           ) : null}
         </section>
       ) : null}
-      {guidedSession?.error ? <p className="guided-setup__error" role="alert">{errorText(guidedSession.error, locale)}</p> : null}
+      {guidedSession?.error ? <p className="guided-setup__error" role="alert">{localizeGuidedError(guidedSession.error, locale)}</p> : null}
 
       {error ? <p className="guided-setup__error" role="alert">{error}</p> : null}
     </BlueprintSetupLanding>
