@@ -9113,3 +9113,20 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`9a3bf9c0`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,338 passed / 0 failed / 7 skipped**，耗时 **92.9s**，回执 `9a3bf9c0ffd0-81903979ca0f`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-202100-opt-wave45-asst-rfc-winicon-lessons5
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@210258c8`，代码提交 `1943e3f9`..`6d266a41`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **全仓剩余后端模块收口 5 项修复（`6d266a41`）**：
+    - `assistant_profile.py`：新增 `_comparable_path()` 归一化 Windows `\\?\` / `\\?\UNC\` 扩展路径与 `normcase`，堵住 `profile_path_available()` 工作区与敏感路径冲突绕过。
+    - `assistant_transport.py`：`_read_stream()` 累计已读字节并以 `response.readline(remaining + 1)` 强制执行 `_MAX_RESPONSE_BYTES`（16 MiB）上限，消除无界内存风险。
+    - `assistant_telemetry.py`：`CostTotal.add()` 拒绝非有限值并校验加法结果 `math.isfinite`，防止 `1e308 + 1e308 = inf` 污染缓存并击穿严格 JSON 序列化。
+    - `rfc_checker.py`：`extract_boundary_sections` 改用 `_atx_heading_level(line)`，修复制表符缩进标题层级算为 0 导致的章节吞并/截断。
+    - `windows_icon.py`：引入 `_state_lock`，将 `_close_stop_event()` 与 `release_icons()` 移至 `_run_loop` `finally`，`stop()` 超时后不再并发关闭仍在使用的句柄或销毁 `HICON`。
+  - **第 37–44 波 5 条新工程经验入库（`1943e3f9`）**：新增 `ENG-017`、`WIN-022`、`UI-022`、`SAFE-008`、`DATA-012`（经验库增至 **127 条**），通过 `search_lessons.py --build`/`--check` 与 `test_search_lessons` 9/9 校验。
+- **验证**：
+  - Python 双平台独立全量（`6d266a41`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows，**5,343 passed / 0 failed / 7 skipped**，耗时 **96.9s**，回执 `6d266a417825-41b74f97c0c6`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
