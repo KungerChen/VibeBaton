@@ -11,6 +11,7 @@ ever taken from the trusted registry, never from client requests.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import subprocess  # contract: scan/install/login run argv lists via subprocess 
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, NotRequired, TypedDict
 
@@ -48,8 +49,13 @@ PREREQ_BINARIES: dict[str, tuple[str, ...]] = {
 _SHELL_METACHARS = frozenset(";&|`$<>\n\r")
 _PROBE_TIMEOUT_SEC = 10.0
 _ScanCacheKey = tuple[str, tuple[tuple[str, str | None], ...], frozenset[str], frozenset[str]]
-_SCAN_CACHE: dict[_ScanCacheKey, tuple[float, CliScanResult]] = {}
-_SCAN_CACHE_LOCK = threading.Lock()
+# The last full scan: when it was taken, its result, and the ticket of the probe behind each driver's entry.
+_SCAN_CACHE: dict[_ScanCacheKey, tuple[float, CliScanResult, dict[str, int]]] = {}
+# Tickets number probes in start order. A running full scan may be cached only while it is listed here;
+# its Future is None when it was forced and must not be shared.
+_SCAN_TICKETS = itertools.count(1)
+_SCAN_FLIGHTS: dict[int, tuple[_ScanCacheKey, Future[CliScanResult] | None]] = {}
+_SCAN_CACHE_LOCK = threading.Lock()  # Guards the three above; never held while probing or waiting.
 _OUTPUT_TAIL_CHARS = 4000
 # Output of a failed probe that looks like a sign-in problem (vs. a broken install).
 _AUTH_ERROR_RE = re.compile(
@@ -259,17 +265,14 @@ def load_cli_registry(path: str | Path | None = None) -> CliRegistry:
     if not isinstance(tags, list):
         raise ValueError("CLI registry 'tags' must be a list")
     validated = [_validate_driver(raw, index) for index, raw in enumerate(drivers)]
-    ids = [driver["id"] for driver in validated]
-    duplicates = sorted({driver_id for driver_id in ids if ids.count(driver_id) > 1})
-    if duplicates:
-        raise ValueError(f"Duplicate CLI driver id(s): {duplicates}")
     prereqs = data.get("prereqs", [])
     if not isinstance(prereqs, list):
         raise ValueError("CLI registry 'prereqs' must be a list")
     validated_prereqs = [_validate_prereq(raw, index) for index, raw in enumerate(prereqs)]
-    prereq_ids = [prereq["id"] for prereq in validated_prereqs]
-    if len(set(prereq_ids)) != len(prereq_ids):
-        raise ValueError("Duplicate CLI prereq id(s)")
+    for kind, items in (("driver", validated), ("prereq", validated_prereqs)):
+        ids = [item["id"] for item in items]
+        if duplicates := sorted({item_id for item_id in ids if ids.count(item_id) > 1}):
+            raise ValueError(f"Duplicate CLI {kind} id(s): {duplicates}")
     return {
         "schema_version": SCHEMA_VERSION,
         "drivers": validated,
@@ -278,12 +281,22 @@ def load_cli_registry(path: str | Path | None = None) -> CliRegistry:
     }
 
 
-def _find_driver(cli_id: str, registry: CliRegistry | None) -> CliDriver:
-    """Return the trusted registry entry for ``cli_id`` or raise ``KeyError``."""
-    for driver in (registry or load_cli_registry())["drivers"]:
-        if driver["id"] == cli_id:
-            return driver
-    raise KeyError(f"Unknown CLI driver: {cli_id!r}")
+def _find_item(kind: Literal["driver", "prereq"], item_id: str, registry: CliRegistry | None) -> Any:
+    """Return the trusted registry driver or prerequisite for ``item_id`` or raise ``KeyError``."""
+    for item in (registry or load_cli_registry())[f"{kind}s"]:  # type: ignore[literal-required]
+        if item["id"] == item_id:
+            return item
+    raise KeyError(f"Unknown CLI {kind}: {item_id!r}")
+
+
+def _run_captured(
+    argv: list[str], timeout_sec: float, env: Mapping[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run an argv list without a shell, input or console window, and capture its output as UTF-8."""
+    return subprocess.run(
+        argv, env=env, shell=False, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=timeout_sec, check=False, **_NO_WINDOW,
+    )
 
 
 def _probe(
@@ -291,19 +304,8 @@ def _probe(
 ) -> tuple[int | None, str]:
     """Run ``[binary_path, *argv[1:]]``; return (returncode or None if it could not run, stdout+stderr)."""
     try:
-        result = subprocess.run(
-            [binary_path, *argv[1:]],
-            env={**os.environ, **extra_env} if extra_env else None,
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=_PROBE_TIMEOUT_SEC,
-            check=False,
-            **_NO_WINDOW,
-        )
+        env = {**os.environ, **extra_env} if extra_env else None
+        result = _run_captured([binary_path, *argv[1:]], _PROBE_TIMEOUT_SEC, env)
     except subprocess.TimeoutExpired:
         return None, "timed out"
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -315,13 +317,11 @@ def _scan_entry(
     driver: CliDriver, keys_present: set[str], prereq_cache: Mapping[str, bool], credentials_path: Path | None,
 ) -> CliScanEntry:
     def entry(status: ScanStatus, reason_en: str, reason_zh: str, **extra: Any) -> CliScanEntry:
-        result: CliScanEntry = {
+        return {  # type: ignore[typeddict-item]
             "id": driver["id"], "status": status, "binary_path": None, "version": None,
             "prereq_missing": [], "reason_en": reason_en, "reason_zh": reason_zh,
-            "auth_verified": False,
+            "auth_verified": False, **extra,
         }
-        result.update(extra)  # type: ignore[typeddict-item]
-        return result
 
     name = driver["name"]
     prereq_missing = [prereq for prereq in driver["prereq"] if not prereq_cache[prereq]]
@@ -365,25 +365,17 @@ def _scan_entry(
             auth_verified=bool(auth_check), **found,
         )
     login = " ".join(driver["login_cmd"])
+    why_en, why_zh = f"its check failed. Try `{login}` or reinstall it.", f"自检失败，请尝试 `{login}` 或重新安装。"
     if _AUTH_ERROR_RE.search(failure_output):
-        return entry(
-            "installed_unauthenticated",
-            f"{name} is installed but not signed in. Run `{login}`.",
-            f"{name} 已安装但未登录，请运行 `{login}`。",
-            **found,
-        )
-    return entry(
-        "installed_unauthenticated",
-        f"{name} is installed but its check failed. Try `{login}` or reinstall it.",
-        f"{name} 已安装但自检失败，请尝试 `{login}` 或重新安装。",
-        **found,
-    )
+        why_en, why_zh = f"not signed in. Run `{login}`.", f"未登录，请运行 `{login}`。"
+    return entry("installed_unauthenticated", f"{name} is installed but {why_en}", f"{name} 已安装但{why_zh}", **found)
 
 
 def invalidate_scan_cache() -> None:
-    """Forget the last scan, e.g. after installing a CLI or starting a sign-in."""
+    """Forget the last scan and any still running, e.g. after installing a CLI or starting a sign-in."""
     with _SCAN_CACHE_LOCK:
         _SCAN_CACHE.clear()
+        _SCAN_FLIGHTS.clear()
 
 
 def _scan_keys(
@@ -449,6 +441,7 @@ def scan_host_clis(
 
     ``max_age_sec`` > 0 returns the last scan when it is that recent and was taken with the same
     drivers and present keys (``scanned_at`` then reports when it was taken); 0 always rescans.
+    Concurrent callers that miss the cache with the same key share one probe, including its exception.
 
     Contract (all subprocess calls are argv lists with ``shell=False`` and a short timeout):
     - Binary discovery uses ``resolve_cli_binary(driver["binary"])``.
@@ -475,15 +468,37 @@ def scan_host_clis(
         tuple((driver["id"], resolve_cli_binary(driver["binary"])) for driver in drivers),
         frozenset(keys_present), frozenset(http_keys),
     )
-    if max_age_sec > 0:
-        with _SCAN_CACHE_LOCK:
-            cached = _SCAN_CACHE.get(cache_key)
-        if cached is not None and time.monotonic() - cached[0] <= max_age_sec:
-            return copy.deepcopy(cached[1])
-    result = _probe_drivers(drivers, http_keys, keys_present, credentials_path)
+    future: Future[CliScanResult] = Future()
+    joined = None
     with _SCAN_CACHE_LOCK:
-        _SCAN_CACHE.clear()
-        _SCAN_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+        running = {ticket: shared for ticket, (key, shared) in _SCAN_FLIGHTS.items() if key == cache_key}
+        if max_age_sec > 0:
+            cached = _SCAN_CACHE.get(cache_key)
+            if cached is not None and time.monotonic() - cached[0] <= max_age_sec:
+                return copy.deepcopy(cached[1])
+            joined = next((shared for shared in running.values() if shared is not None), None)
+        else:
+            for superseded in running:
+                del _SCAN_FLIGHTS[superseded]
+        if joined is None:
+            ticket = next(_SCAN_TICKETS)
+            _SCAN_FLIGHTS[ticket] = (cache_key, future if max_age_sec > 0 else None)
+    if joined is not None:
+        return copy.deepcopy(joined.result())
+    try:
+        result = _probe_drivers(drivers, http_keys, keys_present, credentials_path)
+        snapshot = copy.deepcopy(result)
+        with _SCAN_CACHE_LOCK:
+            newest = max((started for entry in _SCAN_CACHE.values() for started in entry[2].values()), default=0)
+            if _SCAN_FLIGHTS.pop(ticket, None) and ticket > newest:
+                _SCAN_CACHE.clear()
+                _SCAN_CACHE[cache_key] = (time.monotonic(), snapshot, {driver["id"]: ticket for driver in drivers})
+    except BaseException as exc:
+        with _SCAN_CACHE_LOCK:
+            _SCAN_FLIGHTS.pop(ticket, None)  # Before waking the waiters, so that a retry probes again.
+        future.set_exception(exc)
+        raise
+    future.set_result(snapshot)
     return result
 
 
@@ -499,39 +514,33 @@ def rescan_drivers(
 
     Probes bypass cache reads (the equivalent of ``max_age_sec=0``). Refresh
     matching entries in the full host cache for the same credentials and key
-    set. The cache age still describes the unprobed drivers. Unknown IDs are
-    ignored. ``repo_path`` follows the full-scan signature for launch callers.
+    set. The cache age still describes the unprobed drivers. Full scans already
+    running for them are no longer cached or shared. Unknown IDs are ignored.
+    ``repo_path`` follows the full-scan signature for launch callers.
     """
     requested = set(driver_ids)
     drivers = (registry or load_cli_registry())["drivers"]
     http_keys, keys_present = _scan_keys(drivers, cfg, credentials_path)
     selected = [driver for driver in drivers if driver["id"] in requested]
-    result = _probe_drivers(selected, http_keys, keys_present, credentials_path)
-    refreshed = {entry["id"]: entry for entry in result["drivers"]}
-    if not refreshed:
-        return result
-
-    expected_path = _normalize_credentials_path(credentials_path)
+    scope = (_normalize_credentials_path(credentials_path), keys_present, http_keys)
     with _SCAN_CACHE_LOCK:
-        current = next(iter(_SCAN_CACHE.items()), None)
-        if current is None:
+        ticket = next(_SCAN_TICKETS)
+        for started, (key, _) in list(_SCAN_FLIGHTS.items()):
+            if selected and (key[0], *key[2:]) == scope:
+                del _SCAN_FLIGHTS[started]
+    result = _probe_drivers(selected, http_keys, keys_present, credentials_path)
+    with _SCAN_CACHE_LOCK:
+        key = next((key for key in _SCAN_CACHE if (key[0], *key[2:]) == scope), None)
+        if key is None:
             return result
-        key, (cached_at, cached) = current
-        path, binaries, cached_keys, cached_http_keys = key
-        cached_path = "" if path in ("", "None") else _normalize_credentials_path(path)
-        if cached_path != expected_path or cached_keys != keys_present or cached_http_keys != http_keys:
-            return result
-        updated: CliScanResult = {
-            **cached,
-            "drivers": [refreshed.get(entry["id"], entry) for entry in cached["drivers"]],
-        }
-        updated_binaries = tuple(
-            (driver_id, refreshed[driver_id]["binary_path"] if driver_id in refreshed else binary)
-            for driver_id, binary in binaries
+        cached_at, cached, tickets = _SCAN_CACHE.pop(key)
+        # An entry whose probe started after ours is newer, so it stays.
+        refreshed = {entry["id"]: entry for entry in result["drivers"] if ticket > tickets.get(entry["id"], ticket)}
+        entries = [refreshed.get(entry["id"], entry) for entry in cached["drivers"]]
+        binaries = {**dict(key[1]), **{driver_id: entry["binary_path"] for driver_id, entry in refreshed.items()}}
+        _SCAN_CACHE[(key[0], tuple(binaries.items()), *key[2:])] = (
+            cached_at, copy.deepcopy({**cached, "drivers": entries}), {**tickets, **dict.fromkeys(refreshed, ticket)},
         )
-        new_entry = (cached_at, copy.deepcopy(updated))
-        del _SCAN_CACHE[key]
-        _SCAN_CACHE[(expected_path, updated_binaries, cached_keys, cached_http_keys)] = new_entry
     return result
 
 
@@ -555,16 +564,14 @@ def run_cli_install(
     """
     if confirmed is not True:
         raise PermissionError("Installing a CLI requires explicit user confirmation.")
-    invalidate_scan_cache()  # The host is about to change; the next scan must look again.
-    driver = _find_driver(cli_id, registry)
-    recipe = driver["install_cmd"]
-    if not validate_install_recipe(recipe):
-        raise ValueError(f"Install recipe for {cli_id!r} is not on the installer allowlist.")
-    return _run_install_recipe(cli_id, recipe, timeout_sec)
+    return _run_install_recipe(cli_id, _find_item("driver", cli_id, registry)["install_cmd"], timeout_sec)
 
 
 def _run_install_recipe(item_id: str, recipe: list[str], timeout_sec: float) -> CliInstallResult:
-    """Run a validated registry install argv (no shell, no window) and report its output tail."""
+    """Validate and run a registry install argv (no shell, no window) and report its output tail."""
+    if not validate_install_recipe(recipe):
+        raise ValueError(f"Install recipe for {item_id!r} is not on the installer allowlist.")
+    invalidate_scan_cache()  # The host is about to change; the next scan must look again.
     # ``resolve_cli_binary`` honours PATHEXT, so ``npm`` normally resolves to ``npm.cmd`` on
     # Windows; the explicit mapping covers the unresolved case (CreateProcess ignores .cmd).
     installer = resolve_cli_binary(recipe[0])
@@ -572,10 +579,7 @@ def _run_install_recipe(item_id: str, recipe: list[str], timeout_sec: float) -> 
         installer = "npm.cmd" if sys.platform == "win32" and recipe[0] == "npm" else recipe[0]
     argv = [installer, *recipe[1:]]
     try:
-        result = subprocess.run(
-            argv, shell=False, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout_sec, check=False, **_NO_WINDOW,
-        )
+        result = _run_captured(argv, timeout_sec)
         returncode, output = result.returncode, f"{result.stdout or ''}{result.stderr or ''}"
     except subprocess.TimeoutExpired:
         returncode, output = -1, f"Install timed out after {timeout_sec:g}s."
@@ -596,14 +600,6 @@ def _run_install_recipe(item_id: str, recipe: list[str], timeout_sec: float) -> 
 
 class PrereqInstallUnavailable(Exception):
     """The registered prerequisite has no install command for this platform."""
-
-
-def _find_prereq(prereq_id: str, registry: CliRegistry | None) -> CliPrereq:
-    """Return the trusted registry prerequisite for ``prereq_id`` or raise ``KeyError``."""
-    for prereq in (registry or load_cli_registry())["prereqs"]:
-        if prereq["id"] == prereq_id:
-            return prereq
-    raise KeyError(f"Unknown CLI prereq: {prereq_id!r}")
 
 
 def prereq_install_cmd(prereq: CliPrereq) -> list[str] | None:
@@ -640,12 +636,9 @@ def run_prereq_install(
     """
     if confirmed is not True:
         raise PermissionError("Installing a prerequisite requires explicit user confirmation.")
-    recipe = prereq_install_cmd(_find_prereq(prereq_id, registry))
+    recipe = prereq_install_cmd(_find_item("prereq", prereq_id, registry))
     if recipe is None:
         raise PrereqInstallUnavailable(f"No install command for {prereq_id!r} on this platform.")
-    if not validate_install_recipe(recipe):
-        raise ValueError(f"Install recipe for {prereq_id!r} is not on the installer allowlist.")
-    invalidate_scan_cache()
     return _run_install_recipe(prereq_id, recipe, timeout_sec)
 
 
@@ -698,7 +691,7 @@ def launch_cli_login(cli_id: str, *, registry: CliRegistry | None = None) -> Cli
       (a new console window on Windows). Never types passwords or solves CAPTCHAs.
     - Returns ``launched=True``, ``command`` = the registry ``login_cmd`` and bilingual guidance.
     """
-    driver = _find_driver(cli_id, registry)
+    driver: CliDriver = _find_item("driver", cli_id, registry)
     invalidate_scan_cache()  # A sign-in changes readiness; the next scan must look again.
     login = driver["login_cmd"]
     binary_path = resolve_cli_binary(login[0])
@@ -765,7 +758,7 @@ def driver_keys_needed(
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
     drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
     keys = set(scan_result["http_api_keys_present"])
-    needed: dict[str, list[str]] = {}
+    needed: dict[str, list[str]] = {entry["id"]: [] for entry in scan_result["drivers"]}
     for entry in scan_result["drivers"]:
         driver = drivers.get(entry["id"])
         matched = [
@@ -778,8 +771,6 @@ def driver_keys_needed(
             needed[entry["id"]] = list(dict.fromkeys(
                 key for pid in matched for key in (credentials.provider_required_keys(pid) or ())
             ))
-        else:
-            needed[entry["id"]] = []
     return needed
 
 
@@ -893,21 +884,15 @@ def _next_step_notes(
     """Name the single cheapest next step when nothing is ready: log in > add a tool's missing key >
     install > add a key > prereq. Among tools not installed, one whose provider key is already in place
     comes first."""
-    by_status: dict[str, CliDriver] = {}
-    for entry in entries:
-        by_status.setdefault(entry["status"], drivers[entry["id"]])
+    def next_step(en: str, zh: str) -> tuple[str, str]:
+        return f"Nothing is ready yet. Next step: {en}.", f"尚无可用的服务商。下一步：{zh}。"
+
+    by_status = {entry["status"]: drivers[entry["id"]] for entry in reversed(entries)}  # The first entry wins.
     if driver := by_status.get("installed_unauthenticated"):
         login = " ".join(driver["login_cmd"])
-        return (
-            f"Nothing is ready yet. Next step: sign in to {driver['name']} by running `{login}`.",
-            f"尚无可用的服务商。下一步：运行 `{login}` 登录 {driver['name']}。",
-        )
-    needed = next((keys for entry in entries if (keys := (keys_needed or {}).get(entry["id"]))), None)
-    if needed:
-        return (
-            f"Nothing is ready yet. Add {' or '.join(needed)}",
-            f"尚无可用的服务商，需填写 {' 或 '.join(needed)}",
-        )
+        return next_step(f"sign in to {driver['name']} by running `{login}`", f"运行 `{login}` 登录 {driver['name']}")
+    if needed := next((keys for entry in entries if (keys := (keys_needed or {}).get(entry["id"]))), None):
+        return f"Nothing is ready yet. Add {' or '.join(needed)}", f"尚无可用的服务商，需填写 {' 或 '.join(needed)}"
     present = set(keys_present)
     keyed = next((
         entry for status in ("missing", "prereq_missing") for entry in entries
@@ -919,26 +904,14 @@ def _next_step_notes(
     ), None)
     if keyed is not None and keyed["status"] == "missing":
         name = drivers[keyed["id"]]["name"]
-        return (
-            f"Nothing is ready yet. Next step: install {name} (one click).",
-            f"尚无可用的服务商。下一步：一键安装 {name}。",
-        )
+        return next_step(f"install {name} (one click)", f"一键安装 {name}")
     if keyed is None and (driver := by_status.get("missing")):
-        return (
-            f"Nothing is ready yet. Next step: install {driver['name']} (one click, then sign in).",
-            f"尚无可用的服务商。下一步：一键安装 {driver['name']}，然后登录。",
-        )
+        return next_step(f"install {driver['name']} (one click, then sign in)", f"一键安装 {driver['name']}，然后登录")
     key = next(
         (provider.api_key_env for provider in cfg.providers.values() if provider.type == "http" and provider.api_key_env),
         None,
     )
     if key and keyed is None:
-        return (
-            f"Nothing is ready yet. Next step: add {key}.",
-            f"尚无可用的服务商。下一步：填写 {key}。",
-        )
+        return next_step(f"add {key}", f"填写 {key}")
     prereq = next((p for entry in ([keyed] if keyed else entries) for p in entry["prereq_missing"]), "node")
-    return (
-        f"Nothing is ready yet. Next step: install {prereq}, then install one AI coding CLI.",
-        f"尚无可用的服务商。下一步：先安装 {prereq}，再安装一个 AI 编程 CLI。",
-    )
+    return next_step(f"install {prereq}, then install one AI coding CLI", f"先安装 {prereq}，再安装一个 AI 编程 CLI")
