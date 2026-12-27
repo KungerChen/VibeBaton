@@ -2,11 +2,11 @@
 
 ## 目标
 
-进入蓝图后，发送按钮还要等 GET /api/guided/l0-models。当前接口构建整套工作流推荐与评审阵容，再读一次目录。实测内置目录补齐到 3000 条需要约 366 毫秒，8 个自定义 CLI 各模拟 25 毫秒时串行约 208 毫秒。两次读目录间发生刷新还会导致自动选中与列表版本不同。
+进入蓝图后，发送按钮还要等 GET /api/guided/l0-models。当前接口构建整套工作流推荐与评审阵容，再读一次目录。实测内置目录补齐到 3000 条需要约 366 毫秒，8 个自定义 CLI 各模拟 25 毫秒时串行约 208 毫秒。两次读目录间发生刷新还会导致自动选中与列表版本不同。独立 Chrome 在慢自定义工具组中，输入可用后仍要等约 500 毫秒才能发送。注册渠道同环境差约 30 毫秒。项目同时会读取场景和策略，不能把并行重叠的全部耗时重复计作收益。
 
 ## 约束
 
-只处理模型列表读取及其依赖的工具就绪检查，保留正常推荐、人工所选角色、完整发车和实际写入行为。禁止简化注册渠道、登录、凭据、本地模型可见性、努力档位和显式自定义配置的校验。不触碰真实配置、密钥、工具、账号或网络。生产与总行数相对 8594283a 各净增 <=0，可消除本职责组装与测试准备重复，勿挤行、删除断言或改超时。
+只处理模型列表读取及其依赖的工具就绪检查，保留正常推荐、人工所选角色、完整发车和实际写入行为。禁止简化注册渠道、登录、凭据、本地模型可见性、努力档位和显式自定义配置的校验。不触碰真实配置、密钥、工具、账号或网络。生产与总行数相对 1b44d082 各净增 <=0，可消除本职责组装与测试准备重复，勿挤行、删除断言或改超时。
 
 ### 并发与边界
 
@@ -23,6 +23,6 @@ python scripts/gen_studio_locations.py --check
 npm.cmd --prefix web run typecheck
 npm.cmd --prefix web test
 npm.cmd --prefix web run build -- --configLoader runner
-python scripts/size_budget.py --base 8594283a --max-net-production 0 --max-net-total 0
+python scripts/size_budget.py --base 1b44d082 --max-net-production 0 --max-net-total 0
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
 ```
