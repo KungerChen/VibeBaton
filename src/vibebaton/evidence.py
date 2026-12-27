@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -829,189 +830,121 @@ def derive_relay_timeline(events: list[dict[str, Any]], *, run_id: str | None = 
     return result
 
 
-def _review(events: list[dict[str, Any]], passed: str, rejected: str, **match: str) -> dict[str, Any] | None:
-    for event in reversed(events):
-        if event.get("kind") not in (passed, rejected):
-            continue
-        if any(event.get(column) != value for column, value in match.items()):
-            continue
-        return {
-            "verdict": "PASS" if event["kind"] == passed else "REJECT",
-            "summary": str(event.get("message") or ""),
-            "reviewer": str(event.get("actor") or ""),
-            "event_id": event["id"],
-        }
-    return None
-
-
 def derive_handoffs(
     events: list[dict[str, Any]], milestones: list[dict[str, Any]], tasks: list[dict[str, Any]],
+    *, receipts: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """One entry per relay edge of the plan: who handed to whom and what the events recorded of it.
-
-    The edges follow the plan (planner or previous milestone -> task -> milestone -> next task or
-    final gate). ``recorded`` is true only when an event backs the handoff: a call to the receiving
-    task, a ``task_passed`` merge, a ``milestone_passed`` merge. Every other field is a recorded value
-    or empty; nothing is filled in from the plan.
-    """
-    calls = _invocations(events)
-    receipts = gate_receipts(events)
-    by_kind: dict[str, list[dict[str, Any]]] = {}
-    for event in events:
-        by_kind.setdefault(str(event.get("kind")), []).append(event)
-
-    def first(kind: str, **match: str) -> dict[str, Any] | None:
-        return next((event for event in by_kind.get(kind, [])
-                     if all(event.get(column) == value for column, value in match.items())), None)
-
-    def latest(kind: str, **match: str) -> tuple[dict[str, Any] | None, int | None]:
-        for index in range(len(events) - 1, -1, -1):
-            event = events[index]
-            if event.get("kind") != kind:
-                continue
-            if all(event.get(column) == value for column, value in match.items()):
-                return event, index
-        return None, None
-
-    def latest_review_at(review_kinds: tuple[str, ...], **match: str) -> int | None:
-        for index in range(len(events) - 1, -1, -1):
-            event = events[index]
-            if event.get("kind") not in review_kinds:
-                continue
-            if all(event.get(column) == value for column, value in match.items()):
-                return index
-        return None
-
-    def current_pass(
-        passed_kind: str, review_kinds: tuple[str, ...], retry_match: dict[str, Any], **match: str,
-    ) -> dict[str, Any] | None:
-        passed, pass_at = latest(passed_kind, **match)
-        if passed is None or pass_at is None:
-            return None
-        review_at = latest_review_at(review_kinds, **match)
-        if review_at is not None and pass_at < review_at:
-            return None
-        _retry, retry_at = latest("role_invoked", **retry_match)
-        if retry_at is not None and pass_at < retry_at:
-            return None
-        return passed
-
-    planner_calls = [call for call in calls if call["role"] == "tactical_planner"]
-    milestone_ids = [str(m["id"]) for m in milestones]
-    tasks_by_milestone: dict[str, list[dict[str, Any]]] = {mid: [] for mid in milestone_ids}
+    """One entry per relay edge, in plan order. Only recorded events can substantiate a handoff."""
+    by_milestone = defaultdict(list)
+    owners = {}
     for task in tasks:
-        tasks_by_milestone.setdefault(str(task.get("milestone_id")), []).append(task)
+        mid = str(task.get("milestone_id"))
+        by_milestone[mid].append(task)
+        owners[task["id"]] = mid
 
-    def milestone_out(mid: str) -> dict[str, Any]:
-        """What a milestone hands on once its review passed and it merged."""
-        passed = current_pass(
-            "milestone_passed", ("milestone_passed", "milestone_rejected"),
-            {"milestone_id": mid, "task_id": None}, milestone_id=mid,
-        )
-        own = [call for call in calls if call["milestone_id"] == mid and not call["task_id"]]
-        task_ids = {task["id"] for task in tasks_by_milestone.get(mid, [])}
-        changes = [event for event in by_kind.get("task_changes", []) if event.get("task_id") in task_ids]
-        files = [str(item) for event in changes for item in _payload(event).get("changed_files") or []]
-        return {
-            "recorded": passed is not None,
-            "event_ids": [passed["id"]] if passed else [],
-            "at": passed["created_at"] if passed else None,
-            "invocations": _side(own, "from"),
-            "changed_files": list(dict.fromkeys(files)) if changes else None,
-            "receipts": [r for r in receipts if (r["scope"], r["target_id"]) in (("milestone", mid), ("merge", f"milestone_{mid}"))],
-            "review": _review(events, "milestone_passed", "milestone_rejected", milestone_id=mid),
-        }
+    calls = defaultdict(list)
+    planner = []
+    for call in _invocations(events):
+        if call["role"] == "tactical_planner":
+            planner.append(call)
+        tid = call["task_id"]
+        calls[("task", tid) if tid else ("milestone", call["milestone_id"])].append(call)
+
+    # Merge and direct receipts must stay interleaved in event order.
+    gates = defaultdict(list)
+    final_gates = []
+    for receipt in gate_receipts(events) if receipts is None else receipts:
+        scope, target = receipt["scope"], receipt["target_id"]
+        if scope == "final":
+            final_gates.append(receipt)
+        elif scope == "merge":
+            scope, _, target = target.partition("_")
+        gates[scope, target].append(receipt)
+
+    # Fold passes in stream order. A retry or later review revokes the old pass, not the review history.
+    passed, reviews, files = {}, {}, {}
+    ready = approved = None
+    for event in events:
+        kind, tid = event.get("kind"), event.get("task_id")
+        task_key, milestone_key = ("task", tid), ("milestone", event.get("milestone_id"))
+        if kind == "role_invoked":
+            passed.pop(milestone_key if tid is None else task_key, None)
+        elif kind == "task_passed":
+            passed[task_key] = event
+        elif kind in ("task_review_passed", "task_review_rejected", "milestone_passed", "milestone_rejected"):
+            key = milestone_key if kind.startswith("milestone_") else task_key
+            reviews[key] = {"verdict": "PASS" if kind.endswith("_passed") else "REJECT",
+                            "summary": str(event.get("message") or ""), "reviewer": str(event.get("actor") or ""),
+                            "event_id": event["id"]}
+            if kind == "milestone_passed":
+                passed[key] = event
+            else:
+                passed.pop(key, None)
+        elif kind == "task_changes" and tid in owners:
+            # A task's plan membership determines its milestone, even on old events without milestone_id.
+            paths = dict.fromkeys(str(item) for item in _payload(event).get("changed_files") or [])
+            files.setdefault(task_key, {}).update(paths)
+            files.setdefault(("milestone", owners[tid]), {}).update(paths)
+        elif kind == "ready_for_final_gate" and ready is None:
+            ready = event
+        elif kind == "final_gate_approved":
+            approved = event
+
+    def recorded(event: dict[str, Any] | None) -> dict[str, Any]:
+        return {"recorded": event is not None, "event_ids": [event["id"]] if event else [],
+                "at": event["created_at"] if event else None}
+
+    def outgoing(scope: str, target: str) -> dict[str, Any]:
+        key = (scope, target)
+        return {**recorded(passed.get(key)), "invocations": _side(calls[key], "from"),
+                "changed_files": list(files[key]) if key in files else None,
+                "receipts": gates[key], "review": reviews.get(key)}
 
     handoffs: list[dict[str, Any]] = []
-    previous: dict[str, Any] = {"kind": "planner", "id": None}
-    for index, milestone in enumerate(milestones):
+    previous = {"kind": "planner", "id": None}
+    upstream = {"invocations": _side(planner, "from"), "changed_files": None, "receipts": [], "review": None}
+    for milestone in milestones:
         mid = str(milestone["id"])
-        upstream = milestone_out(milestone_ids[index - 1]) if index else None
-        for task in tasks_by_milestone.get(mid, []):
+        target = {"kind": "milestone", "id": mid}
+        holder = {"status": milestone.get("status"), "holder": milestone.get("reviewer_role")}
+        here = {str(task["id"]): outgoing("task", str(task["id"])) for task in by_milestone[mid]}
+        dependencies = []
+        for task in by_milestone[mid]:
             tid = str(task["id"])
-            own = [call for call in calls if call["task_id"] == tid]
-            into: dict[str, Any] = {
-                "from": previous, "to": {"kind": "task", "id": tid},
-                "recorded": bool(own),
-                "event_ids": [own[0]["event_id"]] if own else [],
-                "at": own[0]["created_at"] if own else None,
-                "invocations": (_side(planner_calls, "from") if index == 0 else upstream["invocations"]) + _side(own[:1], "to"),
-                "changed_files": upstream["changed_files"] if upstream else None,
-                "receipts": upstream["receipts"] if upstream else [],
-                "review": upstream["review"] if upstream else None,
-                "takeover": {"status": task.get("status"), "holder": task.get("assigned_model") or task.get("current_role")
-                             or task.get("assignee_role")},
-                "blocked_reason": task.get("last_error") or None,
-            }
-            handoffs.append(into)
-
-            passed = current_pass(
-                "task_passed", ("task_review_passed", "task_review_rejected"),
-                {"task_id": tid}, task_id=tid,
-            )
-            changes = [event for event in by_kind.get("task_changes", []) if event.get("task_id") == tid]
-            files = [str(item) for event in changes for item in _payload(event).get("changed_files") or []]
+            own = calls["task", tid]
+            take = {"status": task.get("status"), "holder": task.get("assigned_model") or task.get("current_role")
+                    or task.get("assignee_role")}
+            node = {"kind": "task", "id": tid}
+            blocked = task.get("last_error") or None
+            incoming = {"to": node, "takeover": take, "blocked_reason": blocked}
+            received = _side(own[:1], "to")
             handoffs.append({
-                "from": {"kind": "task", "id": tid}, "to": {"kind": "milestone", "id": mid},
-                "recorded": passed is not None,
-                "event_ids": [passed["id"]] if passed else [],
-                "at": passed["created_at"] if passed else None,
-                "invocations": _side(own, "from"),
-                "changed_files": list(dict.fromkeys(files)) if changes else None,
-                "receipts": [r for r in receipts if (r["scope"], r["target_id"]) in (("task", tid), ("merge", f"task_{tid}"))],
-                "review": _review(events, "task_review_passed", "task_review_rejected", task_id=tid),
-                "takeover": {"status": milestone.get("status"), "holder": milestone.get("reviewer_role")},
-                "blocked_reason": task.get("last_error") or None,
+                **upstream, **incoming, "from": previous, "recorded": bool(own),
+                "event_ids": [own[0]["event_id"]] if own else [], "at": own[0]["created_at"] if own else None,
+                "invocations": upstream["invocations"] + received,
             })
-        here = {str(task["id"]) for task in tasks_by_milestone.get(mid, [])}
-        for task in tasks_by_milestone.get(mid, []):
-            tid = str(task["id"])
-            own = [call for call in calls if call["task_id"] == tid]
+            handoffs.append({**here[tid], "from": node, "to": target, "takeover": holder, "blocked_reason": blocked})
             for dep in _task_dependencies(task):
                 if dep == tid or dep not in here:
-                    continue  # a dependency on another milestone is covered by that milestone's handoff
-                handed = current_pass(
-                    "task_passed", ("task_review_passed", "task_review_rejected"), {"task_id": dep}, task_id=dep,
-                )
-                dep_changes = [event for event in by_kind.get("task_changes", []) if event.get("task_id") == dep]
-                dep_files = [str(item) for event in dep_changes for item in _payload(event).get("changed_files") or []]
-                handoffs.append({
-                    "from": {"kind": "task", "id": dep}, "to": {"kind": "task", "id": tid},
-                    # Backed by events once the dependency merged and the receiving task was called.
-                    "recorded": handed is not None and bool(own),
-                    "event_ids": [handed["id"]] if handed else [],
-                    "at": handed["created_at"] if handed else None,
-                    "invocations": _side([call for call in calls if call["task_id"] == dep], "from") + _side(own[:1], "to"),
-                    "changed_files": list(dict.fromkeys(dep_files)) if dep_changes else None,
-                    "receipts": [r for r in receipts if (r["scope"], r["target_id"]) in (("task", dep), ("merge", f"task_{dep}"))],
-                    "review": _review(events, "task_review_passed", "task_review_rejected", task_id=dep),
-                    "takeover": {"status": task.get("status"), "holder": task.get("assigned_model")
-                                 or task.get("current_role") or task.get("assignee_role")},
-                    "blocked_reason": task.get("last_error") or None,
+                    continue  # a cross-milestone dependency is covered by its milestone's handoff
+                source = here[dep]
+                dependencies.append({
+                    **source, **incoming, "from": {"kind": "task", "id": dep},
+                    "recorded": source["recorded"] and bool(own),
+                    "invocations": source["invocations"] + received,
                 })
-        if not tasks_by_milestone.get(mid):
+        handoffs.extend(dependencies)
+        if not here:
             handoffs.append({
-                "from": previous, "to": {"kind": "milestone", "id": mid},
-                "recorded": False, "event_ids": [], "at": None, "invocations": [], "changed_files": None,
-                "receipts": [], "review": None,
-                "takeover": {"status": milestone.get("status"), "holder": milestone.get("reviewer_role")},
-                "blocked_reason": None,
+                "from": previous, "to": target, **recorded(None), "invocations": [], "changed_files": None,
+                "receipts": [], "review": None, "takeover": holder, "blocked_reason": None,
             })
-        previous = {"kind": "milestone", "id": mid}
+        previous, upstream = target, outgoing("milestone", mid)
 
-    ready = first("ready_for_final_gate")
-    approved = first("final_gate_approved")
-    last = milestone_out(milestone_ids[-1]) if milestone_ids else None
-    final_ready = ready if ready is not None and (last is None or last["recorded"]) else None
+    final_ready = ready if not milestones or upstream["recorded"] else None
     handoffs.append({
-        "from": previous, "to": {"kind": "final_gate", "id": None},
-        "recorded": final_ready is not None,
-        "event_ids": [final_ready["id"]] if final_ready else [],
-        "at": final_ready["created_at"] if final_ready else None,
-        "invocations": last["invocations"] if last else _side(planner_calls, "from"),
-        "changed_files": last["changed_files"] if last else None,
-        "receipts": (last["receipts"] if last else []) + [r for r in receipts if r["scope"] == "final"],
-        "review": last["review"] if last else None,
+        **upstream, **recorded(final_ready), "from": previous, "to": {"kind": "final_gate", "id": None},
+        "receipts": upstream["receipts"] + final_gates,
         "takeover": {"status": "APPROVED" if approved else ("WAITING" if final_ready else None),
                      "holder": "human" if final_ready else None},
         "blocked_reason": None,

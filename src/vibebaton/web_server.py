@@ -6369,9 +6369,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         store = workspace.store
         _require_run(store, run_id)
         events = store.get_events(run_id, limit=-1)
-        handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id))
-        # Every receipt of the run once, oldest first; a handoff repeats the ones that belong to it.
-        self._send_json(200, {"run_id": run_id, "handoffs": handoffs, "receipts": evidence.gate_receipts(events)})
+        receipts = evidence.gate_receipts(events)
+        handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id), receipts=receipts)
+        self._send_json(200, {"run_id": run_id, "handoffs": handoffs, "receipts": receipts})
 
     def _get_run_relay_timeline(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
