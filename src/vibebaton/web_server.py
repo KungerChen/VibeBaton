@@ -1033,8 +1033,9 @@ class _SessionIOError(Exception):
 
 def _session_lock(repo: Path) -> threading.RLock:
     # Multiple in-process servers can point at the same workspace.
+    path = repo.resolve()  # Can be slow, so other workspaces must not wait for it.
     with _SESSION_LOCKS_LOCK:
-        return _SESSION_LOCKS.setdefault(repo.resolve(), threading.RLock())
+        return _SESSION_LOCKS.setdefault(path, threading.RLock())
 
 
 def _load_guided_session(repo: Path) -> dict[str, Any]:
@@ -5831,24 +5832,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         with self._guided_session_write(payload, operation="saved") as repo:
             previous = _load_guided_session(repo)
-            if conflict := guided_session.session_conflict(previous, update, expected_revision):
-                self._send_json(409, conflict)
-                return
-            session = _merge_session_update(previous, update)
-            if previous["brainstorm"]["has_online_draft"] and (
-                not isinstance(session.get("brainstorm"), dict)
-                or session["brainstorm"].get("has_online_draft") is not True
-                or not isinstance(session["brainstorm"].get("latest_rfc_draft"), str)
-                or not session["brainstorm"]["latest_rfc_draft"].strip()
-            ):
-                raise _BadRequest("Reset the session to discard a protected online draft")
-            team = session["workflow"].get("lineup") if isinstance(session.get("workflow"), dict) else None
-            if (isinstance(team, dict) and "lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
-                    and team.get("remembered") is None and _setup_lineup(session) != _setup_lineup(previous)):
-                team["remembered"] = True  # the setup sheet found other tools, so the next check works the team out again
-            _save_guided_session(repo, session)
-            session = _load_guided_session(repo)
-        self._send_json(200, {"session": session})
+            conflict = guided_session.session_conflict(previous, update, expected_revision)
+            if not conflict:
+                session = _merge_session_update(previous, update)
+                if previous["brainstorm"]["has_online_draft"] and (
+                    not isinstance(session.get("brainstorm"), dict)
+                    or session["brainstorm"].get("has_online_draft") is not True
+                    or not isinstance(session["brainstorm"].get("latest_rfc_draft"), str)
+                    or not session["brainstorm"]["latest_rfc_draft"].strip()
+                ):
+                    raise _BadRequest("Reset the session to discard a protected online draft")
+                team = session["workflow"].get("lineup") if isinstance(session.get("workflow"), dict) else None
+                if (isinstance(team, dict) and "lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
+                        and team.get("remembered") is None and _setup_lineup(session) != _setup_lineup(previous)):
+                    team["remembered"] = True  # the setup sheet found other tools, so the next check works the team out again
+                _save_guided_session(repo, session)
+                session = _load_guided_session(repo)
+        self._send_json(409 if conflict else 200, conflict or {"session": session})
 
     def _post_guided_session_reset(self, scope: str | None = None) -> None:
         payload = self._read_json_body(optional=True)

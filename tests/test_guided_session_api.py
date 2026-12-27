@@ -78,9 +78,15 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertGreaterEqual(reset_doc["revision"], 1)
         self.assertEqual(reset_doc, {**guided_session.default_session(), "revision": reset_doc["revision"]})
 
-    def put_session(self, update: dict) -> tuple[int, dict]:
-        status, _, body = self.send_json("/api/guided/session", {"session": update}, method="PUT")
+    def put_session(self, update: object, **guards: object) -> tuple[int, dict]:
+        status, _, body = self.send_json("/api/guided/session", {**guards, "session": update}, method="PUT")
         return status, body
+
+    def launch_request(self, key: str, title: str) -> dict:
+        return {
+            "launch_request_id": key, "rfc_markdown": self.RFC.replace("Health endpoint", title),
+            "mode": "overnight", "lineup": self.lineup(), "preset": None,
+        }
 
     def get_session(self) -> dict:
         status, body = self._get("/api/guided/session")
@@ -1292,44 +1298,25 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(self.get_session()["brainstorm"]["latest_rfc_draft"], held)
 
     def test_conditional_put_rejects_stale_revision_and_preserves_other_window_draft(self) -> None:
-        draft_a = self.RFC.replace("Health endpoint", "Health endpoint - Window A")
+        request_a = self.launch_request("key-window-a", "Health endpoint - Window A")
+        draft_a = request_a["rfc_markdown"]
         draft_b = self.RFC.replace("Health endpoint", "Health endpoint - Window B")
-        lineup = self.lineup()
         status, snap = self._get("/api/guided/session")
         self.assertEqual(status, 200)
-        ws, rev0 = snap["workspace"], snap["session"]["revision"]
+        rev0 = snap["session"]["revision"]
+        guards = {"expected_workspace": snap["workspace"], "expected_revision": rev0}
 
         # Window B saves Draft B at expected_revision=rev0 -> rev0 + 1.
-        s_b, _, body_b = self.send_json(
-            "/api/guided/session",
-            {
-                "expected_workspace": ws,
-                "expected_revision": rev0,
-                "session": {"brainstorm": {"guided_entry": "paste", "guided_pasted_rfc": draft_b}},
-            },
-            method="PUT",
-        )
+        s_b, body_b = self.put_session({"brainstorm": {"guided_entry": "paste", "guided_pasted_rfc": draft_b}}, **guards)
         self.assertEqual(s_b, 200)
         rev1 = body_b["session"]["revision"]
         self.assertEqual(rev1, rev0 + 1)
 
         # Window A tries atomic launch-freeze with stale expected_revision=rev0 -> 409 SESSION_CONFLICT.
-        pending_a = json.dumps({
-            "launch_request_id": "key-window-a", "rfc_markdown": draft_a,
-            "mode": "overnight", "lineup": lineup, "preset": None,
-        })
-        s_a, _, body_a = self.send_json(
-            "/api/guided/session",
-            {
-                "expected_workspace": ws,
-                "expected_revision": rev0,
-                "session": {
-                    "brainstorm": {"latest_rfc_draft": draft_a, "guided_pasted_rfc": draft_a},
-                    "workflow": {"launch_request_id": "key-window-a", "guided_pending_launch": pending_a},
-                },
-            },
-            method="PUT",
-        )
+        s_a, body_a = self.put_session({
+            "brainstorm": {"latest_rfc_draft": draft_a, "guided_pasted_rfc": draft_a},
+            "workflow": {"launch_request_id": "key-window-a", "guided_pending_launch": json.dumps(request_a)},
+        }, **guards)
         self.assertEqual(s_a, 409)
         self.assertEqual(body_a["code"], "SESSION_CONFLICT")
         self.assertEqual(body_a["current_revision"], rev1)
@@ -1340,34 +1327,70 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertEqual(current["brainstorm"]["guided_pasted_rfc"], draft_b)
         self.assertIsNone(current["workflow"].get("guided_pending_launch"))
 
+    def test_slow_path_resolution_does_not_block_another_project(self) -> None:
+        entered, release = threading.Event(), threading.Event()
+        original = Path.resolve
+        project = self.repo.parent / "slow-project"
+        alias = self.repo / ".." / project.name
+
+        def resolve(path: Path, *args: object, **kwargs: object) -> Path:
+            if path is alias:
+                entered.set()
+                release.wait(10)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", resolve), ThreadPoolExecutor(max_workers=2) as pool:
+            pending = pool.submit(web_server._session_lock, alias)
+            try:
+                self.assertTrue(entered.wait(5))
+                pool.submit(self.get_session).result(timeout=5)
+            finally:
+                release.set()
+            # Both spellings of one directory still share a lock.
+            self.assertIs(pending.result(timeout=5), web_server._session_lock(project))
+
+    def test_slow_conflict_response_holds_no_lock_and_keeps_its_snapshot(self) -> None:
+        saved = self.put_session({"brainstorm": {"guided_pasted_rfc": "first"}})[1]["session"]
+        entered, release = threading.Event(), threading.Event()
+        original = web_server._CanvasRequestHandler._send_json
+
+        def send(handler, status, *args, **kwargs):
+            if status == 409:
+                entered.set()
+                release.wait(10)
+            return original(handler, status, *args, **kwargs)
+
+        with (
+            patch.object(web_server._CanvasRequestHandler, "_send_json", send),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            stale = pool.submit(self.put_session, {"brainstorm": {"guided_pasted_rfc": "stale"}}, expected_revision=0)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(pool.submit(self.get_session).result(timeout=5), saved)
+                # A later write must not leak into the conflict that was already decided.
+                self.assertEqual(self.put_session({"brainstorm": {"guided_pasted_rfc": "later"}})[0], 200)
+            finally:
+                release.set()
+            status, body = stale.result(timeout=5)
+        self.assertEqual((status, body["code"], body["current_revision"]), (409, "SESSION_CONFLICT", saved["revision"]))
+        self.assertEqual(body["session"], saved)
+
     def test_dual_window_launch_freeze_rejects_second_writer_even_without_expected_revision(self) -> None:
-        draft_a = self.RFC.replace("Health endpoint", "Health endpoint - Window A")
-        draft_b = self.RFC.replace("Health endpoint", "Health endpoint - Window B")
-        lineup = self.lineup()
+        request_a = self.launch_request("key-A", "Health endpoint - Window A")
+        request_b = self.launch_request("key-B", "Health endpoint - Window B")
         ws = self._get("/api/guided/session")[1]["workspace"]
 
-        pending_b = json.dumps({
-            "launch_request_id": "key-B", "rfc_markdown": draft_b,
-            "mode": "overnight", "lineup": lineup, "preset": None,
-        })
-        s_b, _, body_b = self.send_json(
-            "/api/guided/session",
-            {"expected_workspace": ws, "expected_revision": 0,
-             "session": {"workflow": {"launch_request_id": "key-B", "guided_pending_launch": pending_b}}},
-            method="PUT",
+        s_b, body_b = self.put_session(
+            {"workflow": {"launch_request_id": "key-B", "guided_pending_launch": json.dumps(request_b)}},
+            expected_workspace=ws, expected_revision=0,
         )
         self.assertEqual(s_b, 200)
         rev1 = body_b["session"]["revision"]
 
         # Even a legacy caller omitting expected_revision cannot overwrite a different pending launch.
-        pending_a = json.dumps({
-            "launch_request_id": "key-A", "rfc_markdown": draft_a,
-            "mode": "overnight", "lineup": lineup, "preset": None,
-        })
-        s_a, _, body_a = self.send_json(
-            "/api/guided/session",
-            {"expected_workspace": ws, "session": {"workflow": {"guided_pending_launch": pending_a}}},
-            method="PUT",
+        s_a, body_a = self.put_session(
+            {"workflow": {"guided_pending_launch": json.dumps(request_a)}}, expected_workspace=ws,
         )
         self.assertEqual(s_a, 409)
         self.assertEqual(body_a["code"], "SESSION_CONFLICT")
@@ -1376,32 +1399,17 @@ class TestGuidedSessionApi(GuidedApiTestCase):
 
         # Window B's idempotent replay of POST /api/runs/start succeeds even after revision advances.
         with patch.object(self.server.RequestHandlerClass, "_spawn_run_daemon", return_value=4242):
-            s1, _, r1 = self.send_json(
-                "/api/runs/start",
-                {"expected_workspace": ws, "launch_request_id": "key-B",
-                 "rfc_markdown": draft_b, "mode": "overnight", "lineup": lineup, "preset": None},
-                method="POST",
-            )
+            s1, r1 = self._post("/api/runs/start", {"expected_workspace": ws, **request_b})
             self.assertEqual(s1, 201, r1)
             self.assertGreater(r1["session_revision"], rev1)
-            s2, _, r2 = self.send_json(
-                "/api/runs/start",
-                {"expected_workspace": ws, "launch_request_id": "key-B",
-                 "rfc_markdown": draft_b, "mode": "overnight", "lineup": lineup, "preset": None},
-                method="POST",
-            )
+            s2, r2 = self._post("/api/runs/start", {"expected_workspace": ws, **request_b})
             self.assertEqual(s2, 200, r2)
             self.assertTrue(r2["reused"])
             self.assertEqual(r2["run_id"], r1["run_id"])
 
     def test_invalid_expected_revision_returns_400(self) -> None:
         for bad in (-1, True, "0"):
-            status, _, _ = self.send_json(
-                "/api/guided/session",
-                {"expected_revision": bad, "session": {"active_stage": "blueprint"}},
-                method="PUT",
-            )
-            self.assertEqual(status, 400)
+            self.assertEqual(self.put_session({"active_stage": "blueprint"}, expected_revision=bad)[0], 400)
 
     def test_deeply_nested_json_strings_do_not_crash_json_helpers(self) -> None:
         with patch.object(web_server.json, "loads", side_effect=RecursionError("too deep")):
@@ -1411,29 +1419,16 @@ class TestGuidedSessionApi(GuidedApiTestCase):
     def test_malformed_workflow_returns_400(self) -> None:
         for bad in (None, [], "bad", 123, {"lineup": None}):
             with self.subTest(workflow=bad):
-                status, _, _ = self.send_json(
-                    "/api/guided/session",
-                    {"session": {"workflow": bad}},
-                    method="PUT",
-                )
-                self.assertEqual(status, 400)
+                self.assertEqual(self.put_session({"workflow": bad})[0], 400)
 
     def test_brainstorm_confirm_enforces_expected_workspace(self) -> None:
         ws = self._get("/api/guided/session")[1]["workspace"]
         stale = {**ws, "generation": ws["generation"] + 99}
-        status, _, body = self.send_json(
-            "/api/brainstorm/confirm",
-            {"rfc_markdown": self.RFC, "expected_workspace": stale},
-            method="POST",
-        )
+        status, body = self._post("/api/brainstorm/confirm", {"rfc_markdown": self.RFC, "expected_workspace": stale})
         self.assertEqual(status, 409, body)
         self.assertEqual(body.get("code"), "WORKSPACE_CHANGED")
 
-        status_ok, _, body_ok = self.send_json(
-            "/api/brainstorm/confirm",
-            {"rfc_markdown": self.RFC, "expected_workspace": ws},
-            method="POST",
-        )
+        status_ok, body_ok = self._post("/api/brainstorm/confirm", {"rfc_markdown": self.RFC, "expected_workspace": ws})
         self.assertEqual(status_ok, 200, body_ok)
 
 
