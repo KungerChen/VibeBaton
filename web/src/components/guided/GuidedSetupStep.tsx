@@ -1244,12 +1244,14 @@ function GuidedSetupBody({
         applyRemoteCatalog(remoteCatalog);
         cancelCatalogRefetch.current?.();
         cancelCatalogRefetch.current = scheduleStaleCatalogRefetch(remoteCatalog, () => {
-          void api.getModelCatalog?.().then(applyRemoteCatalog).catch(() => {});
+          void api.getModelCatalog?.().then((catalog) => {
+            if (active && catalog) applyRemoteCatalog(catalog);
+          }).catch(() => {});
         });
       }
       await scanAfterLoad(info.path);
     });
-    return () => { active = false; };
+    return () => { active = false; cancelCatalogRefetch.current?.(); };
   }, [api, apiMode, providersOnly, applyRemoteCatalog, readProfiles, run]);
 
   useEffect(() => () => cancelCatalogRefetch.current?.(), []);
@@ -1266,19 +1268,21 @@ function GuidedSetupBody({
     return () => { active = false; };
   }, [api, applyRemoteCatalog, catalogVersion]);
 
-  const refreshRolesConfig = useCallback(async () => {
+  const refreshRolesConfig = useCallback(async (epoch = workspaceEpoch.current) => {
     if (!api.getRoles) return;
     const rolesCfg = await api.getRoles().catch(() => null);
+    if (!mounted.current || epoch !== workspaceEpoch.current) return;
     setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
   }, [api]);
 
-  const refreshWorktreePresets = useCallback(async () => {
+  const refreshWorktreePresets = useCallback(async (epoch = workspaceEpoch.current) => {
     if (providersOnly || typeof api.getWorktreePresets !== 'function') {
       setWorktreePresets(null);
       return;
     }
     const info = await api.getWorktreePresets().catch(() => null);
-    if (mounted.current) setWorktreePresets(info);
+    if (!mounted.current || epoch !== workspaceEpoch.current) return;
+    setWorktreePresets(info);
   }, [api, providersOnly]);
 
   const rememberWorkspace = async ({ path, generation }: WorkspaceInfo) => {
@@ -1329,7 +1333,8 @@ function GuidedSetupBody({
     onWorkspaceChanged?.(info);
     // The keyed workbench reloads the destination itself after dispatch.
     if (!currentSwitch()) return;
-    await Promise.all([scanRegistry(info.path), refreshRolesConfig(), refreshWorktreePresets()]);
+    await Promise.all([scanRegistry(info.path), refreshRolesConfig(epoch), refreshWorktreePresets(epoch)]);
+    if (!currentSwitch()) return;
     setWorkspaceFeedback(copy.folderSelected);
   };
 
@@ -1360,9 +1365,12 @@ function GuidedSetupBody({
   });
 
   const initGit = () => run('git', async () => {
+    const epoch = workspaceEpoch.current;
     const repairing = workspaceHistoryState(workspace) === 'no-commits';
     setWorkspaceFeedback(null);
-    setWorkspace(await initGitAndRefresh(api, workspace));
+    const next = await initGitAndRefresh(api, workspace);
+    if (!mounted.current || epoch !== workspaceEpoch.current) return;
+    setWorkspace(next);
     setWorkspaceFeedback(repairing ? copy.firstCommitDone : copy.gitEnabledDone);
   });
 

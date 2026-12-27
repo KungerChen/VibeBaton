@@ -5,6 +5,7 @@ import { ApiError } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
 import { deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import {
@@ -766,10 +767,10 @@ function setupApi(statuses: [CliScanEntry['status'], CliScanEntry['status']]) {
 }
 
 async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<GuidedSetupStepProps> = {}, strict = false) {
-  const focusListeners = new Set<EventListener>();
+  const listeners = new Map<string, Set<EventListener>>();
   const elementFor = (override: Partial<GuidedSetupStepProps> = {}) => {
     const content = createElement(I18nProvider, {
-      children: createElement(GuidedSetupStep, { locale: 'en', ...extra, ...override, api, onReady }),
+      children: createElement(GuidedSetupStep, { locale: 'en', api, ...extra, ...override, onReady }),
     });
     return strict ? createElement(StrictMode, null, content) : content;
   };
@@ -777,8 +778,16 @@ async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), e
     // Without a body the install popover renders in place, so each card holds its own dialog.
     Object.assign(doc, { body: undefined });
     Object.assign(win, {
-      addEventListener(type: string, listener: EventListener) { if (type === 'focus') focusListeners.add(listener); },
-      removeEventListener(type: string, listener: EventListener) { if (type === 'focus') focusListeners.delete(listener); },
+      addEventListener(type: string, listener: EventListener) {
+        let bucket = listeners.get(type);
+        if (!bucket) { bucket = new Set(); listeners.set(type, bucket); }
+        bucket.add(listener);
+      },
+      removeEventListener(type: string, listener: EventListener) { listeners.get(type)?.delete(listener); },
+      dispatchEvent(event: Event) {
+        for (const listener of [...(listeners.get(event.type) ?? [])]) listener(event);
+        return true;
+      },
     });
   } });
   function button(label: string, within: TestElement = container): TestElement {
@@ -794,8 +803,8 @@ async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), e
   return {
     container, button, click, onReady, unmount,
     rerender: (override: Partial<GuidedSetupStepProps>) => render(elementFor(override)),
-    focus() { for (const listener of focusListeners) listener(new Event('focus')); },
-    focusListenerCount: () => focusListeners.size,
+    focus() { for (const listener of [...(listeners.get('focus') ?? [])]) listener(new Event('focus')); },
+    focusListenerCount: () => listeners.get('focus')?.size ?? 0,
   };
 }
 
@@ -1799,5 +1808,115 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
     expect(reports.slice(reportsBefore).every((report) => !report.checking)).toBe(true);
     await screen.unmount();
+  });
+
+  test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
+    const initGate = deferred<WorkspaceInfo & { created: boolean }>();
+    const nonGit: WorkspaceInfo = { path: '/repo', is_git_repo: false, branch: null, has_commits: false, has_rfc: false, generation: 1 };
+    const api = {
+      ...setupApi(['ready', 'ready']),
+      getWorkspaceInfo: vi.fn().mockResolvedValue(nonGit),
+      initGitWorkspace: vi.fn(() => initGate.promise),
+    };
+    const screen = await mountSetup(api);
+    await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
+    expect(api.initGitWorkspace).toHaveBeenCalledTimes(1);
+
+    // An external workspace switch advances workspaceEpoch before initGit settles.
+    await act(async () => {
+      dispatchWorkspaceChanged({ path: '/other', generation: 2 });
+      initGate.resolve({ ...nonGit, is_git_repo: true, has_commits: true, created: true });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.gitEnabledDone);
+    await screen.unmount();
+
+    const rolesGate = deferred<{ providers: Record<string, unknown> }>();
+    const presetsGate = deferred<{
+      workspace: { path: string; generation: number };
+      shared_dirs: string[];
+      copy_files: string[];
+      candidates: { shared_dirs: string[]; copy_files: string[] };
+    }>();
+    const api2 = {
+      ...setupApi(['ready', 'ready']),
+      getRoles: vi.fn()
+        .mockResolvedValueOnce({ providers: { claude_sub: {} } })
+        .mockImplementationOnce(() => rolesGate.promise),
+      getWorktreePresets: vi.fn()
+        .mockResolvedValueOnce(null)
+        .mockImplementationOnce(() => presetsGate.promise),
+    };
+    const screen2 = await mountSetup(api2);
+    await typePath(screen2, '/next');
+    await screen2.click(screen2.button(MESSAGES.en.guided.setup.applyPath));
+    await act(async () => {
+      dispatchWorkspaceChanged({ path: '/third', generation: 3 });
+      rolesGate.resolve({ providers: { codex_sub: {} } });
+      presetsGate.resolve({
+        workspace: { path: '/next', generation: 2 },
+        shared_dirs: ['node_modules'],
+        copy_files: ['.env'],
+        candidates: { shared_dirs: [], copy_files: [] },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen2.container.textContent).not.toContain(MESSAGES.en.guided.setup.folderSelected);
+    await screen2.unmount();
+  });
+
+  test('cancels and ignores stale 30s catalog refetch when api changes', async () => {
+    vi.useFakeTimers();
+    try {
+      const staleRefetchGate = deferred<typeof BUILTIN_MODEL_CATALOG & { cache: Record<string, unknown> }>();
+      const apiA = {
+        ...setupApi(['ready', 'ready']),
+        getModelCatalog: vi.fn()
+          .mockResolvedValueOnce({
+            ...BUILTIN_MODEL_CATALOG,
+            models: [model('claude-opus-5-5', ['claude_sub'], 'flagship', 1)],
+            cache: { stale: true },
+          })
+          .mockImplementationOnce(() => staleRefetchGate.promise),
+      };
+      const apiB = {
+        ...setupApi(['ready', 'ready']),
+        getModelCatalog: vi.fn().mockResolvedValue({
+          ...BUILTIN_MODEL_CATALOG,
+          models: [
+            model('claude-opus-5-5', ['claude_sub'], 'flagship', 1),
+            model('claude-sonnet-5-5', ['claude_sub'], 'standard', 2),
+          ],
+          cache: { stale: false },
+        }),
+      };
+
+      const screen = await mountSetup(apiA, vi.fn(), { providersOnly: true });
+      // Trigger the 30s stale refetch for apiA so it is in flight.
+      await act(async () => { vi.advanceTimersByTime(STALE_CATALOG_REFETCH_MS); });
+      expect(apiA.getModelCatalog).toHaveBeenCalledTimes(2);
+
+      // Switch to apiB before apiA's refetch resolves.
+      await screen.rerender({ api: apiB });
+      expect(screen.container.find('*', (node) => node.getAttribute('data-channel-models') === 'claude_sub')?.textContent)
+        .toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
+
+      // Resolving apiA's stale refetch must not overwrite apiB's catalog.
+      await act(async () => {
+        staleRefetchGate.resolve({
+          ...BUILTIN_MODEL_CATALOG,
+          models: [model('claude-opus-5-5', ['claude_sub'], 'flagship', 1)],
+          cache: { stale: false },
+        });
+        await Promise.resolve();
+      });
+      expect(screen.container.find('*', (node) => node.getAttribute('data-channel-models') === 'claude_sub')?.textContent)
+        .toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
+      await screen.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

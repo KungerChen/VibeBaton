@@ -5,7 +5,7 @@ import {
   type GuidedSessionPatch, type PanelSpecialist, type RecommendedLineup, type WorkflowRecommendation,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import * as launchBarModule from './GuidedLaunchBar';
 import {
@@ -107,6 +107,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     firstUse?: FirstUseState;
     initial?: GuidedSession;
     extra?: Partial<GuidedBrainstormStepProps>;
+    reducedMotion?: boolean;
   } = {}) {
     vi.stubGlobal('crypto', { randomUUID: () => 'first-use-key' });
     const { state, services } = fakeServices(options.initial ?? savedSession());
@@ -122,7 +123,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     const { container, doc: document, render: renderRoot } = await mount(<GuidedBrainstormStep {...current} />, {
       setup: ({ win }) => {
         Object.assign(win, {
-          matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {},
+          matchMedia: () => ({ matches: options.reducedMotion ?? true }), addEventListener() {}, removeEventListener() {},
           localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
         });
       },
@@ -349,5 +350,101 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
       expect(payload.scenes).toEqual(upgradedScenes);
       expect(lane.state.session.workflow.lineup.model_overrides?.critical_executor).toBe('claude_sub:claude-fable-5-2@high');
     } finally { renderBar.mockRestore(); }
+  });
+
+  test('sets aria-busy on the transcript only while typewriter animation is active', async () => {
+    const blank: GuidedSession = {
+      schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
+      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
+      workflow: {
+        mode: 'overnight', lineup: { roles: { ...LINEUP.roles }, model_overrides: {}, size: 'medium' },
+        preset: null, panel_enabled: false, launch_request_id: null,
+      },
+      open_human_gate: null, open_drawer: null,
+    };
+    const lane = await mountBrainstorm({ initial: blank, reducedMotion: false });
+    const longReply = 'This is a sufficiently long assistant reply so that the typewriter animation splits it across multiple frames for accessibility verification.';
+    lane.api.brainstormChat.mockResolvedValueOnce({
+      ...readyTurn(),
+      reply: longReply,
+    });
+
+    const input = collectElements(lane.container, (node) => node.tagName === 'TEXTAREA' && node.className.includes('guided-brainstorm__input'))[0];
+    expect(input).toBeDefined();
+    await act(async () => {
+      (propsOf(input).onChange as (event: { target: { value: string } }) => void)({ target: { value: 'Build a CLI tool' } });
+    });
+    const form = collectElements(lane.container, (node) => node.tagName === 'FORM')[0];
+    await act(async () => {
+      (propsOf(form).onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} });
+    });
+    await lane.settle();
+
+    const transcript = () => collectElements(lane.container, (node) => node.className.includes('guided-brainstorm__transcript'))[0];
+    expect(transcript()?.getAttribute('aria-busy')).toBe('true');
+
+    // Clicking the transcript cancels typing and clears aria-busy.
+    await act(async () => {
+      (propsOf(transcript()).onClick as () => void)();
+    });
+    expect(transcript()?.getAttribute('aria-busy')).toBe('false');
+  });
+
+  test('does not invoke post-await callbacks after unmount during launch or sendText', async () => {
+    const startGate = deferred<{ run_id: string }>();
+    const onBusyChange = vi.fn();
+    const lane = await mountBrainstorm({
+      firstUse: 'accepted',
+      extra: { onBusyChange },
+    });
+    lane.api.startRun.mockImplementationOnce(() => startGate.promise);
+
+    await lane.click('action-dock__primary');
+    expect(lane.hasConfirm()).toBe(true);
+    await lane.click('guided-launch-bar__confirm-start');
+    expect(onBusyChange).toHaveBeenCalledWith(true);
+
+    onBusyChange.mockClear();
+    unmountAll();
+    await act(async () => {
+      startGate.resolve({ run_id: 'run-after-unmount' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(lane.onLaunched).not.toHaveBeenCalled();
+    expect(onBusyChange).not.toHaveBeenCalled();
+
+    // Also verify sendText unmount safety.
+    const chatGate = deferred<BrainstormTurnResult>();
+    const onBusyChangeSend = vi.fn();
+    const blank: GuidedSession = {
+      schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
+      brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
+      workflow: {
+        mode: 'overnight', lineup: { roles: { ...LINEUP.roles }, model_overrides: {}, size: 'medium' },
+        preset: null, panel_enabled: false, launch_request_id: null,
+      },
+      open_human_gate: null, open_drawer: null,
+    };
+    const lane2 = await mountBrainstorm({ initial: blank, extra: { onBusyChange: onBusyChangeSend } });
+    lane2.api.brainstormChat.mockImplementationOnce(() => chatGate.promise);
+    const input = collectElements(lane2.container, (node) => node.tagName === 'TEXTAREA' && node.className.includes('guided-brainstorm__input'))[0];
+    await act(async () => {
+      (propsOf(input).onChange as (event: { target: { value: string } }) => void)({ target: { value: 'Hello' } });
+    });
+    const form = collectElements(lane2.container, (node) => node.tagName === 'FORM')[0];
+    await act(async () => {
+      (propsOf(form).onSubmit as (event: { preventDefault(): void }) => void)({ preventDefault() {} });
+    });
+    expect(onBusyChangeSend).toHaveBeenCalledWith(true);
+
+    onBusyChangeSend.mockClear();
+    unmountAll();
+    await act(async () => {
+      chatGate.resolve(readyTurn());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onBusyChangeSend).not.toHaveBeenCalled();
   });
 });
