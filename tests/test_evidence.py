@@ -363,5 +363,56 @@ class ArtifactTests(unittest.TestCase):
         self.assertTrue(evidence.summarize_output_text("x" * 600, max_chars=20).endswith("..."))
 
 
+class RecordGateReceiptsCheckoutReuseTests(unittest.TestCase):
+    def test_direct_call_checks_candidate_and_verified_checkout_skips_recheck(self) -> None:
+        from unittest.mock import patch
+        from vibebaton.review_repair import Candidate, NodeKey, ValidationRound
+        from vibebaton.schemas import SchemaValidationError
+
+        class FakeStore:
+            def __init__(self) -> None:
+                self.logged: list[dict] = []
+
+            def log_event(self, run_id, kind, **kwargs) -> None:
+                self.logged.append({"run_id": run_id, "kind": kind, **kwargs})
+
+        candidate = Candidate(
+            node=NodeKey("r1", "task", "T1"),
+            cycle=0,
+            candidate_id="c1",
+            base_sha="a" * 40,
+            candidate_sha="b" * 40,
+            tree_sha="c" * 40,
+        )
+        validation = ValidationRound(candidate, "suite-1", ("pytest",))
+        gate = {"command": "pytest", "exit_code": 0, "passed": True, "duration_sec": 0.1, "stdout": "ok", "stderr": ""}
+        digest = "d" * 64
+
+        store = FakeStore()
+        with patch.object(evidence, "check_gate_candidate", return_value=digest) as mock_check:
+            evidence.record_gate_receipts(
+                store, "r1", "task", "T1", [gate],
+                milestone_id="M1", validation=validation, workdir=Path("."),
+            )
+            mock_check.assert_called_once_with(candidate, Path("."))
+        self.assertEqual(store.logged[0]["payload"]["checkout"], digest)
+
+        store2 = FakeStore()
+        with patch.object(evidence, "check_gate_candidate", side_effect=AssertionError("should not recheck")):
+            evidence.record_gate_receipts(
+                store2, "r1", "task", "T1", [gate],
+                milestone_id="M1", validation=validation, workdir=Path("."),
+                _verified_checkout=digest,
+            )
+        self.assertEqual(store2.logged[0]["payload"]["checkout"], digest)
+
+        with self.assertRaises(SchemaValidationError):
+            evidence.record_gate_receipts(
+                store2, "r1", "task", "T1", [gate],
+                milestone_id="M1", validation=validation, workdir=Path("."),
+                _verified_checkout="not-a-sha256",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

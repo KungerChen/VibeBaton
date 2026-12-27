@@ -155,6 +155,10 @@ def gate_receipt_passed(payload: Mapping[str, Any]) -> bool:
     return _successful(payload)
 
 
+def _checkout_digest(common: Path, workdir: Path, attachment: str) -> str:
+    return hashlib.sha256(json.dumps([str(common), str(workdir.resolve()), attachment]).encode()).hexdigest()
+
+
 def check_gate_candidate(candidate: Candidate, workdir: Path, *,
                          expected_attachment: str | None = None) -> str:
     """Bind the source branch and root without exposing absolute paths in events."""
@@ -164,7 +168,7 @@ def check_gate_candidate(candidate: Candidate, workdir: Path, *,
         raise SchemaValidationError("Changed gate candidate or dirty checkout") from exc
     if expected_attachment is not None and attachment != expected_attachment:
         raise GitError("Gate checkout or source branch changed")
-    return hashlib.sha256(json.dumps([str(common), str(workdir.resolve()), attachment]).encode()).hexdigest()
+    return _checkout_digest(common, workdir, attachment)
 
 
 def _gate_metadata(validation: ValidationRound, index: int) -> dict[str, Any]:
@@ -249,6 +253,7 @@ def record_gate_receipts(
     store: Any, run_id: str, scope: str, target_id: str, results: Iterable[Any],
     *, task_id: str | None = None, milestone_id: str | None = None, conn: sqlite3.Connection | None = None,
     suite: GateSuite | None = None, validation: ValidationRound | None = None, workdir: Path | None = None,
+    _verified_checkout: str | None = None,
 ) -> None:
     """Write one ``gate_receipt`` per command, using the caller's transaction when supplied."""
     log_event = store.log_event if conn is None else partial(store._log_event_in_conn, conn)
@@ -270,7 +275,12 @@ def record_gate_receipts(
             raise SchemaValidationError("Gate results do not match validation round")
         if workdir is None:
             raise SchemaValidationError("Missing gate checkout")
-        checkout = check_gate_candidate(validation.candidate, workdir)
+        if _verified_checkout is not None:
+            if not isinstance(_verified_checkout, str) or not re.fullmatch(r"[0-9a-f]{64}", _verified_checkout):
+                raise SchemaValidationError("Invalid gate checkout")
+            checkout = _verified_checkout
+        else:
+            checkout = check_gate_candidate(validation.candidate, workdir)
         for index, payload in enumerate(payloads, 1):
             payload.update(_gate_metadata(validation, index), receipt_id=f"G{index}", checkout=checkout)
     for payload in payloads:

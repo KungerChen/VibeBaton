@@ -282,6 +282,11 @@ class ValidateCandidateDedupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repair_checkout_dirs, [repo_resolved])
         # On workdir: entry (1) + record_gate_started source (1) + post-suite check (1) + index_gate_suite (1) = 4.
         self.assertEqual(checked_dirs.count(root_resolved), 4)
+        # On isolated gate worktree: record_gate_started (1) + post-suite check (1) = 2
+        # (record_gate_receipts reuses the verified checkout digest without re-checking isolated).
+        isolated_checks = [d for d in checked_dirs if d != root_resolved]
+        self.assertEqual(len(isolated_checks), 2)
+        self.assertEqual(len(set(isolated_checks)), 1)
 
     async def test_validate_candidate_no_commands_deduplicates_final_check(self):
         from vibebaton import git_ops

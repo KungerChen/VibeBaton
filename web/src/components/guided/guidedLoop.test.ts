@@ -11,7 +11,7 @@ import { GuidedBrainstormStep } from './GuidedBrainstormStep';
 import { GuidedSetupStep } from './GuidedSetupStep';
 import type { GuidedSessionState } from './useGuidedSession';
 import {
-  clickNode, deferred, elements, findButton, flush, mount as mountDom, propsOf, unmountAll, type TestElement, type TestNode,
+  clickNode, deferred, elements, findButton, mount as mountDom, propsOf, unmountAll, type TestElement, type TestNode,
 } from '../../testSupport/reactDom';
 import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
@@ -935,31 +935,36 @@ describe('mounted four-stage loop', () => {
 
   test('a pasted RFC survives an unanswered start and a refresh, and the retry sends the saved request once more', async () => {
     const pasted = '# Health endpoint\n\n## Goals\n- Add a health endpoint.\n';
-    const wait = () => flush(450);
-    server = fakeServer(session('blueprint'));
-    const answerFirstStart = leaveFirstStartUnanswered();
-    await mount();
-    await editBlueprint(pasted, 'rfc-step__markdown');
-    await wait();
-    expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted, null, false);
-    await launchAndConfirm();
-    expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
-    expect(server.saved().active_run_id).toBeNull();
+    const wait = () => act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      server = fakeServer(session('blueprint'));
+      const answerFirstStart = leaveFirstStartUnanswered();
+      await mount();
+      await editBlueprint(pasted, 'rfc-step__markdown');
+      await wait();
+      expect(server.calls.recommendBlueprint).toHaveBeenCalledWith(pasted, null, false);
+      await launchAndConfirm();
+      expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
+      expect(server.saved().active_run_id).toBeNull();
 
-    await refresh();
-    await wait();
-    expect(propsOf(byClass('rfc-step__markdown')).value).toBe(pasted);
-    expect(propsOf(byClass('rfc-step__markdown')).readOnly).toBe(true);
-    await click(byClass('action-dock__primary'));
-    expect(container.textContent).toContain('Health endpoint');
-    await click(byClass('guided-launch-bar__confirm-start'));
-    const payloads = server.calls.startRun.mock.calls.map(([payload]) => payload);
-    expect(payloads.map((payload) => payload.launch_request_id)).toEqual(['launch-key', 'launch-key']);
-    expect(payloads[1]).toEqual(payloads[0]);
-    expect(payloads[0]).toMatchObject({ rfc_markdown: pasted, mode: 'overnight' });
-    expect(server.runs.size).toBe(1);
-    expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
-    await answerFirstStart();
+      await refresh();
+      await wait();
+      expect(propsOf(byClass('rfc-step__markdown')).value).toBe(pasted);
+      expect(propsOf(byClass('rfc-step__markdown')).readOnly).toBe(true);
+      await click(byClass('action-dock__primary'));
+      expect(container.textContent).toContain('Health endpoint');
+      await click(byClass('guided-launch-bar__confirm-start'));
+      const payloads = server.calls.startRun.mock.calls.map(([payload]) => payload);
+      expect(payloads.map((payload) => payload.launch_request_id)).toEqual(['launch-key', 'launch-key']);
+      expect(payloads[1]).toEqual(payloads[0]);
+      expect(payloads[0]).toMatchObject({ rfc_markdown: pasted, mode: 'overnight' });
+      expect(server.runs.size).toBe(1);
+      expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
+      await answerFirstStart();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('FAILED returns to Blueprint and starts a child using the revised draft', async () => {

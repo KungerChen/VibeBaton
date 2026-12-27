@@ -204,10 +204,12 @@ export function pollGateLog(
 }
 
 export function LiveGate({ runId, gate, locale, nowSec, loadLog, fillHeight = false }: {
-  runId: string; gate: GateStart; locale: Locale; nowSec: number;
+  runId: string; gate: GateStart; locale: Locale; nowSec?: number;
   loadLog?: (runId: string, logKey: string) => Promise<GateLiveLog>;
   fillHeight?: boolean;
 }) {
+  const localNowSec = useLiveClock(nowSec === undefined);
+  const resolvedNowSec = nowSec ?? localNowSec;
   const [state, setState] = useState<{ key: string; log: GateLiveLog | null; failed: boolean } | null>(null);
   const key = `${runId}:${gate.log_key}`;
   // The caller may pass a new function on every render; polling restarts only for another log.
@@ -225,7 +227,7 @@ export function LiveGate({ runId, gate, locale, nowSec, loadLog, fillHeight = fa
   }, [key, runId, gate.log_key, canLoad]);
   const current = state?.key === key ? state : null;
   return (
-    <LiveGateView gate={gate} locale={locale} nowSec={nowSec}
+    <LiveGateView gate={gate} locale={locale} nowSec={resolvedNowSec}
       log={current?.log ?? null} failed={current?.failed ?? false} fillHeight={fillHeight} />
   );
 }

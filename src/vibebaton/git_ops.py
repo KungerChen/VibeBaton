@@ -34,6 +34,19 @@ _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _VERIFIED_ANCESTRY_MAX = 8192
 _VERIFIED_ANCESTRY_LOCK = threading.Lock()
 _VERIFIED_ANCESTRY: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()
+_VERIFIED_COMMITS_MAX = 8192
+_VERIFIED_COMMITS_LOCK = threading.Lock()
+_VERIFIED_COMMITS: OrderedDict[tuple[str, str], None] = OrderedDict()
+_HEAD_TREE_SYMLINKS_MAX = 4096
+_HEAD_TREE_SYMLINKS_LOCK = threading.Lock()
+_HEAD_TREE_SYMLINKS: OrderedDict[tuple[str, str], tuple[tuple[str, str], ...]] = OrderedDict()
+_FAST_GIT_DISQUALIFYING_ENV_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
 
 
 def _ancestry_cache_key(common_dir: Path, base_sha: str, candidate_sha: str, tree_sha: str) -> tuple[str, str, str, str]:
@@ -56,6 +69,26 @@ def _record_verified_ancestry(common_dir: Path, base_sha: str, candidate_sha: st
         _VERIFIED_ANCESTRY.move_to_end(key)
         while len(_VERIFIED_ANCESTRY) > _VERIFIED_ANCESTRY_MAX:
             _VERIFIED_ANCESTRY.popitem(last=False)
+
+
+def _is_verified_commit(common_dir: Path, sha: str) -> bool:
+    key = (os.path.normcase(str(common_dir)), sha)
+    with _VERIFIED_COMMITS_LOCK:
+        if key in _VERIFIED_COMMITS:
+            _VERIFIED_COMMITS.move_to_end(key)
+            return True
+    return False
+
+
+def _record_verified_commit(common_dir: Path, sha: str) -> None:
+    if not _FULL_SHA_RE.fullmatch(sha):
+        return
+    key = (os.path.normcase(str(common_dir)), sha)
+    with _VERIFIED_COMMITS_LOCK:
+        _VERIFIED_COMMITS[key] = None
+        _VERIFIED_COMMITS.move_to_end(key)
+        while len(_VERIFIED_COMMITS) > _VERIFIED_COMMITS_MAX:
+            _VERIFIED_COMMITS.popitem(last=False)
 
 
 def _rmtree_ignore_readonly(func: Callable[[str], Any], path: str, _exc: BaseException) -> None:
@@ -548,16 +581,51 @@ def reset_branch_to(repo: Path, branch: str, commit: str) -> str:
 
 def resolve_ref_sha(repo: Path, ref: str = "main") -> str:
     """Return the full commit SHA for ``ref``; raise GitError if it cannot be resolved."""
+    dirs = _resolve_git_dirs_fast(repo)
+    fast_ok = dirs is not None and not os.path.lexists(dirs[1] / "reftable")
     # Prefer a local branch over an identically named tag: in particular,
     # "main" means the base branch even if a tag named "main" also exists.
     if ref != "HEAD" and not ref.startswith("refs/"):
-        branch = _run_git(
-            repo, ["rev-parse", "--verify", "--end-of-options", f"refs/heads/{ref}^{{commit}}"],
-            check=False,
-        )
-        if branch.returncode == 0:
-            return branch.stdout.strip()
-    return _run_git(repo, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]).stdout.strip()
+        skip_branch_probe = False
+        if fast_ok and _is_safe_ref_path(ref):
+            assert dirs is not None
+            _, common = dirs
+            branch_ref = f"refs/heads/{ref}"
+            if _loose_ref_exists(common, branch_ref):
+                live_sha = _read_loose_ref_live(common, branch_ref)
+                if live_sha and _FULL_SHA_RE.fullmatch(live_sha) and _is_verified_commit(common, live_sha):
+                    return live_sha
+            elif not _ref_in_packed_refs(common, branch_ref):
+                skip_branch_probe = True
+                if _FULL_SHA_RE.fullmatch(ref) and _is_verified_commit(common, ref):
+                    return ref
+        if not skip_branch_probe:
+            branch = _run_git(
+                repo, ["rev-parse", "--verify", "--end-of-options", f"refs/heads/{ref}^{{commit}}"],
+                check=False,
+            )
+            if branch.returncode == 0:
+                sha = branch.stdout.strip()
+                if dirs is not None:
+                    _record_verified_commit(dirs[1], sha)
+                return sha
+    elif fast_ok:
+        assert dirs is not None
+        git_dir, common = dirs
+        if ref == "HEAD":
+            live_sha, _ = _read_head_live(git_dir, common)
+            if live_sha and _is_verified_commit(common, live_sha):
+                return live_sha
+        elif _is_safe_ref_path(ref) and (
+            git_dir == common or not ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/"))
+        ):
+            live_sha = _read_loose_ref_live(common, ref)
+            if live_sha and _FULL_SHA_RE.fullmatch(live_sha) and _is_verified_commit(common, live_sha):
+                return live_sha
+    sha = _run_git(repo, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]).stdout.strip()
+    if dirs is not None:
+        _record_verified_commit(dirs[1], sha)
+    return sha
 
 
 def resolve_launch_base_sha(repo: Path, branch: str) -> str:
@@ -717,7 +785,7 @@ def effective_worktree_presets(settings: WorktreeSettings | None = None) -> tupl
 
 
 def _resolve_dot_git_fast(worktree_dir: Path) -> Path | None:
-    if any(k in os.environ for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")):
+    if any(k in os.environ for k in _FAST_GIT_DISQUALIFYING_ENV_VARS):
         return None
     dot_git = worktree_dir / ".git"
     try:
@@ -756,7 +824,7 @@ def _resolve_dot_git_fast(worktree_dir: Path) -> Path | None:
     return None
 
 
-def _resolve_common_dir_fast(repo: Path) -> Path | None:
+def _resolve_git_dirs_fast(repo: Path) -> tuple[Path, Path] | None:
     fast_git_dir = _resolve_dot_git_fast(repo)
     if fast_git_dir is None:
         return None
@@ -770,11 +838,113 @@ def _resolve_common_dir_fast(repo: Path) -> Path | None:
             if not target.is_absolute():
                 target = fast_git_dir / target
             if target.is_dir():
-                return target.resolve()
+                return fast_git_dir, target.resolve()
         except (OSError, UnicodeError):
             return None
         return None
-    return fast_git_dir
+    return fast_git_dir, fast_git_dir
+
+
+def _resolve_common_dir_fast(repo: Path) -> Path | None:
+    dirs = _resolve_git_dirs_fast(repo)
+    return dirs[1] if dirs is not None else None
+
+
+def _is_safe_ref_path(ref_name: str) -> bool:
+    if not ref_name or ref_name.startswith("/") or ref_name.endswith("/") or "//" in ref_name:
+        return False
+    if any(tok in ref_name for tok in ("\\", "..", "^", "~", ":", "@{", "\0")):
+        return False
+    if any(ch.isspace() for ch in ref_name):
+        return False
+    return all(part not in ("", ".", "..") for part in ref_name.split("/"))
+
+
+def _loose_ref_exists(common: Path, ref_name: str) -> bool:
+    if not _is_safe_ref_path(ref_name):
+        return True
+    cur = common
+    for part in ref_name.split("/"):
+        cur = cur / part
+        try:
+            if not os.path.lexists(cur):
+                return False
+        except OSError:
+            return True
+        if _is_link_or_reparse(cur):
+            return True
+    return True
+
+
+def _read_loose_ref_live(common: Path, ref_name: str) -> str | None:
+    if not _is_safe_ref_path(ref_name):
+        return None
+    cur = common
+    for part in ref_name.split("/"):
+        cur = cur / part
+        if _is_link_or_reparse(cur):
+            return None
+    try:
+        st = os.lstat(cur)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        return cur.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def _ref_in_packed_refs(common: Path, ref_name: str) -> bool:
+    packed = common / "packed-refs"
+    try:
+        if not os.path.lexists(packed):
+            return False
+    except OSError:
+        return True
+    if _is_link_or_reparse(packed):
+        return True
+    try:
+        text = packed.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    needle = f" {ref_name}"
+    if needle not in text:
+        return False
+    return any(
+        not line.startswith(("#", "^")) and line.endswith(needle)
+        for line in text.splitlines()
+    )
+
+
+def _read_head_live(git_dir: Path, common: Path) -> tuple[str | None, str | None]:
+    head_file = git_dir / "HEAD"
+    if _is_link_or_reparse(head_file):
+        return None, None
+    try:
+        st = os.lstat(head_file)
+    except OSError:
+        return None, None
+    if not stat.S_ISREG(st.st_mode):
+        return None, None
+    try:
+        raw = head_file.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None, None
+    if _FULL_SHA_RE.fullmatch(raw):
+        return raw, "HEAD"
+    if raw.startswith("ref:"):
+        target_ref = raw[4:].strip()
+        if (
+            target_ref.startswith("refs/")
+            and _is_safe_ref_path(target_ref)
+            and (git_dir == common or not target_ref.startswith(("refs/bisect/", "refs/worktree/", "refs/rewritten/")))
+        ):
+            target_val = _read_loose_ref_live(common, target_ref)
+            if target_val and _FULL_SHA_RE.fullmatch(target_val):
+                return target_val, target_ref
+    return None, None
 
 
 def _preset_meta_path(worktree_dir: Path) -> Path | None:
@@ -1045,12 +1215,17 @@ def _detach_shared_dirs(wt_root: Path, recorded: list[str], settings: WorktreeSe
 
 def mounted_worktree_shared_dirs(worktree_dir: Path) -> list[str]:
     """Return preset ``shared_dirs`` currently mounted inside ``worktree_dir``."""
-    mounted, _, _ = _inspect_worktree_presets(worktree_dir)
+    mounted, _, _ = _inspect_worktree_presets(worktree_dir, include_copy_files=False)
     return sorted(mounted)
 
 
 def _inspect_worktree_presets(
-    worktree_dir: Path, *, meta: dict[str, Any] | None = None,
+    worktree_dir: Path,
+    *,
+    meta: dict[str, Any] | None = None,
+    include_copy_files: bool = True,
+    tracked_paths: Iterable[str] | None = None,
+    staged_paths: Iterable[str] | None = None,
 ) -> tuple[set[str], set[str], set[str]]:
     """Return ``(mounted_shared_dirs, unmodified_copy_files, modified_copy_files)``."""
     if not worktree_dir.is_dir():
@@ -1076,9 +1251,17 @@ def _inspect_worktree_presets(
     unmodified: set[str] = set()
     modified: set[str] = set()
     copy_map: dict[str, str] = meta["copy_files"]
-    if copy_map:
-        staged = _preset_keys(_git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"]))
-        tracked = _preset_keys(_git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"]))
+    if include_copy_files and copy_map:
+        staged = _preset_keys(
+            staged_paths
+            if staged_paths is not None
+            else _git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"])
+        )
+        tracked = _preset_keys(
+            tracked_paths
+            if tracked_paths is not None
+            else _git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"])
+        )
         for rel, expected_sha in copy_map.items():
             if not _parent_chain_safe(wt_root, rel):
                 modified.add(rel)
@@ -1109,13 +1292,17 @@ def restore_modified_preset_files(worktree_dir: Path) -> list[str]:
         return []
     blob_dir = (meta_path.parent / _PRESET_BLOB_DIR) if meta_path is not None else None
     wt_root = worktree_dir.resolve()
-    _, unmodified, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
+    staged_list = _git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"])
+    tracked_list = _git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"])
+    _, unmodified, _ = _inspect_worktree_presets(
+        worktree_dir, meta=meta, staged_paths=staged_list, tracked_paths=tracked_list,
+    )
     indexed_by_key: dict[str, list[str]] = {}
     if sys.platform == "win32":
-        indexed = set(_git_paths(worktree_dir, ["--no-optional-locks", "diff", "--cached", "--name-only", "-z"]))
-        indexed.update(_git_paths(worktree_dir, ["--no-optional-locks", "ls-files", "-z"]))
-        for p in indexed:
-            indexed_by_key.setdefault(_preset_key(p), []).append(p)
+        for p in (*staged_list, *tracked_list):
+            bucket = indexed_by_key.setdefault(_preset_key(p), [])
+            if p not in bucket:
+                bucket.append(p)
     restored: list[str] = []
     created_dirs = list(meta["created_dirs"])
     for rel, expected_sha in sorted(copy_map.items()):
@@ -1345,6 +1532,54 @@ def _record_escaped_entry(entry_path: str, path_set: set[str], escaped: set[str]
         escaped.add(".")
 
 
+def _entry_matches_paths(entry_path: str, path_set: set[str]) -> bool:
+    if entry_path in path_set or "." in path_set:
+        return True
+    idx = entry_path.find("/")
+    while idx != -1:
+        if entry_path[:idx] in path_set:
+            return True
+        idx = entry_path.find("/", idx + 1)
+    return False
+
+
+def _get_cached_head_tree_symlinks(worktree_dir: Path) -> tuple[tuple[str, str], ...] | None:
+    dirs = _resolve_git_dirs_fast(worktree_dir)
+    if dirs is None or os.path.lexists(dirs[1] / "reftable"):
+        return None
+    git_dir, common = dirs
+    head_sha, _ = _read_head_live(git_dir, common)
+    if not head_sha:
+        return None
+    key = (os.path.normcase(str(common)), head_sha)
+    with _HEAD_TREE_SYMLINKS_LOCK:
+        cached = _HEAD_TREE_SYMLINKS.get(key)
+        if cached is not None:
+            _HEAD_TREE_SYMLINKS.move_to_end(key)
+            return cached
+    tree_res = _run_git(worktree_dir, ["ls-tree", "-r", "-z", head_sha], check=False)
+    if tree_res.returncode != 0:
+        return None
+    symlinks: list[tuple[str, str]] = []
+    if tree_res.stdout:
+        for entry in tree_res.stdout.split("\0"):
+            if not entry:
+                continue
+            meta, sep, entry_path = entry.partition("\t")
+            if not sep:
+                continue
+            parts = meta.split()
+            if len(parts) >= 3 and parts[0] == "120000":
+                symlinks.append((entry_path, parts[2]))
+    result = tuple(symlinks)
+    with _HEAD_TREE_SYMLINKS_LOCK:
+        _HEAD_TREE_SYMLINKS[key] = result
+        _HEAD_TREE_SYMLINKS.move_to_end(key)
+        while len(_HEAD_TREE_SYMLINKS) > _HEAD_TREE_SYMLINKS_MAX:
+            _HEAD_TREE_SYMLINKS.popitem(last=False)
+    return result
+
+
 def _git_symlink_escapes_batch(
     worktree_dir: Path, wt_resolved: Path, rel_paths: Iterable[str],
 ) -> set[str]:
@@ -1367,7 +1602,12 @@ def _git_symlink_escapes_batch(
         parent_dir = (wt_resolved / Path(entry_path)).parent
         return _target_escapes_worktree(wt_resolved, parent_dir, target)
 
-    head_unborn = False
+    cached_head_symlinks = _get_cached_head_tree_symlinks(worktree_dir)
+    if cached_head_symlinks is not None:
+        for entry_path, blob_sha in cached_head_symlinks:
+            if _entry_matches_paths(entry_path, path_set) and _blob_escapes(blob_sha, entry_path):
+                _record_escaped_entry(entry_path, path_set, escaped)
+    head_unborn = cached_head_symlinks is not None
     for chunk in _chunk_git_paths(unique_paths):
         staged = _run_git(
             worktree_dir, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", *chunk], check=False,
@@ -1523,6 +1763,37 @@ def _safe_remove_entry(path: Path) -> None:
     _remove_with_retry(lambda: path.unlink(missing_ok=True), path)
 
 
+def _needs_worktree_prune(repo: Path) -> bool:
+    common = _resolve_common_dir_fast(repo)
+    if common is None:
+        return True
+    wt_admin = common / "worktrees"
+    try:
+        if not os.path.lexists(wt_admin):
+            return False
+        if _is_link_or_reparse(wt_admin) or not wt_admin.is_dir():
+            return True
+        with os.scandir(wt_admin) as it:
+            for entry in it:
+                entry_path = Path(entry.path)
+                if _is_link_or_reparse(entry_path) or not entry.is_dir(follow_symlinks=False):
+                    return True
+                gitdir_file = entry_path / "gitdir"
+                if _is_link_or_reparse(gitdir_file) or not gitdir_file.is_file():
+                    return True
+                raw = gitdir_file.read_text(encoding="utf-8").strip()
+                if not raw:
+                    return True
+                target = Path(raw)
+                if not target.is_absolute():
+                    target = entry_path / target
+                if not os.path.lexists(target):
+                    return True
+    except (OSError, UnicodeError):
+        return True
+    return False
+
+
 def create_worktree(
     repo: Path,
     worktree_dir: Path,
@@ -1548,7 +1819,8 @@ def create_worktree(
         ])
         return worktree_dir
 
-    _run_git(repo, ["worktree", "prune"], check=False)
+    if _needs_worktree_prune(repo):
+        _run_git(repo, ["worktree", "prune"], check=False)
     start_sha = resolve_ref_sha(repo, start_point)
     # Reset stale branch left behind by a crashed run to start_point (-B refuses if checked out elsewhere).
     _run_git(repo, ["worktree", "add", "-B", branch_name, "--", str(worktree_dir), start_sha])
@@ -1598,7 +1870,7 @@ def remove_worktree(repo: Path, worktree_dir: Path, branch_name: str | None = No
             return
         raise GitError(f"Refusing to remove unowned worktree directory '{worktree_dir}'")
     meta = _load_preset_meta(worktree_dir)
-    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
+    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta, include_copy_files=False)
     shared = worktree_dir / "web" / "node_modules"
     legacy_mount = _is_link_or_reparse(shared) and shared.resolve() == (repo / "web" / "node_modules").resolve()
     shared_mount = bool(mounted_dirs) or legacy_mount
@@ -1638,7 +1910,11 @@ def _is_ephemeral_artifact(rel_path: str) -> bool:
 
 def _scan_worktree_link_escapes(worktree_dir: Path, *, mounted_dirs: set[str] | None = None) -> set[str]:
     wt_resolved = worktree_dir.resolve()
-    exempt = _inspect_worktree_presets(worktree_dir)[0] if mounted_dirs is None else mounted_dirs
+    exempt = (
+        _inspect_worktree_presets(worktree_dir, include_copy_files=False)[0]
+        if mounted_dirs is None
+        else mounted_dirs
+    )
     candidates: list[str] = []
     stack: list[tuple[Path, str]] = [(wt_resolved, "")]
     while stack:
@@ -1755,7 +2031,13 @@ def list_uncommitted_files(worktree_dir: Path) -> list[str]:
 def _audit_base(worktree_dir: Path, base_ref: str) -> str:
     if base_ref == "HEAD":
         return "HEAD"
-    return _run_git(worktree_dir, ["merge-base", resolve_ref_sha(worktree_dir, base_ref), "HEAD"]).stdout.strip()
+    base_sha = resolve_ref_sha(worktree_dir, base_ref)
+    dirs = _resolve_git_dirs_fast(worktree_dir)
+    if dirs is not None and not os.path.lexists(dirs[1] / "reftable"):
+        head_sha, _ = _read_head_live(dirs[0], dirs[1])
+        if head_sha == base_sha:
+            return base_sha
+    return _run_git(worktree_dir, ["merge-base", base_sha, "HEAD"]).stdout.strip()
 
 
 def _matches_any_glob(rel_path: str, patterns: list[str]) -> bool:
@@ -1869,7 +2151,7 @@ def commit_worktree_changes(worktree_dir: Path, message: str, *, base_ref: str =
                             allowed_paths: list[str] | None = None) -> bool:
     """Commit the in-scope changes and keep runtime and preset files out of the result."""
     meta = _load_preset_meta(worktree_dir)
-    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta)
+    mounted_dirs, _, _ = _inspect_worktree_presets(worktree_dir, meta=meta, include_copy_files=False)
     preset_copy_keys = _preset_keys(meta["copy_files"])
 
     def base_eligible(path: str) -> bool:
@@ -2537,6 +2819,8 @@ def _repair_tree(
     _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
     if common is not None:
         _record_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha)
+        _record_verified_commit(common, candidate.base_sha)
+        _record_verified_commit(common, candidate.candidate_sha)
     return tree
 
 
@@ -2584,6 +2868,11 @@ def _guard_repair_paths(repo: Path, paths: Iterable[str], tree: str) -> None:
 
 
 def repair_checkout(repo: Path) -> tuple[Path, Path]:
+    if not _is_link_or_reparse(repo):
+        dirs = _resolve_git_dirs_fast(repo)
+        if dirs is not None:
+            git_dir, common = dirs
+            return common, git_dir
     top, common, git_dir = _run_git(repo, [
         "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir",
     ]).stdout.splitlines()
@@ -2612,30 +2901,49 @@ def _check_sealed_candidate_checkout(repo: Path, candidate: Candidate) -> tuple[
     tree: str
     head_sha: str | None = None
     attachment: str | None = None
-    if valid_shas:
-        res = _run_git(repo, [
-            "rev-parse", "--path-format=absolute",
-            "--show-toplevel", "--git-common-dir", "--git-dir",
-            candidate.candidate_sha + "^{commit}^{tree}",
-            "HEAD^{commit}", "--symbolic-full-name", "HEAD",
-        ], check=False)
-        lines = res.stdout.splitlines() if res.returncode == 0 else []
-        if len(lines) == 6:
-            top, common_raw, git_dir_raw, tree, head_sha, attachment = lines
-            if Path(top).resolve() != repo.resolve():
-                raise GitError("Expected repair worktree root")
-            if tree != candidate.tree_sha:
-                raise GitError("Repair candidate tree mismatch")
-            common, git_dir = Path(common_raw).resolve(), Path(git_dir_raw).resolve()
-            if not _is_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha):
-                _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
-                _record_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha)
+    fast_matched = False
+    if valid_shas and not _is_link_or_reparse(repo):
+        dirs = _resolve_git_dirs_fast(repo)
+        if (
+            dirs is not None
+            and not os.path.lexists(dirs[1] / "reftable")
+            and _is_verified_ancestry(dirs[1], candidate.base_sha, candidate.candidate_sha, candidate.tree_sha)
+        ):
+            live_head_sha, live_attachment = _read_head_live(dirs[0], dirs[1])
+            if live_head_sha == candidate.candidate_sha and live_attachment is not None:
+                git_dir, common = dirs
+                tree = candidate.tree_sha
+                head_sha = live_head_sha
+                attachment = live_attachment
+                fast_matched = True
+    if not fast_matched:
+        if valid_shas:
+            res = _run_git(repo, [
+                "rev-parse", "--path-format=absolute",
+                "--show-toplevel", "--git-common-dir", "--git-dir",
+                candidate.candidate_sha + "^{commit}^{tree}",
+                "HEAD^{commit}", "--symbolic-full-name", "HEAD",
+            ], check=False)
+            lines = res.stdout.splitlines() if res.returncode == 0 else []
+            if len(lines) == 6:
+                top, common_raw, git_dir_raw, tree, head_sha, attachment = lines
+                if Path(top).resolve() != repo.resolve():
+                    raise GitError("Expected repair worktree root")
+                if tree != candidate.tree_sha:
+                    raise GitError("Repair candidate tree mismatch")
+                common, git_dir = Path(common_raw).resolve(), Path(git_dir_raw).resolve()
+                if not _is_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha):
+                    _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
+                    _record_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha)
+                _record_verified_commit(common, candidate.base_sha)
+                _record_verified_commit(common, candidate.candidate_sha)
+                _record_verified_commit(common, head_sha.strip())
+            else:
+                common, git_dir = repair_checkout(repo)
+                tree = _repair_tree(repo, candidate, common_dir=common)
         else:
             common, git_dir = repair_checkout(repo)
             tree = _repair_tree(repo, candidate, common_dir=common)
-    else:
-        common, git_dir = repair_checkout(repo)
-        tree = _repair_tree(repo, candidate, common_dir=common)
     dirty = _repair_dirty(repo)
     if dirty or _run_git(repo, ["write-tree"]).stdout.strip() != tree:
         raise GitError("Candidate changed in HEAD, index or worktree" + (
@@ -2681,13 +2989,22 @@ def check_candidate_ref(repo: Path, candidate: Candidate) -> str:
     from .schemas import SchemaValidationError
 
     ref = candidate_ref(candidate)
-    commit, tree = _read_candidate_ref(repo, ref)
+    common = _resolve_common_dir_fast(repo)
+    if (
+        common is not None
+        and not os.path.lexists(common / "reftable")
+        and _is_verified_ancestry(common, candidate.base_sha, candidate.candidate_sha, candidate.tree_sha)
+        and _read_loose_ref_live(common, ref) == candidate.candidate_sha
+    ):
+        commit, tree = candidate.candidate_sha, candidate.tree_sha
+    else:
+        commit, tree = _read_candidate_ref(repo, ref)
     try:
         verify_candidate_ref(candidate, ref, commit_sha=commit, tree_sha=tree)
     except SchemaValidationError as exc:
         raise CandidateRefError(ref, "missing" if commit is None else "moved") from exc
     try:
-        _repair_tree(repo, candidate, verified_tree=tree)
+        _repair_tree(repo, candidate, verified_tree=tree, common_dir=common)
     except GitError as exc:
         raise CandidateRefError(ref, "unusable") from exc
     return ref
@@ -2869,6 +3186,7 @@ def _has_baton_root_entry(repo: Path) -> bool:
 def _repair_dirty(repo: Path) -> list[str]:
     """No eligibility filter. Exempt only verified, untouched preset mounts/copies."""
     other_paths: list[str] = []
+    tracked_paths: list[str] = []
     stat_dirty = False
     for entry in _git_paths(
         repo,
@@ -2878,9 +3196,12 @@ def _repair_dirty(repo: Path) -> list[str]:
             other_paths.append(entry[2:])
         elif entry.startswith(("C ", "R ", "M ", "K ")):
             stat_dirty = True
+            tracked_paths.append(entry[2:])
         elif entry[0].islower() or entry.startswith("S "):
             raise GitError(f"Cannot verify hidden repair index entry: {entry[2:]}")
-    mounted, copies, modified = _inspect_worktree_presets(repo)
+        else:
+            tracked_paths.append(entry[2:])
+    mounted, copies, modified = _inspect_worktree_presets(repo, tracked_paths=tracked_paths)
     if modified:
         raise GitError(f"Modified repair presets: {sorted(modified)}")
     dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"])) if stat_dirty else set()

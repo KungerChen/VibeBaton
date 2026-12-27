@@ -2,7 +2,7 @@ import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { flushSync } from 'react-dom';
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { memo, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -90,6 +90,9 @@ export const BRAINSTORM_SCENARIOS: readonly BrainstormScenario[] = scenarioList;
 
 /** Examples shown on the opening screen; the rest sit under "More ideas". */
 export const FEATURED_SCENARIO_IDS: readonly string[] = ['new_feature', 'bug_fix', 'ui_redesign', 'not_sure'];
+const FEATURED_SCENARIO_ID_SET = new Set(FEATURED_SCENARIO_IDS);
+const FEATURED_SCENARIOS: readonly BrainstormScenario[] = BRAINSTORM_SCENARIOS.filter((item) => FEATURED_SCENARIO_ID_SET.has(item.id));
+const OTHER_SCENARIOS: readonly BrainstormScenario[] = BRAINSTORM_SCENARIOS.filter((item) => !FEATURED_SCENARIO_ID_SET.has(item.id));
 
 export const CHECKLIST_IDS: readonly ChecklistId[] = ['what', 'who', 'scope', 'limits', 'done'];
 const EDIT_PREFIXES = Object.values(MESSAGES).flatMap(({ guided: { brainstorm } }) =>
@@ -108,7 +111,7 @@ export function appendTurn(
 }
 
 /** One chat turn in the brainstorm transcript; assistant replies render as Markdown. */
-export function BrainstormTurn({ message, respondingModel, modelLabel, streaming = false }: {
+export const BrainstormTurn = memo(function BrainstormTurn({ message, respondingModel, modelLabel, streaming = false }: {
   message: BrainstormMessage; respondingModel?: string | null; modelLabel?: string; streaming?: boolean;
 }) {
   return (
@@ -119,7 +122,7 @@ export function BrainstormTurn({ message, respondingModel, modelLabel, streaming
       </> : message.content}
     </li>
   );
-}
+});
 
 /** Protect the visible online draft when a later live turn returns a retryable failure. */
 export function selectBrainstormResult(previous: BrainstormTurnResult | null, incoming: BrainstormTurnResult) {
@@ -785,7 +788,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [busyAction, setBusyAction] = useState<'send' | 'launch' | 'reset' | null>(null);
   const [pendingText, setPendingText] = useState<string | null>(null);
   const [failedText, setFailedText] = useState<string | null>(null);
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [phase, setPhase] = useState<WaitingPhase>('understanding');
   const [error, setError] = useState<string | null>(null);
   const [launchNotReady, setLaunchNotReady] = useState<readonly LaunchNotReadyEntry[]>([]);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -1056,11 +1059,17 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }, [typing, typewriterEnabled]);
 
   useEffect(() => {
-    if (busyAction !== 'send') return undefined;
-    const started = Date.now();
-    setElapsedMs(0);
-    const timer = setInterval(() => setElapsedMs(Date.now() - started), 1000);
-    return () => clearInterval(timer);
+    if (busyAction !== 'send') {
+      setPhase('understanding');
+      return undefined;
+    }
+    setPhase('understanding');
+    const draftingTimer = setTimeout(() => setPhase('drafting'), 5_000);
+    const slowTimer = setTimeout(() => setPhase('slow'), 45_000);
+    return () => {
+      clearTimeout(draftingTimer);
+      clearTimeout(slowTimer);
+    };
   }, [busyAction]);
 
   useEffect(() => {
@@ -1814,9 +1823,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     }).catch(() => {});
   }
 
-  const featured = BRAINSTORM_SCENARIOS.filter((item) => FEATURED_SCENARIO_IDS.includes(item.id));
-  const others = BRAINSTORM_SCENARIOS.filter((item) => !FEATURED_SCENARIO_IDS.includes(item.id));
-  const phase = waitingPhase(elapsedMs);
   const waitingText = phase === 'understanding'
     ? labels.waitUnderstanding
     : phase === 'drafting' ? labels.waitDrafting : labels.waitSlow;
@@ -1992,10 +1998,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             {!started && !revisionPending ? (
               <div className="guided-brainstorm__examples">
                 <p className="guided-brainstorm__label">{labels.examplesTitle}</p>
-                <div className="guided-brainstorm__scenarios">{featured.map(exampleButton)}</div>
+                <div className="guided-brainstorm__scenarios">{FEATURED_SCENARIOS.map(exampleButton)}</div>
                 <details className="guided-brainstorm__more">
                   <summary>{labels.moreExamples}</summary>
-                  <div className="guided-brainstorm__scenarios">{others.map(exampleButton)}</div>
+                  <div className="guided-brainstorm__scenarios">{OTHER_SCENARIOS.map(exampleButton)}</div>
                 </details>
               </div>
             ) : null}
