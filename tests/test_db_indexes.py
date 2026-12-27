@@ -16,7 +16,7 @@ from unittest.mock import patch
 from tests import repair_fixtures as fx
 from vibebaton import evidence, web_unattended
 from vibebaton.approval_policy import ApprovalPolicy
-from vibebaton.db import StateStore, _ACTIVE_RUN_STATUSES
+from vibebaton.db import StateStore, _ACTIVE_RUN_STATUSES, _SCHEMA_USER_VERSION
 from vibebaton.report import compute_run_telemetry, run_elapsed_sec
 from vibebaton.review_repair import NodeKey
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus
@@ -726,6 +726,88 @@ class TestDbCompositeIndexes(unittest.TestCase):
         self.assertEqual(actual_checklist, expected_checklist)
         self.assertEqual(len(actual_checklist["unattended"]["actions"]), 2)
         self.assertIn("outlier", actual_checklist["unattended"])
+
+    def test_connect_closes_connection_when_initial_pragma_raises(self) -> None:
+        store = StateStore(self.db_path)
+
+        class _FailingPragmaConn:
+            def __init__(self) -> None:
+                self.row_factory: object = None
+                self.rolled_back = False
+                self.closed = False
+
+            def execute(self, sql: str) -> None:
+                if "PRAGMA" in sql:
+                    raise sqlite3.OperationalError("database is locked")
+
+            def rollback(self) -> None:
+                self.rolled_back = True
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake = _FailingPragmaConn()
+        with patch("vibebaton.db.sqlite3.connect", return_value=fake):
+            with self.assertRaises(sqlite3.OperationalError):
+                with store._connect():
+                    pass
+
+        self.assertTrue(fake.rolled_back)
+        self.assertTrue(fake.closed)
+
+    def test_connect_sets_synchronous_normal(self) -> None:
+        store = StateStore(self.db_path)
+        with store._connect() as conn:
+            self.assertEqual(conn.execute("PRAGMA synchronous").fetchone()[0], 1)
+
+    def test_init_schema_user_version_fast_path_and_legacy_migration(self) -> None:
+        store = StateStore(self.db_path)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], _SCHEMA_USER_VERSION)
+
+        # Reopening an already-initialized DB hits the fast path without executescript.
+        real_connect = sqlite3.connect
+
+        class _NoExecutescriptConn:
+            def __init__(self, inner: sqlite3.Connection) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._inner, name)
+
+            def __setattr__(self, name: str, value: object) -> None:
+                if name == "_inner":
+                    super().__setattr__(name, value)
+                else:
+                    setattr(self._inner, name, value)
+
+            def executescript(self, _sql: str) -> None:
+                raise AssertionError("executescript should be skipped on user_version fast path")
+
+        with patch("vibebaton.db.sqlite3.connect", side_effect=lambda *a, **kw: _NoExecutescriptConn(real_connect(*a, **kw))):
+            StateStore(self.db_path)
+
+        # Legacy DB with user_version = 0 runs full schema creation & migrations and stamps user_version.
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute("PRAGMA user_version = 0")
+            conn.execute("DROP INDEX idx_runs_launch_request_id")
+
+        executescript_calls = 0
+
+        class _CountingConn(_NoExecutescriptConn):
+            def executescript(self, sql: str) -> None:
+                nonlocal executescript_calls
+                executescript_calls += 1
+                self._inner.executescript(sql)
+
+        with patch("vibebaton.db.sqlite3.connect", side_effect=lambda *a, **kw: _CountingConn(real_connect(*a, **kw))):
+            StateStore(self.db_path)
+
+        self.assertEqual(executescript_calls, 1)
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], _SCHEMA_USER_VERSION)
+            indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+            self.assertIn("idx_runs_launch_request_id", indexes)
 
 
 if __name__ == "__main__":
