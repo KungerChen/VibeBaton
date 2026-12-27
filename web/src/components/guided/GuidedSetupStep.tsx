@@ -1058,13 +1058,15 @@ function GuidedSetupBody({
   }, [pathError]);
   const pathEdit = useRef(0);
   const editPath = (value: string, source: 'input' | 'recent' | 'workspace' = 'input') => {
-    if (source !== 'workspace') pathEdit.current++;
-    setPathError(null);
+    if (source !== 'workspace') {
+      pathEdit.current++;
+      setPathError(null);
+    }
     setPrefilled(source === 'recent');
     setPathInput(value);
     if (source === 'recent') field.current?.focus();
   };
-  if (prefilled && !recentPaths) editPath(workspace?.path ?? '');
+  if (prefilled && !recentPaths) editPath(workspace?.path ?? '', 'workspace');
   const [presetRound, setPresetRound] = useState(0);
   const presetTarget = providersOnly || apiMode === null || !workspaceSaved ? null : workspace;
   const { data: worktreePresets, save: savePresets } = useWorktreePresets(api, presetTarget, presetRound);
@@ -1253,7 +1255,12 @@ function GuidedSetupBody({
       setSavedProfiles(lineupStore.profiles);
       setSavedCorrections(lineupStore.corrections ?? []);
       const { initialRoles, initialModelOverrides } = latest.current;
-      if (!initialRoles && !initialModelOverrides && lineupStore.last_used && Object.keys(lineupStore.last_used.roles).length) {
+      if (
+        initialRoles === null
+        && initialModelOverrides === null
+        && lineupStore.last_used
+        && Object.keys(lineupStore.last_used.roles).length > 0
+      ) {
         setCustomRoles(lineupStore.last_used.roles);
         setCustomModelOverrides(lineupStore.last_used.model_overrides);
       }
@@ -1666,8 +1673,13 @@ function GuidedSetupBody({
       {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
     </div>
   );
-  const workspaceBusyLabel = busy === 'browse' ? copy.browsing : busy === 'git' ? copy.initializingGit
-    : busy === 'workspace' || busy === 'create' ? copy.switchingFolder : null;
+  const workspaceBusyLabel = busy === 'browse'
+    ? copy.browsing
+    : busy === 'workspace' || busy === 'create'
+      ? copy.switchingFolder
+      : busy === 'git'
+        ? copy.initializingGit
+        : null;
   const locked = isBusy || sessionUnavailable;
   const folderButton = (label: string, action: () => void, disabled = false, target?: 'workspace' | 'open' | 'git') => (
     <button type="button" className={target && target !== 'open' ? 'guided-setup__button guided-setup__button--primary' : 'guided-setup__button'}
@@ -1709,8 +1721,13 @@ function GuidedSetupBody({
           ))}
         </details>}
         <div className="guided-setup__row">
-          <input ref={field} className="guided-setup__input" value={pathInput} disabled={busy === 'create'}
-            aria-label={copy.currentFolder} placeholder={copy.pathPlaceholder}
+          <input
+            ref={field}
+            className="guided-setup__input"
+            value={pathInput}
+            disabled={busy === 'create'}
+            aria-label={copy.currentFolder}
+            placeholder={copy.pathPlaceholder}
             onChange={event => editPath(event.target.value)}
             onKeyDown={event => {
               if (event.repeat || event.nativeEvent?.isComposing || event.keyCode === 229) return;
@@ -1718,7 +1735,8 @@ function GuidedSetupBody({
                 event.preventDefault();
                 void selectFolder();
               }
-            }} />
+            }}
+          />
           {pathPending && folderButton(copy.resetPath, () => editPath(workspace.path))}
           {folderButton(busy === 'workspace' ? copy.switchingFolder : copy.applyPath,
             () => selectFolder(), !path, 'open')}
@@ -1740,8 +1758,13 @@ function GuidedSetupBody({
             <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
               <span className="guided-setup__role-label">{wtCopy.title}</span>
               {hasUnappliedWorktreeCandidates && typeof api.updateWorktreePresets === 'function' ? (
-                <button type="button" className="guided-setup__button" data-guided-apply-worktree-presets="true"
-                  disabled={locked || pathPending} onClick={applyRecommendedWorktreePresets}>
+                <button
+                  type="button"
+                  className="guided-setup__button"
+                  data-guided-apply-worktree-presets="true"
+                  disabled={isBusy || sessionUnavailable || pathPending}
+                  onClick={() => void applyRecommendedWorktreePresets()}
+                >
                   {wtCopy.applyRecommended}
                 </button>
               ) : null}
