@@ -815,7 +815,8 @@ def rescan_auth_decision(
         return unknown
 
     registry = cli_registry.load_cli_registry()
-    registered = [driver for driver in registry["drivers"] if name in driver["provider_ids"]]
+    driver_provider_ids = {driver["id"]: cli_registry._driver_provider_ids(driver) for driver in registry["drivers"]}
+    registered = [driver for driver in registry["drivers"] if name in driver_provider_ids[driver["id"]]]
     if not registered:
         # Custom tools use the same bounded check as the launch preflight.
         probe = credentials.probe_role_or_provider(cfg, provider=name, credentials_path=credentials_path)
@@ -1036,8 +1037,9 @@ def chosen_role_specs(cfg: BatonConfig, ready: Iterable[str], catalog: Sequence[
     A recommendation lays them over its team every time and nothing else stores them: the team remembered
     from the last run serves every project, and a role put back to its default must stop counting at once.
     """
+    ready_set = set(ready)
     specs = {name: f"{role.provider}:{model}" for name, role in cfg.roles.items()
-             if role.provider in ready and (model := role.model.strip().rstrip("@"))}
+             if role.provider in ready_set and (model := role.model.strip().rstrip("@"))}
     changed = {name: model_catalog.normalize_spec_string(spec, catalog)["spec"] for name, spec in specs.items()
                if spec not in SHIPPED_ROLE_SPECS.get(name, (spec,))}
     return {name: spec for name, spec in changed.items() if can_do_role(cfg, name, spec)}
@@ -1066,6 +1068,7 @@ def build_readiness_snapshot(
     (``credentials.provider_keys_ready``); ``dsh_refs`` defaults to the key names in DSH's credential file.
     """
     registry = cli_registry.load_cli_registry()
+    driver_provider_ids = {driver["id"]: cli_registry._driver_provider_ids(driver) for driver in registry["drivers"]}
     scan = scan_result if scan_result is not None else cli_registry.scan_host_clis(
         repo_path, cfg, credentials_path, registry=registry, max_age_sec=scan_max_age_sec,
     )
@@ -1079,12 +1082,12 @@ def build_readiness_snapshot(
                                                bool(provider.api_key_env and provider.api_key_env in keys)))
         elif provider.type == "cli":
             matched = [entries[driver["id"]] for driver in registry["drivers"]
-                       if name in driver["provider_ids"] and _matches_driver(provider, driver)
+                       if name in driver_provider_ids[driver["id"]] and _matches_driver(provider, driver)
                        and driver["id"] in entries]
             installed = any(_installed_cli(entry) for entry in matched)
             authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched) \
                 and credentials.provider_keys_ready(name, keys, refs, provider.env)
-            if not any(name in driver["provider_ids"] for driver in registry["drivers"]):
+            if not any(name in driver_provider_ids[driver["id"]] for driver in registry["drivers"]):
                 # Custom CLI providers have no registry driver. Use the normal
                 # provider check; never use this fallback to bypass a known
                 # driver's authentication or configured binary mismatch.

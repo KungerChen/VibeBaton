@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tests.plan_lint_fixtures import make_plan
 from vibebaton import engine as engine_module
-from vibebaton.plan_lint import lint_plan
+from vibebaton.plan_lint import _paths_overlap, lint_plan
 
 COMMANDS = ["git ls-files --error-unmatch greeting.txt", "git status --short"]
 RFC = (
@@ -124,6 +124,26 @@ class PlanLintOverlapTests(unittest.TestCase):
             (row["check"], row["severity"], row["milestone_id"], row["task_id"], row["subjects"])
             for row in report["findings"]
         ], [("parallel_overlap", "warning", "M1", "A", ["src/pkg", "src/pkg/mod.py"])])
+        self.assertEqual(report["undetermined"], [])
+
+    def test_a_directory_prefix_overlaps_globs_inside_it(self) -> None:
+        self.assertTrue(_paths_overlap("src/foo/", "src/foo/*.py"))
+        self.assertTrue(_paths_overlap("src/foo", "src/foo/sub/*.py"))
+        self.assertTrue(_paths_overlap("src/foo/*.py", "src/foo/"))
+        self.assertFalse(_paths_overlap("src/foo", "src/foobar/*.py"))
+
+        plan = make_plan([{"tasks": [
+            {"id": "A", "allowed_paths": ["src/foo/"]},
+            {"id": "B", "allowed_paths": ["src/foo/*.py"]},
+            {"id": "C", "allowed_paths": ["tests/test_c.py"], "depends_on": ["A"]},
+        ]}])
+
+        report = lint_plan(plan, rfc_text="", repo_path=self.repo_path, confirmed_bindings={}, lean=False)
+
+        self.assertEqual([
+            (row["check"], row["severity"], row["milestone_id"], row["task_id"], row["subjects"])
+            for row in report["findings"]
+        ], [("parallel_overlap", "warning", "M1", "A", ["src/foo/", "src/foo/*.py"])])
         self.assertEqual(report["undetermined"], [])
 
     def test_a_transitive_dependency_sharing_an_entry_does_not_warn(self) -> None:

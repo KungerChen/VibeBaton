@@ -457,6 +457,54 @@ class HandoffWorktreeTests(HandoffRunCase):
         self.assertFalse(invalid["can_return"])
         self.assertEqual(invalid["ahead_commits"], 0)
 
+    def test_prepare_with_uncommitted_conn_sees_recorded_baseline(self) -> None:
+        from vibebaton import review_repair as rr
+
+        with self.store._connect() as conn:
+            conn.execute(
+                "UPDATE events SET payload_json = ? WHERE run_id = ? AND kind = 'run_created'",
+                ('{"repair_contract":1}', self.run_id),
+            )
+        self.fail_run()
+        # Advance the milestone branch 1 commit past base_sha and record a repair state at base_sha.
+        node = rr.NodeKey(self.run_id, "milestone", "M1")
+        candidate = rr.Candidate(
+            node, 0, "C1", self.base_sha, self.base_sha,
+            self.git("rev-parse", f"{self.base_sha}^{{tree}}").strip(),
+        )
+        request = rr.ReviewRequest("R1", candidate, "milestone", (), ())
+        state = rr.NodeState(node, 0, 1, candidate, pending=rr.Pending("review", request))
+        self.store.commit_repair(node, state, operation_id="init", expected_revision=None, request_id=None)
+        self.git("commit", "--allow-empty", "-m", "ahead commit")
+        head_sha = self.git("rev-parse", "HEAD").strip()
+        self.git("branch", "-f", self.branches["M1"], head_sha)
+
+        with self.store._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            info = handoff.prepare_takeover_worktree(self.store, self.repo, self.cfg, self.run_id, _conn=conn)
+            self.assertEqual(info["baseline_sha"], self.base_sha)
+            self.assertEqual(info["head_sha"], head_sha)
+            self.assertEqual(info["ahead_commits"], 1)
+            conn.commit()
+
+    def test_release_takeover_guards_missing_git_dir_and_missing_owner_marker(self) -> None:
+        wt = self.prepare_failed_takeover()
+        branch = self.branches["M1"]
+
+        with patch.object(handoff, "_worktree_git_dir", return_value=None):
+            with self.assertRaises(git_ops.GitError):
+                handoff.release_takeover(self.repo, wt)
+        # HEAD must still be attached to the milestone branch when git_dir resolution fails.
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt).strip(), branch)
+
+        git_dir = handoff._worktree_git_dir(wt)
+        self.assertIsNotNone(git_dir)
+        (git_dir / handoff._OWNER_MARKER).unlink()
+
+        handoff.release_takeover(self.repo, wt)
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt).strip(), "HEAD")
+        self.assertTrue((git_dir / handoff._RELEASED_MARKER).exists())
+
     def test_dirty_checks_ignore_artifacts_and_protect_all_milestone_directories(self) -> None:
         wt = self.prepare_failed_takeover()
         for artifact_dir in (wt / "__pycache__", wt / "node_modules"):
