@@ -6,11 +6,11 @@
 
 ## 约束
 
-只改 /api/config/roles 的显式轻量 GET、已有 _ProviderProbeCache、BatonApiClient、引导蓝图与施工三处调用及对应验证。沿用 SAFE-001、UI-001、UI-011、RFC-004。旧 API、设置页、发车、命令建议、模型目录、预设、审批、费用与权限全部保持。生产和合计相对 16ff69d0 各净增 <=0，复用相关处理与测试准备，不挤行、不删减断言或改等待要求。
+只改 /api/config/roles 的显式轻量 GET、已有 _ProviderProbeCache、BatonApiClient、引导蓝图与施工三处调用及对应验证。沿用 SAFE-001、UI-001、UI-011、RFC-004。旧 API、设置页、发车、命令建议、模型目录、预设、审批、费用与权限全部保持。生产和合计相对 5cf2ddf9 各净增 <=0，复用相关处理与测试准备，不挤行、不删减断言或改等待要求。
 
 ### 并发与边界
 
-仅明确 catalog=0 单值触发该分支，空值、重参、其他值不触发。正常角色读取或设置写入仍要等待探测和完整构建，不能把未完成结果当成已就绪。复用原按服务商的并发合并、锁外启动、过期与失效机制，不新增线程池、全局缓存、前端长期共享、探测次数或常驻循环。配置与工作区必须同一快照，原刷新和错误恢复、演示模式和仅实现旧接口的客户端不变。
+仅明确 catalog=0 单值触发该分支，空值、重参、其他值不触发。正常角色读取或设置写入仍要等待探测和完整构建，不能把未完成结果当成已就绪。复用原按服务商的并发合并、锁外启动、过期与失效机制，不新增线程池、全局缓存、前端长期共享、探测次数或常驻循环。配置与工作区必须同一快照，原刷新和错误恢复、演示模式和仅实现旧接口的客户端不变。 基线已整合单次扫描内的元数据一致性，保留已有扫描代次保护和请求合并。轻量读取不可改变发车前和设置页的确认规则。
 
 ## 验收
 
@@ -23,6 +23,6 @@ python scripts/gen_studio_locations.py --check
 npm.cmd --prefix web run typecheck
 npm.cmd --prefix web test
 npm.cmd --prefix web run build -- --configLoader runner
-python scripts/size_budget.py --base 16ff69d0 --max-net-production 0 --max-net-total 0
+python scripts/size_budget.py --base 5cf2ddf9 --max-net-production 0 --max-net-total 0
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
 ```
