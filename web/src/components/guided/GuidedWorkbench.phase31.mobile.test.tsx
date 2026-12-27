@@ -65,6 +65,7 @@ describe('Phase 31 workbench (mobile & workspace recovery)', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       }
     });
+    expect(collectElements(container, el => el.className === 'guided-app')).toHaveLength(0);
     await toDesktop();
     expect(control().value).toBe('');
     expect((await api.getGuidedSession()).brainstorm.guided_input).toBeUndefined();

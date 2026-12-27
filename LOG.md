@@ -9473,3 +9473,8 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 38 在 2de7a4e9 基础上 36 项浏览器检查通过 29，旧流重连误删最近路径 3 例，同客户端健康资格下降显示旧路径 4 例。见 `recent-path-38-index.json`。67 候选 7994a1ac 初审要求补并发健康读取、首次加载失败及目标保存 409。已由正式接管工作树继续。66 候选 89925622 在 11 项桌面视窗中输入完整 6 → 11，首屏检查状态及就绪按钮完整各 0 → 11，375 CSS px 单独走移动版，`goal-view-66-a/check-1.json`。另见 561 px 临界高度的问题，暂未纳入交付。
 - 43 的 e2fb00c9 在 29 组对照保持摘要一致，`scene-read-p43final.json`。61 的 64ff4b66 避免生命周期内一次对旧工作区的链接加载，18 → 17 次，其余调用源一致，少 7140 字节，`link-events-61-p61t3-compare.json`。首次遇其他门禁占用，使用同一已校验的包重测。两个候选仍等待独立评审。
 - 状态为进行中。所有验证未调用实际发车或替用户发送内容。接下来把正式接管结果交回引擎，按原门禁复核，独立联测通过的候选才合入。上次可用代码回退参照 4b163b8a。
+## 20261227-053034-ux35-recovery
+
+- 2026-12-27 05:30 PST，baton/4d7b42/ms-m1，按 docs/RFC_STUDIO_UX_35.md 修复 M1 前端门禁。修复前 c9f8fdbc 定向复现移动端 8 项、生命周期 1 项、重置 4 项失败。
+- GuidedWorkbench 将离页提醒和移动端保留桌面编辑器分开，普通蓝图切回桌面时提供手动恢复。重置成功只清除确认过且未修改的字段。useGuidedSession 将重置期间冲突的写入留在重置队列，失败时才交给手动恢复。新增普通编辑器卸载、重置回执前恢复缓存状态断言。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.mobile GuidedWorkbench.phase31.lifecycle GuidedWorkbench.test guidedLoop.test useGuidedSession.test 通过 373/373。相对 19e4c997 生产 -28、合计 0。已自测，待引擎门禁、宿主 Chrome 复测和用户验收。回退参考为本轮修改前 c9f8fdbc。

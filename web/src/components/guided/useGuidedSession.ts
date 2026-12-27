@@ -291,7 +291,8 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
         } catch (reason) {
           if (generation.current === currentGeneration) {
             if (isSessionConflictError(reason)) {
-              keepEdits();
+              if (resetting.current) resetQueue.current.unshift(write);
+              else keepEdits();
               queue.current = [];
               sessionConflictRef.current = true;
               setSessionConflict(true);
@@ -404,7 +405,8 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       return fresh;
     } catch (reason) {
       if (generation.current === currentGeneration) {
-        queue.current = [...queue.current, ...resetQueue.current];
+        if (sessionConflictRef.current) keepEdits();
+        else queue.current = [...queue.current, ...resetQueue.current];
         if (sessionRef.current) publish(withQueued(sessionRef.current, queue.current));
         // A failed Start Over is shown by the action itself. Retrying a save would not retry the reset.
         if (mounted.current && !visible) setError(reason);
@@ -417,7 +419,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
         if (mounted.current) setSaving(false);
       }
     }
-  }, [api]);
+  }, [api, keepEdits]);
 
   const pendingInput = [inFlightWrite.current, ...queue.current, ...resetQueue.current]
     .some(write => write?.edits.guided_input !== undefined);

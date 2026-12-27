@@ -197,9 +197,8 @@ describe('useGuidedSession', () => {
     const stage = { active_stage: 'blueprint' } as const;
     const first = { ...loaded, brainstorm: { ...loaded.brainstorm, ...draft.brainstorm } };
     const final = { ...first, ...stage };
-    const fresh = initialSession();
     const failure = new Error('reset failed');
-    const reset = mode === 'saved' ? vi.fn().mockResolvedValue(fresh) : vi.fn().mockRejectedValue(failure);
+    const reset = mode === 'saved' ? vi.fn().mockResolvedValue(initialSession()) : vi.fn().mockRejectedValue(failure);
     const save = vi.fn();
     if (saving) save.mockReturnValueOnce(write.promise);
     await mountSession(sessionApi(loaded, save.mockResolvedValueOnce(first).mockResolvedValueOnce(final), reset));
@@ -214,7 +213,7 @@ describe('useGuidedSession', () => {
       await act(async () => { write.resolve(loaded); await result; });
       expect(reset).toHaveBeenCalledOnce();
       expect(save).toHaveBeenCalledOnce();
-      return expect(state.session).toEqual(fresh);
+      return expect(state.session).toEqual(initialSession());
     }
     await act(async () => {
       if (saving) write.reject(new Error('write failed'));
@@ -263,13 +262,12 @@ describe('useGuidedSession', () => {
     expect(createLaunchRequestId()).toBe('00000000-0000-4000-8000-000000000000');
   });
 
+  const versioned = { ...initialSession(), revision: 2 };
   test('sends expected_revision on every PUT, advances it on ack, and supports syncRevision', async () => {
-    const workspace = { path: '/repo', generation: 3 };
-    const loaded = { ...initialSession(), revision: 2 };
-    const rev3 = { ...loaded, revision: 3, brainstorm: { ...loaded.brainstorm, guided_pasted_rfc: '# v1' } };
+    const rev3 = { ...versioned, revision: 3, brainstorm: { ...versioned.brainstorm, guided_pasted_rfc: '# v1' } };
     const rev6 = { ...rev3, revision: 6, active_stage: 'blueprint' as const };
     const save = vi.fn().mockResolvedValueOnce(rev3).mockResolvedValueOnce(rev6);
-    await mountSession(sessionApi({ ...loaded, workspace }, save));
+    await mountSession(sessionApi({ ...versioned, workspace }, save));
 
     await saveAndFlush({ brainstorm: { guided_pasted_rfc: '# v1' } });
     expect(save).toHaveBeenLastCalledWith({ brainstorm: { guided_pasted_rfc: '# v1' } }, workspace, 2);
@@ -291,8 +289,7 @@ describe('useGuidedSession', () => {
     ['atomic launch freeze', 2, 'Another window prepared a launch'],
   ] as const)('409 SESSION_CONFLICT protects the %s without retrying', async (source, revision, message) => {
     const conflict = new ApiError(409, message, { code: 'SESSION_CONFLICT' });
-    const sourceSession = { ...initialSession(), revision, workspace: { path: '/repo', generation: 1 } };
-    const api = sessionApi(sourceSession, vi.fn().mockRejectedValueOnce(conflict));
+    const api = sessionApi({ ...versioned, revision, workspace }, vi.fn().mockRejectedValueOnce(conflict));
     await mountSession(api);
     if (source === 'atomic launch freeze') {
       await saveAndFlush(freeze, () => expect(state.flush()).rejects.toBeInstanceOf(PendingLaunchConflict));
@@ -311,12 +308,10 @@ describe('useGuidedSession', () => {
   });
 
   test('rechecks uncertain atomic launch freeze via GET using revision without auto-launching', async () => {
-    const workspace = { path: '/repo', generation: 1 };
-    const loaded = { ...initialSession(), revision: 2 };
-    const committed = { ...loaded, revision: 3, brainstorm: { ...loaded.brainstorm, ...freeze.brainstorm },
-      workflow: { ...loaded.workflow, ...freeze.workflow } };
+    const committed = { ...versioned, revision: 3, brainstorm: { ...versioned.brainstorm, ...freeze.brainstorm },
+      workflow: { ...versioned.workflow, ...freeze.workflow } };
     const api = sessionApi({ ...committed, workspace }, vi.fn().mockRejectedValueOnce(new Error('network timeout')));
-    api.getGuidedSession.mockResolvedValueOnce({ ...loaded, workspace });
+    api.getGuidedSession.mockResolvedValueOnce({ ...versioned, workspace });
     await mountSession(api);
 
     await saveAndFlush(freeze, () => expect(state.flush()).rejects.toThrow('network timeout'));

@@ -971,9 +971,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     try {
       const fresh = await guidedSession.reset(visible);
       if (switched) throw new ApiError(409, 'The workspace changed during reset.', { code: 'WORKSPACE_CHANGED' });
-      const kept = draftRecovery?.get(loadedWorkspace.path);
-      if (visible && kept?.selected_l0_model !== undefined) draftRecovery?.set(loadedWorkspace.path, { selected_l0_model: kept.selected_l0_model });
-      else draftRecovery?.delete(loadedWorkspace.path);
+      if (recoveredDraft && draftRecovery?.get(loadedWorkspace.path) === recoveredDraft) {
+        for (const [key, value] of recoveredFields) {
+          if (recoveredDraft[key] === value && !(visible && key === 'selected_l0_model')) delete recoveredDraft[key];
+        }
+      }
       return fresh;
     } finally { unsubscribe(); }
   }
@@ -1273,21 +1275,20 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const protectInput = useCallback(() => restoreText || guidedSession.pendingInput || Array.from(draftRecovery ?? []).some(
     ([folder, draft]) => draft.guided_input !== undefined && (folder !== path || !hasSession || guidedSession.sessionConflict)),
   [restoreText, guidedSession.pendingInput, draftRecovery, path, hasSession, guidedSession.sessionConflict]);
-  useLayoutEffect(() => {
-    if (!protectInput()) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener?.('beforeunload', warn);
-    return () => window.removeEventListener?.('beforeunload', warn);
-  }, [protectInput]);
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
   const retainEditor = resetBusy || engaged || ((childBusy || retainFormat) && blueprintPanel !== null);
   const keepBlueprintInHistory = viewingOther && !runId && step === 'brainstorm' && (retainEditor || protectInput());
   useLayoutEffect(() => {
-    const pending = retainEditor || protectInput();
+    const protect = protectInput();
+    const pending = retainEditor || (step === 'setup' && protect);
     if (pending || !guidedSession.saving) onBlueprintPending?.(pending);
-  }, [retainEditor, protectInput, guidedSession.saving, session, onBlueprintPending]);
+    if (!protect) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener?.('beforeunload', warn);
+    return () => window.removeEventListener?.('beforeunload', warn);
+  }, [retainEditor, step, protectInput, guidedSession.saving, session, onBlueprintPending]);
   useLayoutEffect(() => () => onBlueprintPending?.(false), [onBlueprintPending]);
   // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
   const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);
