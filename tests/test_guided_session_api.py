@@ -713,6 +713,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         self.assertTrue(all(model["provider"] != "claude_sub" for model in body["models"]))
 
     def test_l0_names_and_choice_come_from_one_catalog_read(self) -> None:
+        # AC-3 companion results: 14 isolated cases and both auto picks in the 2a328f99 repair receipt (B001).
         bundled = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
         codex = next(model for model in bundled if model["id"] == "gpt-6.2-astra")
         plain = {**codex, "id": "plain", "label": "No effort", "default_effort": "", "efforts": [],
