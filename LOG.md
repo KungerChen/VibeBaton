@@ -8953,3 +8953,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`6e57c1d2`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 19 Windows，**5,276 passed / 0 failed / 7 skipped**，总耗时降至 **108.0s（1 分 48 秒）**，累计较第 18 波 351.8s 提速 **243.8s / -69.3% / 3.26x**；回执 `6e57c1d2a5b6-4800c2ba7670`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-183700-opt-wave33-http-ssrf-dsh-conpty-lessons
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@c55591df`，代码提交 `e1297612`..`f9a41d00`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **HTTP 重定向防密钥外泄与异常容错（`e1297612`）**：`credential_verify.py` 与 `model_catalog.py` 改用 `add_unredirected_header` 阻断 30x 重定向转发 API Key，并在 `credential_verify.py` / `http_provider.py` 接入 `_SafeRedirectHandler` 拦截非 `http`/`https` 重定向（保留 `urlopen` 测试桩兼容），补充捕获 `http.client.HTTPException` / `ValueError` 与畸形 `auth_error_regex` 的 `re.error`。
+  - **OpenCode SSRF 防护与配额解析 `RecursionError` 消除（`8643597a`）**：`opencode_api.py` 在 `OpenCodeModel.from_dict`/`_parse_model_entry`/`resolve_opencode_target` 校验 `base_url` 须为 `https` 且满足 `is_opencode_url`（不合法回退 `_default_base_url`），`_http_get` 捕获 `RecursionError` 并走 `_SafeRedirectHandler`，`fetch_models` 持 `_CACHE_LOCK` 消除磁盘缓存写竞态；`quota_parser.py` 将 `_walk_dicts` 改为显式栈迭代并为 `service_diagnostics` 增加 64 层深度上限。
+  - **DSH 覆盖层转义、原子写与密文剥离加固（`b692263d`）**：`dsh_profiles.py` 改用 `json.dumps` 序列化 `!!js` 模型字面量阻断 `\'` 逃逸、改用 `atomic_replace` 原子写覆盖层、在任意缩进剥离 `apiKey`/`api_key` 及鉴权头，并将 `_DISCOVERY_CACHE` 封顶为 32 条 LRU。
+  - **Windows ConPTY 清理防死锁（`aa63f17c`）**：`pty_quota_probe.py` 在 `_ConPtySession.close()` 与 `_open_windows_conpty` 中改为先关闭管道句柄再调 `ClosePseudoConsole`，最后关闭进程句柄。
+  - **Waves 28–32 工程经验入库（`f9a41d00`）**：新增 5 条全新工程经验（`SAFE-005`、`SAFE-006`、`DATA-011`、`ENG-016`、`TEST-016`，经验库增至 **118 条**），通过 `search_lessons.py --build`/`--check` 与 `test_search_lessons` 9/9 校验。
+- **验证**：
+  - Python 双平台独立全量（`f9a41d00`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 19 Windows，**5,286 passed / 0 failed / 7 skipped**，耗时 **108.2s**，回执 `f9a41d00a8c1-ec870499e31a`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
