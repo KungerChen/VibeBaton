@@ -197,6 +197,29 @@ class TestInitSandboxFiles(unittest.TestCase):
         init_sandbox_files(self.repo)
         self.assertEqual(sandbox_file_status(self.repo), dict.fromkeys(SANDBOX_FILES, True))
 
+    def test_runtime_archive_reads_resources_from_wheel_assets_root(self) -> None:
+        assets = self.repo.parent / "wheel_site_packages" / "vibebaton" / "_assets"
+        (assets / "prompts").mkdir(parents=True)
+        (assets / "presets").mkdir(parents=True)
+        (assets / "baton.example.toml").write_bytes(b"# wheel example config\n")
+        (assets / "prompts" / "wheel_prompt.md").write_bytes(b"wheel prompt\n")
+        (assets / "presets" / "cli_registry.json").write_bytes(b'{"wheel": true}\n')
+        (assets / "presets" / "demo.baton.json").write_bytes(b'{"preset": "wheel"}\n')
+        (assets / "presets" / "demo.patch.yml").write_bytes(b"patch: wheel\n")
+
+        with patch("vibebaton.sandbox.RESOURCE_ROOT", assets):
+            init_sandbox_files(self.repo)
+
+        archive_path = self.repo / "sandbox/vibebaton-runtime.zip"
+        with ZipFile(archive_path) as archive:
+            names = set(archive.namelist())
+            self.assertIn("src/vibebaton/__main__.py", names)
+            self.assertEqual(archive.read("baton.example.toml"), b"# wheel example config\n")
+            self.assertEqual(archive.read("prompts/wheel_prompt.md"), b"wheel prompt\n")
+            self.assertEqual(archive.read("presets/cli_registry.json"), b'{"wheel": true}\n')
+            self.assertEqual(archive.read("presets/demo.baton.json"), b'{"preset": "wheel"}\n')
+            self.assertEqual(archive.read("presets/demo.patch.yml"), b"patch: wheel\n")
+
 
 class TestRepoTemplatesInSync(unittest.TestCase):
     def test_repo_templates_match_registry(self) -> None:

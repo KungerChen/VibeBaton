@@ -10,7 +10,11 @@ export function containTabFocus(
 ) {
   if (event.key !== 'Tab' || event.defaultPrevented) return;
   const items = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE))
-    .filter((item) => !item.hasAttribute('disabled') && item.getAttribute('tabindex') !== '-1');
+    .filter((item) =>
+      !item.matches(':disabled, input[type="hidden"]')
+      && item.tabIndex >= 0
+      && !item.closest('[hidden], [inert]')
+    );
   const active = container.ownerDocument.activeElement;
   if (!items.length) {
     event.preventDefault();

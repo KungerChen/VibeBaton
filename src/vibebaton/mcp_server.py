@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -22,6 +23,10 @@ from .report import generate_battle_report
 from .schemas import RunStatus, is_worktree_id
 
 _EXECUTOR_EXIT_WAIT_SEC = 10.0
+_DEFAULT_LOGS_LIMIT = 40
+_MAX_LOGS_LIMIT = 500
+_DETACHED_DAEMONS: list[subprocess.Popen[Any]] = []
+_DETACHED_DAEMONS_LOCK = threading.Lock()
 
 
 class _LaunchReadinessError(ValueError):
@@ -106,6 +111,9 @@ def _spawn_detached_daemon(repo_path: Path, config_path: Path, run_id: str) -> i
             creationflags=creationflags,
             start_new_session=(sys.platform != "win32"),
         )
+    with _DETACHED_DAEMONS_LOCK:
+        _DETACHED_DAEMONS[:] = [p for p in _DETACHED_DAEMONS if p.poll() is None]
+        _DETACHED_DAEMONS.append(proc)
     return proc.pid
 
 
@@ -170,7 +178,12 @@ class VibeBatonMCPServer:
                     "repo_path": {"type": "string"},
                     "run_id": {"type": "string"},
                     "task_id": {"type": "string"},
-                    "limit": {"type": "integer", "default": 40},
+                    "limit": {
+                        "type": "integer",
+                        "default": _DEFAULT_LOGS_LIMIT,
+                        "minimum": 1,
+                        "maximum": _MAX_LOGS_LIMIT,
+                    },
                 },
             },
         },
@@ -307,7 +320,8 @@ class VibeBatonMCPServer:
 
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "baton_list_presets":
-            from .presets import list_presets, presets_dir, validate_all_presets
+            from .graph_schema import validate_graph
+            from .presets import _load_graph, _preset_paths, presets_dir, summarize_preset
 
             directory = args.get("directory")
             target_dir: Path | None = None
@@ -319,11 +333,14 @@ class VibeBatonMCPServer:
                     raw_dir = self.default_repo / raw_dir
                 default_presets = presets_dir().resolve()
                 target_dir, _ = self._resolve_allowed_preset_path(raw_dir, default_presets, "Preset directory")
-            summaries = list_presets(target_dir)
-            validation_by_id = validate_all_presets(target_dir)
             presets: list[dict[str, Any]] = []
-            for summary in summaries:
-                validation = validation_by_id[summary.id]
+            for path in _preset_paths(target_dir):
+                try:
+                    graph = _load_graph(path)
+                except FileNotFoundError:
+                    continue
+                summary = summarize_preset(graph, path)
+                validation = validate_graph(graph)
                 presets.append(
                     {
                         **summary.to_dict(),
@@ -348,7 +365,7 @@ class VibeBatonMCPServer:
                     )
                 else:
                     raise ValueError("Provide graph_path or graph_json.")
-            except (OSError, TypeError, ValueError) as exc:
+            except (OSError, RecursionError, TypeError, ValueError) as exc:
                 return {
                     "valid": False,
                     "errors": [str(exc)],
@@ -537,13 +554,20 @@ class VibeBatonMCPServer:
             }
 
         if name == "baton_logs":
+            raw_limit = args.get("limit")
+            if raw_limit is None:
+                limit = _DEFAULT_LOGS_LIMIT
+            elif isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+                raise ValueError("limit must be a positive integer")
+            else:
+                limit = min(raw_limit, _MAX_LOGS_LIMIT)
             run = store.get_run(args["run_id"]) if args.get("run_id") else store.get_latest_run()
             if not run:
                 return {"error": "No runs found."}
             events = store.get_events(
                 run["id"],
                 task_id=args.get("task_id"),
-                limit=int(args.get("limit", 40)),
+                limit=limit,
             )
             return {"run_id": run["id"], "events": events}
 
@@ -765,7 +789,7 @@ class VibeBatonMCPServer:
                 continue
             try:
                 req = json.loads(line)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 err_resp = {
                     "jsonrpc": "2.0",
                     "id": None,

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import tempfile
 import threading
@@ -49,6 +50,7 @@ MAX_NOTE_CHARS = 4000
 MAX_ROOT_CAUSE_CHARS = 300
 MAX_CHAT_MESSAGE_CHARS = 4000
 _MAX_RESULT_BYTES = 2 * 1024 * 1024
+_MAX_CHAT_BYTES = 4 * 1024 * 1024
 _COMMIT_DIFF_HEAD_CHARS = 4000
 _READ_ONLY_SCOPE_INSTRUCTION = (
     "只读当前工作目录内的文件。证据里的路径都相对于仓库根目录；不要去读其他位置的绝对路径。"
@@ -2255,13 +2257,36 @@ def _chat_target(result: dict[str, Any], entry: dict[str, Any], run_id: str) -> 
     return (provider, model) if provider.strip() and model.strip() else None
 
 
-def read_chat(repo: Path, run_id: str, diagnosis_id: str) -> list[dict[str, Any]]:
-    path = _diagnosis_dir(run_directory(repo, run_id), diagnosis_id) / "chat.jsonl"
+def _is_reparse_or_symlink(path: Path) -> bool:
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        return True
     try:
-        # Split only at CR/LF. Unicode separators in a pasted question are legal JSON string content.
-        lines = path.read_bytes().splitlines()
-    except (FileNotFoundError, NotADirectoryError):
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_reparse_tag", 0))
+
+
+def read_chat(repo: Path, run_id: str, diagnosis_id: str) -> list[dict[str, Any]]:
+    run_dir = run_directory(repo, run_id)
+    diag_dir = _diagnosis_dir(run_dir, diagnosis_id)
+    path = diag_dir / "chat.jsonl"
+    try:
+        if any(_is_reparse_or_symlink(p) for p in (run_dir / "diagnosis", diag_dir, path)):
+            return []
+        if os.path.normcase(str(path.resolve())) != os.path.normcase(str(path.absolute())) or not path.is_file():
+            return []
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_CHAT_BYTES + 1)
+    except (OSError, RuntimeError, ValueError):
         return []
+    if len(data) > _MAX_CHAT_BYTES:
+        data = data[:_MAX_CHAT_BYTES]
+        # Drop any partial final line caused by the byte cap.
+        last_nl = data.rfind(b"\n")
+        data = data[:last_nl] if last_nl >= 0 else b""
+    # Split only at CR/LF. Unicode separators in a pasted question are legal JSON string content.
+    lines = data.splitlines()
     turns = []
     for line in lines:
         try:

@@ -96,6 +96,7 @@ export function SplitHandle({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
+      onLostPointerCapture={handlePointerEnd}
       onKeyDown={handleKeyDown}
       onDoubleClick={() => onChange(defaultValue)}
     />

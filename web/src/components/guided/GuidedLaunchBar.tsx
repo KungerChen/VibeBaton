@@ -1235,9 +1235,10 @@ export function GuidedLaunchBar({
   const launchDisabled = disabled || busy || awaitingCrossReview || blocked || launchResult?.state === 'checking';
   const label = pending ? copy.launch.launching : copy.launch.action;
   const status = launchResult && copy.readiness[launchResult.state];
+  const quotaNowSec = nowSec ?? Math.floor(Date.now() / 1000);
   const dockReason = blocked && launchResult && (launchResult.items.length ? (
     <ul>{launchResult.items.map((item, index) => (
-      <li key={index}>{item.code === 'cooldown' ? formatQuotaPillText(item.quota, locale, Date.now() / 1000)
+      <li key={index}>{item.code === 'cooldown' ? formatQuotaPillText(item.quota, locale, quotaNowSec)
         : item.code === 'launch_blocked' ? item.message
         : item.code === 'check_failed' ? copy.readiness.checkFailed
         : readinessReasonTexts({ state: 'blocked', reasons: [item] }, false, locale)}</li>
@@ -1290,7 +1291,6 @@ export function GuidedLaunchBar({
 
   const pickerDisabledReason = (option: ModelPickerOption) =>
     providers.length === 0 || providers.includes(option.provider) ? null : messages.guided.m3.l0Model.toolNotReady;
-  const quotaNowSec = nowSec ?? Math.floor(Date.now() / 1000);
   const cooldownSet = cooldownProviderSet(quotas, quotaNowSec);
   for (const item of launchResult?.items ?? []) {
     if (item.code === 'cooldown') cooldownSet.add(item.quota.provider);

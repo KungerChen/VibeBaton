@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from . import RESOURCE_ROOT
+
 SANDBOX_TEMPLATES: dict[str, str] = {
     ".devcontainer/devcontainer.json": """{
   "name": "VibeBaton Sandbox",
@@ -128,7 +130,7 @@ def _validate_sandbox_target(repo_dir: Path, rel: str) -> Path:
 def _runtime_archive() -> bytes:
     """Snapshot the running VibeBaton package and its bundled CLI resources."""
     package = Path(__file__).resolve().parent
-    root = package.parents[1]
+    root = RESOURCE_ROOT.resolve()
     payload = BytesIO()
     with ZipFile(payload, "w", ZIP_DEFLATED, strict_timestamps=False) as archive:
         for path in sorted(package.rglob("*.py")):

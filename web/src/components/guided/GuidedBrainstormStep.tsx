@@ -774,6 +774,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const inputEdits = useRef(0);
   const transcriptRef = useRef<HTMLOListElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [messages, setMessages] = useState<BrainstormMessage[]>([]);
   const [respondingModels, setRespondingModels] = useState<(string | null)[]>([]);
   const [input, setInput] = useState('');
@@ -1555,13 +1560,16 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       await action();
       return true;
     } catch (err) {
+      if (!mountedRef.current) return false;
       const code = err instanceof ApiError && err.code;
       setError(code === 'WORKSPACE_CHANGED' ? m3.brainstorm.workspaceChanged
         : code === 'BRAINSTORM_SESSION_CHANGED' ? m3.brainstorm.stale : localizeGuidedError(err, locale));
       return false;
     } finally {
-      setBusyAction(null);
-      onBusyChange?.(false);
+      if (mountedRef.current) {
+        setBusyAction(null);
+        onBusyChange?.(false);
+      }
     }
   }
 
@@ -1575,8 +1583,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setPendingText(text);
     const ok = await run('send', async () => {
       await guidedSession.flush();
-      showResult(await sendBrainstormTurn(api ?? defaultApi(), messages, text, scenario, locale, undefined, requestContext(text)));
+      if (!mountedRef.current) return;
+      const result = await sendBrainstormTurn(api ?? defaultApi(), messages, text, scenario, locale, undefined, requestContext(text));
+      if (!mountedRef.current) return;
+      showResult(result);
     });
+    if (!mountedRef.current) return;
     setPendingText(null);
     if (!ok) {
       // Clearing the box while waiting is an edit too.
@@ -1594,8 +1606,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setTyping(null);
     void run('send', async () => {
       await guidedSession.flush();
+      if (!mountedRef.current) return;
       const text = retryTranscript(messages)?.at(-1)?.content ?? '';
-      showResult(await retryBrainstormTurn(api ?? defaultApi(), messages, scenario, locale, undefined, requestContext(text)));
+      const result = await retryBrainstormTurn(api ?? defaultApi(), messages, scenario, locale, undefined, requestContext(text));
+      if (!mountedRef.current) return;
+      showResult(result);
     });
   }
 
@@ -1645,9 +1660,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     if (controlsDisabled || !session) return;
     const ok = await run('reset', async () => {
       await guidedSession.flush();
+      if (!mountedRef.current) return;
       await guidedSession.reset(session);
     });
-    if (!ok) return;
+    if (!ok || !mountedRef.current) return;
     if (projectPath) clearBrainstorm(browserStorage(), projectPath);
     setMessages([]);
     setRespondingModels([]);
@@ -1693,11 +1709,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         // A new launch checks the workspace and tools again first; a saved pending request is only replayed.
         // The server's own check before starting still follows.
         if (!pendingLaunch && checkReadiness && !(await checkReadiness(request.lineup))) {
-          closeConfirmation();
+          if (mountedRef.current) closeConfirmation();
           return ''; // Nothing was saved or sent; the reason shows next to the launch card.
         }
+        if (!mountedRef.current) return '';
         // An earlier editor save can reveal a request prepared in another window.
         const flushed = !pendingLaunch ? await guidedSession.flush() : session;
+        if (!mountedRef.current) return '';
         if (!pendingLaunch && flushed.workflow.guided_pending_launch) throw new PendingLaunchConflict();
         const launchReq = { ...request, ...repairFields, ...(lock !== undefined ? { subscription_only: lock } : {}) };
         let runId: string;
@@ -1717,6 +1735,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             },
           });
           await guidedSession.flush();
+          if (!mountedRef.current) return '';
           dispatched = true;
           setPendingLaunch(payload);
           const result = await (api ?? defaultApi()).startRun(payload);
@@ -1734,13 +1753,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
               (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size);
           }
           runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
-            pending: pendingLaunch, onPrepared: (payload) => { dispatched = true; setPendingLaunch(payload); },
+            pending: pendingLaunch, onPrepared: (payload) => { dispatched = true; if (mountedRef.current) setPendingLaunch(payload); },
             request: launchReq,
             onWarnings: (next) => { warnings = next; } });
         }
         // The lean switch is a choice for this run only.
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
         await guidedSession.flush().catch(() => {});
+        if (!mountedRef.current) return runId;
         const launchedLineup = request.lineup;
         if (!revisionLaunch) {
           // Workspace reuses its confirmed team. What the budget or Settings picked belongs to the blueprint and run.
@@ -1766,6 +1786,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         else onLaunched(runId);
         return runId;
       } catch (failure) {
+        if (!mountedRef.current) throw failure;
         if (failure instanceof PendingLaunchConflict || isSessionConflictError(failure)) {
           closeConfirmation();
         } else if (failure instanceof ApiError && failure.status === 403) {
@@ -1817,8 +1838,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         }
         throw failure;
       } finally {
-        setBusyAction(null);
-        onBusyChange?.(false);
+        if (mountedRef.current) {
+          setBusyAction(null);
+          onBusyChange?.(false);
+        }
       }
     }).catch(() => {});
   }
@@ -1898,6 +1921,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                 ref={transcriptRef}
                 className="guided-brainstorm__transcript"
                 aria-live="polite"
+                aria-busy={typing !== null}
                 onClick={() => setTyping(null)}
               >
                 {messages.map((message, index) => (

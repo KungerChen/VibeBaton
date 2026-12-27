@@ -21,6 +21,7 @@ import {
 } from './GuidedLaunchBar';
 import { LAUNCH_NOW_SEC, launchDom, launchInput } from '../../testSupport/launch';
 import { launchReadiness } from './launchReadiness';
+import { formatQuotaPillText, type NormalizedProviderQuota } from './QuotaStatus';
 import { LaunchPolicySlot } from './LaunchPolicySlot';
 import { buildSnapshot } from './crossReview';
 import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation, startKeyedLaunch } from './GuidedBrainstormStep';
@@ -1450,5 +1451,34 @@ describe('approval policy for this launch', () => {
     expect(adjustButtons.length).toBe(1);
     await act(async () => { adjustButtons[0].dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); });
     expect(onOpenSceneSettings).toHaveBeenCalledTimes(1);
+  });
+
+  test('formats cooldown dockReason using the injected nowSec prop instead of Date.now()', async () => {
+    const quota: NormalizedProviderQuota = {
+      provider: 'codex_sub',
+      displayName: 'OpenAI Codex',
+      kind: 'reset_window',
+      targetSec: LAUNCH_NOW_SEC + 3600,
+      remainingSec: 3600,
+      summary: 'Rate limited',
+    };
+    const expected = formatQuotaPillText(quota, 'en', LAUNCH_NOW_SEC);
+    const systemNowText = formatQuotaPillText(quota, 'en', Date.now() / 1000);
+    expect(expected).not.toBe(systemNowText);
+
+    const { container } = await renderInteractive({
+      nowSec: LAUNCH_NOW_SEC,
+      launchResult: {
+        state: 'cooldown',
+        pendingCount: 1,
+        items: [{ code: 'cooldown', quota }],
+      },
+    });
+    const [primary] = collectElements(container, (el) => el.className.includes('action-dock__primary'));
+    expect(primary).toBeDefined();
+    await act(async () => { (propsOf(primary).onClick as () => void)(); });
+    const [panel] = collectElements(container.ownerDocument.body, (el) => el.className.includes('action-dock__reason'));
+    expect(panel?.textContent).toContain(expected);
+    expect(panel?.textContent).not.toContain(systemNowText);
   });
 });

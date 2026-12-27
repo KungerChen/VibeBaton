@@ -8882,3 +8882,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`2975bb9e`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（349 模块，345 WSL2 + 17 Windows，**5,238 passed / 0 failed / 7 skipped**，总耗时降至 **200.8s**，累计较第 18 波提速 **151.0s / -42.9%**；回执 `2975bb9e21c9-adc99cce9313`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +4、`engine_review.py` 1,500 行）。
+
+
+## 20261226-174700-opt-wave28-security-diag-mcp-presets-fe-races
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@3029c09b`，代码提交 `bc27efcf`..`b1bbaf22` 及兼容修正），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **诊断聊天符号链接逃逸与沙箱 wheel 资源修复（`c227c079`）**：`diagnosis.py:read_chat` 拒绝 `diagnosis/`、`<diagnosis_id>/` 与 `chat.jsonl` 上的符号链接/联接/重解析点并限制读取上限为 4 MiB（截断尾行安全丢弃）；`sandbox.py:_runtime_archive` 改用 `RESOURCE_ROOT.resolve()` 修复 wheel 安装打包缺失 `baton.example.toml`、`prompts/` 与 `presets/`。
+  - **MCP 服务安全加固（`92197c2d`）**：`mcp_server.py` 在 `serve_stdio` 与 `baton_validate_graph` 捕获深层嵌套 JSON 引发的 `RecursionError` 返回 `-32700`；`baton_logs` 校验并封顶 `limit`（拒绝 `bool`、非整数与 `< 1`，上限 500，阻断 `limit=-1` 整表转储）；`baton_list_presets` 单遍加载配对校验结果消除同名 ID 覆盖与并发删除 `KeyError`；`_spawn_detached_daemon` 跟踪并回收已退出子进程句柄。
+  - **预设目录中间符号链接绕过与大小上限修复（`bd3896b6`）**：`presets.py:_validate_preset_in_directory` 改为沿未解析相对路径逐段检查符号链接/联接/重解析点，并增加 `_load_graph` 2 MiB 文件上限。
+  - **前端异步竞态、拖拽卡死与无障碍修复（`bc27efcf`、`b1bbaf22`）**：`GuidedSetupStep.tsx` 为 `refreshRolesConfig`/`refreshWorktreePresets`/`applyWorkspace`/`initGit` 与 30s 目录重拉补齐 `workspaceEpoch` 与卸载守卫；`GuidedBrainstormStep.tsx` 补齐 `aria-busy` 与组件卸载守卫（保留 `onLastUsedSaved` 父级通知）；`GuidedLaunchBar.tsx` 统一使用 `quotaNowSec`；`SplitHandle.tsx` 绑定 `onLostPointerCapture` 防止失焦卡死拖拽态；`focusTrap.ts` 过滤 `<fieldset disabled>`、`<input type="hidden">`、`[hidden]`/`[inert]` 及负 `tabIndex`。
+- **验证**：
+  - Python 双平台独立全量（`bd3896b6`，后续提交仅改前端）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（350 模块，346 WSL2 + 17 Windows，**5,248 passed / 0 failed / 7 skipped**，总耗时首次跌破 200 秒至 **196.4s**，累计较第 18 波提速 **155.4s / -44.2%**；Windows 冲突引擎降至 **56.6s / -61.9%**；回执 `bd3896b61798-15b04472262a`）。
+  - 前端全量：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,456/4,456 passed**、`vite build` 8.72s 0 警告。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
