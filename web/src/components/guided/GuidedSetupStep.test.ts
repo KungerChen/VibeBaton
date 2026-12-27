@@ -148,26 +148,17 @@ describe('install consent guard', () => {
 });
 
 describe('initGitAndRefresh', () => {
-  test('initializes Git and then re-reads workspace info', async () => {
-    const after = { ...repo };
+  test.each([undefined, 4])('initializes the shown Git folder then re-reads it (generation %s)', async generation => {
+    const shown = generation ? { ...noHistory, generation } : undefined;
+    const after = shown ?? repo;
     const order: string[] = [];
     const api = {
       initGitWorkspace: vi.fn(async () => { order.push('init'); return { ...after, created: true }; }),
       getWorkspaceInfo: vi.fn(async () => { order.push('info'); return after; }),
     };
-    await expect(initGitAndRefresh(api)).resolves.toEqual(after);
+    await expect(initGitAndRefresh(api, shown)).resolves.toEqual(after);
     expect(order).toEqual(['init', 'info']);
-    expect(api.initGitWorkspace).toHaveBeenCalledWith(undefined);
-  });
-
-  test('binds the request to the folder the page shows', async () => {
-    const shown: WorkspaceInfo = { ...noHistory, generation: 4 };
-    const api = {
-      initGitWorkspace: vi.fn(async () => ({ ...shown, created: true })),
-      getWorkspaceInfo: vi.fn(async () => shown),
-    };
-    await initGitAndRefresh(api, shown);
-    expect(api.initGitWorkspace).toHaveBeenCalledWith({ path: '/repo', generation: 4 });
+    expect(api.initGitWorkspace).toHaveBeenCalledWith(generation ? { path: '/repo', generation: 4 } : undefined);
   });
 });
 
@@ -1251,6 +1242,16 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     const { create, createHint } = MESSAGES.en.unattended;
     expect(screen.container.textContent).toContain(createHint);
     const input = pathField(screen);
+    const recent = '/shared/north/mobile/app';
+    await screen.rerender({ recentPaths: [repo.path, recent, '/shared/south/mobile/app'] });
+    const choice = screen.button('…/north/mobile/app');
+    expect(propsOf(choice)['aria-label']).toBe(recent);
+    expect(propsOf(choice).title).toBe(recent);
+    await screen.click(choice);
+    expect(input.ownerDocument.activeElement).toBe(input);
+    expect(propsOf(input).value).toBe(recent);
+    expect(propsOf(screen.button(create)).disabled).toBe(true);
+    expect(createWorkspace).not.toHaveBeenCalled();
     await typePath(screen, 'relative');
     expect(propsOf(screen.button(create)).disabled).toBe(true);
     await typePath(screen, 'D:\\Projects\\New Project');
@@ -1412,14 +1413,19 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('shows a reset button when the path input diverges from the current workspace and restores it on click', async () => {
-    const screen = await mountSetup(setupApi(['ready', 'missing']));
+    const { api, screen } = await openSetup(['ready', 'missing']);
     expect(screen.container.textContent).not.toContain(setup.resetPath);
 
     await typePath(screen, '/edited/path');
     expect(propsOf(pathField(screen)).value).toBe('/edited/path');
     expect(screen.container.textContent).toContain(setup.resetPath);
+    api.selectWorkspace.mockRejectedValueOnce(new Error('Missing folder'));
+    await screen.click(screen.button(setup.applyPath));
+    const card = screen.container.find('*', node => node.className === 'guided-setup__card')!;
+    expect(card.textContent).toContain('Missing folder');
 
     await screen.click(screen.button(setup.resetPath));
+    expect(card.textContent).not.toContain('Missing folder');
     expect(propsOf(pathField(screen)).value).toBe(repo.path);
     expect(screen.container.textContent).not.toContain(setup.resetPath);
   });
@@ -1762,6 +1768,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
 
     await act(async () => {
       onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault });
+      onKeyDown({ key: 'Enter', repeat: true, preventDefault });
       onKeyDown({ key: 'Enter', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault });
     });
     expect(api.selectWorkspace).not.toHaveBeenCalled();

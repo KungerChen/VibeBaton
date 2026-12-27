@@ -4482,6 +4482,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "repo": str(repo),
             **config,
             "quotas": store.get_all_quotas(),
+            "trusted_local": self._is_trusted_local_request(),
         }
         if self._is_loopback_direct():
             payload["system_animates"] = studio_startup.system_animates()
