@@ -1000,8 +1000,6 @@ function GuidedSetupBody({
   }), [api]);
   const [pathInput, setPathInput] = useState('');
   const [drivers, setDrivers] = useState<CliDriver[]>([]);
-  const [entries, setEntries] = useState<Record<string, CliScanEntry>>({});
-  const [httpApiKeysPresent, setHttpApiKeysPresent] = useState<string[]>([]);
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<string[] | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState<Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers' | 'efforts'>>(
@@ -1024,6 +1022,8 @@ function GuidedSetupBody({
   }, [api, apiMode, providersOnly]);
   const [driverFilter, setDriverFilter] = useState<DriverFilter>('all');
   const [scanResult, setScanResult] = useState<CliScanResult | null>(null);
+  const entries = useMemo(() => Object.fromEntries((scanResult?.drivers ?? []).map(entry => [entry.id, entry])), [scanResult]);
+  const httpApiKeysPresent = scanResult?.http_api_keys_present;
   const [deferredScan, setDeferredScan] = useState<{ api: GuidedSetupApi; path: string } | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -1112,12 +1112,10 @@ function GuidedSetupBody({
     if (signInRefresh.current && result.scan.drivers.some((entry) =>
       entry.id === signInRefresh.current?.driverId && entry.status === 'ready')) signInRefresh.current = null;
     setScanResult(result.scan);
-    setEntries(Object.fromEntries(result.scan.drivers.map((entry) => [entry.id, entry])));
     setInstallOpen((current) => current && result.scan.drivers.some((entry) => entry.id === current && entry.status === 'missing') ? current : null);
     setPrereqOpen((current) => current && result.scan.drivers.some((entry) =>
       entry.id === current.driverId && entry.prereq_missing.includes(current.prereqId)) ? current : null);
     setScanPrereqs(result.prereqs ?? []);
-    setHttpApiKeysPresent(result.scan.http_api_keys_present);
     setLineup(result.lineup);
     if (refreshCatalog) {
       invalidateProjectModelCatalog(api);
@@ -1333,7 +1331,6 @@ function GuidedSetupBody({
     setConfiguredProviders(undefined);
     setLineup(null);
     setRecommendationError(null);
-    setEntries({});
     setScanResult(null);
     setDetailsOpen(false);
     signInRefresh.current = null;
@@ -1433,7 +1430,6 @@ function GuidedSetupBody({
         return;
       }
       const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
-      setEntries((current) => ({ ...current, [driver.id]: installed }));
       setScanResult((current) => current ? {
         ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
       } : current);
@@ -1484,7 +1480,7 @@ function GuidedSetupBody({
   );
 
   const pendingApiDrivers = useMemo(
-    () => driversNeedingApiKey(drivers, entries, httpApiKeysPresent),
+    () => driversNeedingApiKey(drivers, entries, httpApiKeysPresent ?? []),
     [drivers, entries, httpApiKeysPresent],
   );
   const pendingApiKeyByDriver = useMemo(
@@ -1591,11 +1587,13 @@ function GuidedSetupBody({
   // Both the save and the latest check must finish before handing the original choice to the workbench.
   useEffect(() => {
     if (!handoff || isBusy) return;
+    if (handoff.action !== 'auto' && handoff.current() && workspaceSettled && (error || !canContinue)) return;
     setHandoff(undefined);
     if (cannotContinue || error || !handoff.current() || (handoff.action === 'auto' && !mayAutoContinue.current)) return;
+    autoContinued.current = true;
     if (handoff.action === 'manual') onConfigureManually?.(handoff.team);
     confirmLineup(handoff.team, onReady);
-  }, [handoff, isBusy, cannotContinue, error, onConfigureManually, onReady]);
+  }, [handoff, isBusy, canContinue, cannotContinue, workspaceSettled, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
   const previousReadyCount = useRef(0);
@@ -1614,10 +1612,10 @@ function GuidedSetupBody({
   useEffect(() => {
     if (!autoContinue) autoContinued.current = false;
     if (!autoContinue || firstUseActive || firstUse === 'loading' || entryInFlight.current) return;
-    if (autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
+    if (handoff || autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
     autoContinued.current = true;
     confirm('auto');
-  }, [autoContinue, firstUseActive, firstUse, readiness?.state, cannotContinue]);
+  }, [autoContinue, firstUseActive, firstUse, handoff, readiness?.state, cannotContinue]);
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
@@ -1796,7 +1794,7 @@ function GuidedSetupBody({
         syncingModels={busy === 'syncModels'}
         onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} providersOnly={providersOnly}
         driverFilter={driverFilter} setDriverFilter={setDriverFilter}
-        envKeys={drivers.flatMap((driver) => driver.env_keys)} present={scanResult ? httpApiKeysPresent : null}
+        envKeys={drivers.flatMap((driver) => driver.env_keys)} present={httpApiKeysPresent ?? null}
         credentials={onToast && hasCredentialApi(api)
           ? { client: api, onToast, onSaved: credentialsSaved } : undefined}
         catalogModels={modelCatalog.models}

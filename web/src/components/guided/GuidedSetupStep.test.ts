@@ -723,8 +723,7 @@ afterEach(() => {
 });
 
 type Screen = Omit<Awaited<ReturnType<typeof mountSetup>>, 'api'>;
-const pathField = (screen: Screen) => screen.container.find('*', (node) => node.tagName === 'INPUT'
-  && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+const pathField = (screen: Screen) => screen.container.find('input', node => propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
 const typePath = (screen: Screen, value: string) => act(async () => {
   (propsOf(pathField(screen)).onChange as (event: object) => void)({ target: { value } });
 });
@@ -1405,8 +1404,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   const startCheck = ({ recheck }: Setup.SetupReadinessReport) => act(async () => ({ recheck, stale: recheck() }));
   const delayedRead = <T, U>(initial: T, next: Promise<U>) =>
     vi.fn<() => Promise<T | U>>().mockImplementationOnce(async () => initial).mockImplementationOnce(() => next);
-  const channelText = (screen: Screen, part: 'models' | 'window') => screen.container.find('*', (node) => (
-    node.getAttribute(`data-channel-${part}`) === 'claude_sub'))?.textContent;
+  const channelText = (screen: Screen, part: 'models' | 'window') => byAttr(screen, `data-channel-${part}`, 'claude_sub')?.textContent;
 
   const failRegistry = (api: SetupClient) => api.getCliRegistry.mockRejectedValueOnce(new Error('Registry unavailable'));
   async function mountReporting(source?: SetupClient | ((api: SetupClient) => void), extra: Partial<Setup.GuidedSetupStepProps> = {}) {
@@ -1602,6 +1600,10 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       expect(save).toHaveBeenCalledTimes(2);
     } else await act(async () => pending.resolve());
     expect(screen.onReady.mock.calls).toEqual(source === 'switch' || source === 'check failed' ? [] : [save.mock.calls.at(-1)]);
+    if (source === 'check failed') {
+      await act(reports.at(-1)!.recheck);
+      expect(screen.onReady.mock.calls).toEqual([save.mock.calls[0]]);
+    }
   });
 
   test.each(['auto', 'manual', 'continue'])('a successful check during %s folder save completes entry once', async action => {
