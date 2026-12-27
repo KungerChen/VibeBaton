@@ -1048,13 +1048,19 @@ export function GuidedLaunchBar({
   const confirmationOpen = Boolean(!locked && !savedLaunch && confirmationView && upgradeContext && upgradeSession && onUpgradesApplied);
   const upgradeQueryKey = upgradeContext
     ? JSON.stringify([upgradeContext.workspace, upgradeQuery(upgradeContext.request), upgradeContext.sceneMode]) : '';
+  const upgradeWorkspaceKey = upgradeContext ? JSON.stringify(upgradeContext.workspace ?? null) : '';
   useLayoutEffect(() => {
     if (!confirmationOpen) {
       replaceEpoch.current += 1;
       replacing.current = false;
       setApplying(false);
     }
-  }, [confirmationOpen, upgradeQueryKey]);
+    return () => {
+      replaceEpoch.current += 1;
+      replacing.current = false;
+      setApplying(false);
+    };
+  }, [confirmationOpen, upgradeWorkspaceKey]);
 
   function applySelection(targets: ModelUpgrade[], next: UpgradedSelection, latestRequest: UpgradeSelectionBase) {
     if (next.lineup !== undefined && next.panelists === undefined && latestCallbacks.current.hasUpdatedPlan && latestRequest.panelists?.length) {
@@ -1171,7 +1177,11 @@ export function GuidedLaunchBar({
           }
           try {
             const saved = await client.updateSceneMode({ state: current.state, table, expected_workspace: workspace });
-            latestCallbacks.current.onSceneModeUpdated?.(saved);
+            const currentWorkspace = latestUpgradeContext.current?.workspace;
+            // App retains the saved table for this workspace even if switching to mobile unmounted this blueprint.
+            if (JSON.stringify(currentWorkspace ?? null) === JSON.stringify(workspace ?? null)) {
+              latestCallbacks.current.onSceneModeUpdated?.(saved);
+            }
             if (!active()) return { ok: false };
             savedSceneTable = saved.table;
           } catch (error) {
@@ -1189,7 +1199,7 @@ export function GuidedLaunchBar({
     } catch (error) {
       return isConflictError(error) ? { ok: false, conflict: true, error: 'conflict' } : { ok: false, error: 'sceneFailed' };
     } finally {
-      if (barMounted.current) {
+      if (active()) {
         replacing.current = false;
         setApplying(false);
       }

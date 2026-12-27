@@ -75,6 +75,94 @@ class TestInboxBriefingApi(unittest.TestCase):
                    "payload_json": json.dumps({"role": "milestone_reviewer", "call_id": "c1"})})
         self.assertIsNone(derive_in_flight_review(ev))
 
+    def test_derive_in_flight_review_pairs_legacy_events_without_call_id(self) -> None:
+        ev = [
+            {
+                "kind": "role_invoked",
+                "actor": "milestone_reviewer:opus",
+                "milestone_id": "M1",
+                "created_at": 10.0,
+                "payload_json": json.dumps({"role": "milestone_reviewer"}),
+            },
+            {
+                "kind": "role_invoked",
+                "actor": "milestone_reviewer:opus",
+                "milestone_id": "M1",
+                "created_at": 15.0,
+                "payload_json": json.dumps({"role": "milestone_reviewer", "call_id": ""}),
+            },
+        ]
+        # FIFO: first completion pairs with the first invocation, leaving the second active.
+        ev.append({
+            "kind": "role_completed",
+            "actor": "milestone_reviewer:opus",
+            "milestone_id": "M1",
+            "created_at": 20.0,
+            "payload_json": json.dumps({"role": "milestone_reviewer"}),
+        })
+        active = derive_in_flight_review(ev)
+        self.assertIsNotNone(active)
+        assert active is not None
+        self.assertEqual(active["started_at"], 15.0)
+        self.assertEqual(active["target_id"], "M1")
+
+        # Second completion clears the remaining legacy invocation.
+        ev.append({
+            "kind": "role_completed",
+            "actor": "milestone_reviewer:opus",
+            "milestone_id": "M1",
+            "created_at": 25.0,
+            "payload_json": json.dumps({"role": "milestone_reviewer", "call_id": ""}),
+        })
+        self.assertIsNone(derive_in_flight_review(ev))
+
+    def test_derive_in_flight_review_recognizes_engine_review_purposes_for_custom_roles(self) -> None:
+        for purpose in ("task_review", "task_scope_review", "milestone_review"):
+            with self.subTest(purpose=purpose):
+                ev = [{
+                    "kind": "role_invoked",
+                    "actor": "security_auditor:opus",
+                    "task_id": "M1-T1" if purpose != "milestone_review" else "",
+                    "milestone_id": "M1",
+                    "created_at": 30.0,
+                    "payload_json": json.dumps({
+                        "role": "security_auditor",
+                        "call_id": f"cid-{purpose}",
+                        "purpose": purpose,
+                    }),
+                }]
+                active = derive_in_flight_review(ev)
+                self.assertIsNotNone(active)
+                assert active is not None
+                self.assertEqual(active["status"], "running")
+                self.assertEqual(active["role"], "security_auditor")
+                self.assertEqual(active["target_id"], "M1-T1" if purpose != "milestone_review" else "M1")
+
+                ev.append({
+                    "kind": "role_completed",
+                    "actor": "security_auditor:opus",
+                    "task_id": "M1-T1" if purpose != "milestone_review" else "",
+                    "milestone_id": "M1",
+                    "created_at": 40.0,
+                    "payload_json": json.dumps({
+                        "role": "security_auditor",
+                        "call_id": f"cid-{purpose}",
+                        "purpose": purpose,
+                    }),
+                })
+                self.assertIsNone(derive_in_flight_review(ev))
+
+        # Non-review custom role invocation is ignored.
+        non_review = [{
+            "kind": "role_invoked",
+            "actor": "bulk_worker:flash",
+            "task_id": "M1-T2",
+            "milestone_id": "M1",
+            "created_at": 50.0,
+            "payload_json": json.dumps({"role": "bulk_worker", "call_id": "cid-exec", "purpose": "task_execute"}),
+        }]
+        self.assertIsNone(derive_in_flight_review(non_review))
+
     def test_get_runs_skips_get_events_for_terminal_and_running_and_matches_telemetry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
