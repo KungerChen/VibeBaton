@@ -388,6 +388,27 @@ describe('dismissed alert persistence', () => {
     store.set(DISMISSED_FINGERPRINTS_STORAGE_KEY, '{broken-json');
     expect(readDismissedFingerprints(storage)).toEqual(new Set());
   });
+
+  test('catches SecurityError from a throwing window.localStorage getter and respects explicit null storage', () => {
+    const getter = vi.fn(() => {
+      throw new DOMException('Access is denied', 'SecurityError');
+    });
+    const fakeWindow = {};
+    Object.defineProperty(fakeWindow, 'localStorage', { get: getter, configurable: true });
+    vi.stubGlobal('window', fakeWindow);
+    try {
+      expect(readDismissedFingerprints()).toEqual(new Set());
+      expect(recordDismissedFingerprint('run-1|failed|||10', new Set())).toEqual(new Set(['run-1|failed|||10']));
+      expect(getter).toHaveBeenCalledTimes(2);
+
+      getter.mockClear();
+      expect(readDismissedFingerprints(null)).toEqual(new Set());
+      expect(recordDismissedFingerprint('run-2|failed|||20', new Set(), null)).toEqual(new Set(['run-2|failed|||20']));
+      expect(getter).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('quiet hours parity with Python', () => {

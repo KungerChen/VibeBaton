@@ -1408,6 +1408,34 @@ class TestGuidedSessionApi(GuidedApiTestCase):
             self.assertEqual(web_server._json_object('{"a":1}'), {})
             self.assertIsNone(web_server._setup_lineup({"workflow": {"guided_selected_lineup": '{"roles":{}}'}}))
 
+    def test_malformed_workflow_returns_400(self) -> None:
+        for bad in (None, [], "bad", 123, {"lineup": None}):
+            with self.subTest(workflow=bad):
+                status, _, _ = self.send_json(
+                    "/api/guided/session",
+                    {"session": {"workflow": bad}},
+                    method="PUT",
+                )
+                self.assertEqual(status, 400)
+
+    def test_brainstorm_confirm_enforces_expected_workspace(self) -> None:
+        ws = self._get("/api/guided/session")[1]["workspace"]
+        stale = {**ws, "generation": ws["generation"] + 99}
+        status, _, body = self.send_json(
+            "/api/brainstorm/confirm",
+            {"rfc_markdown": self.RFC, "expected_workspace": stale},
+            method="POST",
+        )
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "WORKSPACE_CHANGED")
+
+        status_ok, _, body_ok = self.send_json(
+            "/api/brainstorm/confirm",
+            {"rfc_markdown": self.RFC, "expected_workspace": ws},
+            method="POST",
+        )
+        self.assertEqual(status_ok, 200, body_ok)
+
 
 if __name__ == "__main__":
     import unittest

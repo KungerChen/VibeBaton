@@ -65,8 +65,11 @@ function namedRow(scope: Element, names: readonly string[]): Element | undefined
   return row?.hasAttribute('data-stacked') || row?.tagName === 'DETAILS' ? label : row ?? label;
 }
 
+let stopHold: (() => void) | null = null;
+
 /** Lists above often finish loading after the landing and push the target away; hold it until they settle or the user moves. */
 function holdInView(scope: Element, names: readonly string[], fallback?: Element) {
+  stopHold?.();
   let marked: Element | undefined;
   const pane = scope.closest?.('.settings-content');
   const align = () => {
@@ -81,16 +84,18 @@ function holdInView(scope: Element, names: readonly string[], fallback?: Element
     target.scrollIntoView?.({ block: row ? 'center' : 'start' });
   };
   align();
-  if (!pane || typeof ResizeObserver === 'undefined') return;
+  if (!pane || typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined') return;
   const sizes = new ResizeObserver(align);
   const rows = new MutationObserver(align);
   const moves = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
   const stop = () => {
+    if (stopHold === stop) stopHold = null;
     sizes.disconnect();
     rows.disconnect();
     clearTimeout(timer);
     for (const move of moves) pane.removeEventListener(move, stop);
   };
+  stopHold = stop;
   const timer = setTimeout(stop, 6_000);
   for (const move of moves) pane.addEventListener(move, stop, { passive: true });
   for (const child of pane.children) sizes.observe(child);
@@ -118,7 +123,10 @@ export default function SettingsContent({ section, onNavigate, client, mode, per
       .map((id) => registerLanding(id, () => landSettingsGroup(id)));
     // Retry once this commit's registration and the section's groups are mounted.
     queueMicrotask(notifyLandingData);
-    return () => { for (const off of unregister) off(); };
+    return () => {
+      stopHold?.();
+      for (const off of unregister) off();
+    };
   }, []);
   // Pages without groups have no landing of their own; a searched row on them is marked here.
   useEffect(() => {

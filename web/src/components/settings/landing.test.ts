@@ -318,3 +318,93 @@ test('model pricing opens the existing dialog and settles the landing with setti
     { replace: true, state: { marker: 'settings' } },
   );
 });
+
+test('holdInView cancels previous observers, listeners, and timer on a second landing and on unmount', async () => {
+  const resizeObservers: { observe: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
+  const mutationObservers: { observe: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = [];
+  class FakeResizeObserver {
+    observe = vi.fn();
+    disconnect = vi.fn();
+    constructor() { resizeObservers.push(this); }
+  }
+  class FakeMutationObserver {
+    observe = vi.fn();
+    disconnect = vi.fn();
+    constructor() { mutationObservers.push(this); }
+  }
+
+  const mounted = setup();
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  vi.stubGlobal('MutationObserver', FakeMutationObserver);
+  const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+  const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+  setLandingNavigator(navigate);
+  setLandingNotifier(vi.fn());
+  await mounted.render('appearance');
+
+  const [pane] = collectElements(mounted.container, (el) => el.getAttribute('class')?.split(' ').includes('settings-content') ?? false);
+  assert(pane, 'Missing .settings-content pane');
+  Object.defineProperty(pane, 'children', {
+    configurable: true,
+    get: () => pane.childNodes.filter((node) => node.nodeType === 1),
+  });
+  const removeListenerSpy = vi.spyOn(pane, 'removeEventListener');
+  resizeObservers.length = 0;
+  mutationObservers.length = 0;
+  setTimeoutSpy.mockClear();
+  clearTimeoutSpy.mockClear();
+
+  const holdTimers = () => setTimeoutSpy.mock.calls
+    .map(([, delay], idx) => (delay === 6_000 ? setTimeoutSpy.mock.results[idx]?.value : undefined))
+    .filter((id) => id !== undefined);
+
+  mounted.window.location.hash = '#/settings/appearance?group=appearance';
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+  expect(resizeObservers).toHaveLength(1);
+  expect(mutationObservers).toHaveLength(1);
+  expect(resizeObservers[0].disconnect).not.toHaveBeenCalled();
+  expect(mutationObservers[0].disconnect).not.toHaveBeenCalled();
+  expect(holdTimers()).toHaveLength(1);
+  const [firstTimer] = holdTimers();
+
+  // A second landing cancels the first hold instead of stacking competing observers.
+  mounted.window.location.hash = '#/settings/appearance?group=motion';
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+  expect(resizeObservers).toHaveLength(2);
+  expect(mutationObservers).toHaveLength(2);
+  expect(resizeObservers[0].disconnect).toHaveBeenCalledTimes(1);
+  expect(mutationObservers[0].disconnect).toHaveBeenCalledTimes(1);
+  expect(resizeObservers[1].disconnect).not.toHaveBeenCalled();
+  expect(mutationObservers[1].disconnect).not.toHaveBeenCalled();
+  expect(removeListenerSpy).toHaveBeenCalledTimes(4);
+  expect(clearTimeoutSpy).toHaveBeenCalledWith(firstTimer);
+  expect(holdTimers()).toHaveLength(2);
+  const [, secondTimer] = holdTimers();
+
+  // Unmounting SettingsContent cleans up the remaining active hold.
+  await act(async () => { root?.unmount(); });
+  root = undefined;
+  expect(resizeObservers[1].disconnect).toHaveBeenCalledTimes(1);
+  expect(mutationObservers[1].disconnect).toHaveBeenCalledTimes(1);
+  expect(removeListenerSpy).toHaveBeenCalledTimes(8);
+  expect(clearTimeoutSpy).toHaveBeenCalledWith(secondTimer);
+});
+
+test('holdInView guards when MutationObserver is unavailable', async () => {
+  class FakeResizeObserver {
+    observe = vi.fn();
+    disconnect = vi.fn();
+  }
+  const mounted = setup();
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  vi.stubGlobal('MutationObserver', undefined);
+  setLandingNavigator(navigate);
+  setLandingNotifier(vi.fn());
+  await mounted.render('appearance');
+
+  mounted.window.location.hash = '#/settings/appearance?group=appearance';
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+  const [target] = mounted.findId('settings-appearance');
+  assert(target, 'Missing #settings-appearance');
+  expect(target.getAttribute('data-location-highlight')).toBe('true');
+});

@@ -75,11 +75,12 @@ export function buildAlertFingerprint(
 
 /** Read previously dismissed attention alert fingerprints from storage. */
 export function readDismissedFingerprints(
-  storage: Pick<Storage, 'getItem'> | null | undefined = typeof window === 'undefined' ? undefined : window.localStorage,
+  storage?: Pick<Storage, 'getItem'> | null,
 ): Set<string> {
-  if (!storage) return new Set();
   try {
-    const raw = storage.getItem(DISMISSED_FINGERPRINTS_STORAGE_KEY);
+    const target = storage === undefined ? (typeof window === 'undefined' ? null : window.localStorage) : storage;
+    if (!target) return new Set();
+    const raw = target.getItem(DISMISSED_FINGERPRINTS_STORAGE_KEY);
     if (!raw) return new Set();
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return new Set();
@@ -93,7 +94,7 @@ export function readDismissedFingerprints(
 export function recordDismissedFingerprint(
   fingerprint: string,
   current: ReadonlySet<string>,
-  storage: Pick<Storage, 'setItem'> | null | undefined = typeof window === 'undefined' ? undefined : window.localStorage,
+  storage?: Pick<Storage, 'setItem'> | null,
 ): Set<string> {
   const next = new Set(current);
   if (fingerprint) {
@@ -105,12 +106,11 @@ export function recordDismissedFingerprint(
     if (oldest === undefined) break;
     next.delete(oldest);
   }
-  if (storage) {
-    try {
-      storage.setItem(DISMISSED_FINGERPRINTS_STORAGE_KEY, JSON.stringify([...next]));
-    } catch {
-      // Ignore storage quota or restricted context errors.
-    }
+  try {
+    const target = storage === undefined ? (typeof window === 'undefined' ? null : window.localStorage) : storage;
+    target?.setItem(DISMISSED_FINGERPRINTS_STORAGE_KEY, JSON.stringify([...next]));
+  } catch {
+    // Ignore storage quota or restricted context errors.
   }
   return next;
 }
