@@ -9417,3 +9417,9 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 25（run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6）交还 91e48686，resume_event_id 45。预置后台读取保持锁内设置快照，表单增删以编辑起点为准，保留其他入口已保存的补充。定向 13 项与锁快照单例通过，见 b6d5aab29b13-3c7e5b9a01ba。450 ms 延迟下各切换只取 1 次预置，编辑器先可用且无额外写入。try25a 缺少测试辅助文件、try25b 非 Git 散包作废，后续均用完整交接树。原预置脚本在旧工作台的 A→B→A 上切换标题先于目标编辑器，提示框有概率刚开即关，take25final 和 take25supplement 各 1 项失败。另加目标归属、阶段回执和编辑可用性前置检查，setup-presets-after-entry-take25confirmed.json 10 组通过。仍须原脚本在 19、32 整合后联测。
 - 32 的 0c658f89 预检，临时 Git 和 Chrome 19 组打开及 3 组往返通过，早期 12 组强化检查中 6 组路径保存错误被工具面板遮挡，见 path-entry-early32{round,replay,verify}.json。后续需结合 19 处理首次同意和缺工具，保留手动打开的意图。另有跨窗口旧元数据与当前会话不符会暂时锁住输入，见 entry-duo-tab-base.json。维持严格的草稿归属检查。
 - 44 run-20261227-002942-2f88041df9de47778d1bc7ad5bd4aedb，36 已从 8d768da5 重新登记和导出干净种子，fa52aa6d 启动 run-20261227-003740-2fab6de35602488a9858126b649b1044。47 已在 bd707d00 准备。26、20+30 已自测，待用户验收。其余为独立工作树验证或流程在途。回退参考为各自集成之前的本地提交，未提交到主线、未推送。
+
+## 20261227-053034-ux35-recovery
+
+- 2026-12-27 05:30 PST，baton/4d7b42/ms-m1，按 docs/RFC_STUDIO_UX_35.md 修复 M1 前端门禁。修复前 c9f8fdbc 定向复现移动端 8 项、生命周期 1 项、重置 4 项失败。
+- GuidedWorkbench 将离页提醒和移动端保留桌面编辑器分开，普通蓝图切回桌面时提供手动恢复。重置成功只清除确认过且未修改的字段。useGuidedSession 将重置期间冲突的写入留在重置队列，失败时才交给手动恢复。新增普通编辑器卸载、重置回执前恢复缓存状态断言。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.mobile GuidedWorkbench.phase31.lifecycle GuidedWorkbench.test guidedLoop.test useGuidedSession.test 通过 373/373。相对 19e4c997 生产 -28、合计 0。已自测，待引擎门禁、宿主 Chrome 复测和用户验收。回退参考为本轮修改前 c9f8fdbc。

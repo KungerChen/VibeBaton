@@ -3472,6 +3472,7 @@ describe('entering Blueprint from a ready project', () => {
           for (const label of [session.reset, session.confirmReset]) await click(container, label);
           expect(canLeave()).toBe(false);
           if (action !== 'reset') await act(async () => pending.reject(stale));
+          expect(recovery.has('/repo')).toBe(false);
           if (action === 'resetFail') {
             await act(async () => reset.reject(offline));
             expect(onBlueprintPending).toHaveBeenLastCalledWith(true);
