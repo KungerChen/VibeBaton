@@ -217,6 +217,51 @@ describe('unified model pickers in the team editor', () => {
   };
   const catalog = { ...BUILTIN_MODEL_CATALOG, models: [sol] };
 
+  test('display resolves ranked ties once per catalog and preserves global fallback', () => {
+    let reads = 0;
+    const models = ['global', 'slow', 'best', 'tie'].map((label, index) => ({
+      ...sol, label, providers: [index ? 'codex_sub' : 'other'],
+      get rank() { reads++; return index === 1 ? 9 : 1; },
+    }));
+    const members = Array.from({ length: 12 }, (_, i) => ({
+      id: String(i), perspective: 'UX', provider: i ? 'codex_sub' : 'missing', model: sol.id,
+    }));
+    const team = {
+      roles: Object.fromEntries(members.map(m => [m.id, m.provider])),
+      model_overrides: Object.fromEntries(members.map(m => [m.id, m.provider + ':' + m.model])),
+    };
+    const expected = members.map((_, i) => i ? 'best' : 'global');
+    expect(teamRows(team, { ...catalog, models }, 'en', '').map(row => row.model)).toEqual(expected);
+    expect(panelistRows(members, { ...catalog, models }, 'en', MESSAGES.en.guided.m3).map(row => row.model)).toEqual(expected);
+    expect(reads).toBeLessThanOrEqual(8);
+    expect(teamRows(team, catalog, 'en', '')[1].model).toBe(sol.label);
+  });
+
+  test('both DSH channel selectors update only their own seat', async () => {
+    const { doc, render } = launchDom();
+    const providers = ['dsh_deepseek', 'dsh_opencode'];
+    const [provider, next] = providers;
+    let reads = 0;
+    const models = [sol.id, 'another'].map(id => ({ ...sol, id, providers, get rank() { reads++; return 1; } }));
+    const onLineupChange = vi.fn(), onPanelistsChange = vi.fn();
+    const panelists = [{ id: 'ux_copy', perspective: 'UX', provider, model: sol.id }];
+    await render(createElement(GuidedLaunchBar, props({
+      mode: 'panel', panelFailure: null, providers, panelists, onPanelistsChange, onLineupChange,
+      lineup: { ...lineup, roles: { planner: provider }, model_overrides: { planner: provider + ':' + sol.id } },
+      recommendation: { ...recommendation, panelists }, catalog: { ...catalog, models },
+    })));
+    const channels = collectElements(doc.body, el => el.tagName === 'SELECT' && propsOf(el).value === provider);
+    expect(channels).toHaveLength(2);
+    expect(reads).toBe(2);
+    const select = (el: TestElement) => (propsOf(el).onChange as (event: object) => void)({ currentTarget: { value: next } });
+    select(channels[0]);
+    expect(onLineupChange).toHaveBeenCalledWith(expect.objectContaining({ roles: { planner: next } }));
+    expect(onPanelistsChange).not.toHaveBeenCalled();
+    select(channels[1]);
+    expect(onPanelistsChange).toHaveBeenCalledWith([expect.objectContaining({ id: 'ux_copy', provider: next })]);
+    expect(onLineupChange).toHaveBeenCalledTimes(1);
+  });
+
   test('role and specialist pickers carry auto, custom, channel windows, effort, +fast and disabled reasons', () => {
     const spy = vi.spyOn(modelPickerModule, 'ModelPicker');
     try {
@@ -239,12 +284,11 @@ describe('unified model pickers in the team editor', () => {
       expect(role.getOptionDisabledReason?.({ id: 'x', label: 'x', provider: 'claude_sub', model: 'x' })).toBeNull();
 
       spy.mockClear();
+      const panelists = [{ id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'custom-unknown@high' }];
       renderToStaticMarkup(createElement(GuidedLaunchBar, props({
         lineup: { ...lineup, model_overrides: { planner: 'codex_sub:custom-unknown@high' } },
         mode: 'panel', panelFailure: null, providers: ['codex_sub'],
-        panelists: [{ id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'custom-unknown@high' }],
-        onPanelistsChange: vi.fn(), catalog,
-        recommendation: { ...recommendation, panelists: [{ id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'custom-unknown@high' }] },
+        panelists, onPanelistsChange: vi.fn(), catalog, recommendation: { ...recommendation, panelists },
       })));
       const panelist = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-panelist-'));
       assert(panelist);

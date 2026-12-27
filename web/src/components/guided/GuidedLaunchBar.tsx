@@ -109,13 +109,38 @@ function sizeWord(size: ProjectSize | null, copy: RecommendationCopy): string {
   return size ? copy.sizeWords[size] : copy.sizeWords.medium;
 }
 
-/** One row per role with its tool, model, effort and any sign-in badge. */
-export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overrides'>, catalog: Catalog,
-  locale: Locale, defaultModel: string, unverifiedProviders?: ReadonlySet<string>): TeamRow[] {
-  return Object.entries(lineup.roles).map(([role, provider]) => {
-    const spec = parseRoleSpec(lineup.model_overrides?.[role] ?? '', provider);
-    const entry = modelsForProvider(catalog.models, provider).find((model) => model.id === spec.model)
-      ?? catalog.models.find((model) => model.id === spec.model);
+type Model = Catalog['models'][number];
+
+// Scope the index to one operation. Only resolve ranks for requested IDs and tools.
+function modelLookup(models: Model[]) {
+  const byId = new Map<string, Model[]>();
+  for (const model of models) {
+    const group = byId.get(model.id);
+    if (group) group.push(model);
+    else byId.set(model.id, [model]);
+  }
+  const matches = new Map<string, Map<string, Model | undefined>>();
+  return (provider: string, id: string, display = false) => {
+    const group = byId.get(id);
+    if (!group) return;
+    const tools = matches.get(id) ?? new Map<string, Model | undefined>();
+    if (!tools.has(provider)) {
+      let best: Model | undefined;
+      for (const model of group) {
+        if (model.providers.includes(provider) && (!best || model.rank < best.rank)) best = model;
+      }
+      tools.set(provider, best);
+      matches.set(id, tools);
+    }
+    return tools.get(provider) ?? (display ? group[0] : undefined);
+  };
+}
+
+function displayRow(catalog: Catalog, locale: Locale, defaultModel: string, unverifiedProviders?: ReadonlySet<string>) {
+  const lookup = modelLookup(catalog.models);
+  return (role: string, roleLabel: string, provider: string, raw: string): TeamRow => {
+    const spec = parseRoleSpec(raw, provider);
+    const entry = lookup(provider, spec.model, true);
     const effort = spec.effort
       ? effortDisplayName(spec.effort,
         effortOptionsFor(entry, provider, catalog.efforts).find((option) => option.id === spec.effort)?.label
@@ -124,23 +149,29 @@ export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overri
     const speed = spec.speed === FAST_SPEED ? MESSAGES[locale].guided.setup.speedFast : spec.speed;
     return {
       role,
-      roleLabel: translateRole(role, locale),
+      roleLabel,
       tool: formatProviderDisplay(provider),
       model: spec.model ? entry?.label ?? spec.model : defaultModel,
       effort: effort && speed ? `${effort} · ${speed}` : effort,
       ...(unverifiedProviders?.has(provider) ? { authUnverified: true as const } : {}),
     };
-  });
+  };
+}
+
+/** One row per role with its tool, model, effort and any sign-in badge. */
+export function teamRows(lineup: Pick<RecommendedLineup, 'roles' | 'model_overrides'>, catalog: Catalog,
+  locale: Locale, defaultModel: string, unverifiedProviders?: ReadonlySet<string>): TeamRow[] {
+  const row = displayRow(catalog, locale, defaultModel, unverifiedProviders);
+  return Object.entries(lineup.roles).map(([role, provider]) =>
+    row(role, translateRole(role, locale), provider, lineup.model_overrides?.[role] ?? ''));
 }
 
 /** One row per panel specialist: the perspective (the shipped ones translated), tool, model and effort as display names. */
 export function panelistRows(panelists: readonly PanelSpecialist[], catalog: Catalog, locale: Locale,
   copy: GuidedM3Messages, unverifiedProviders?: ReadonlySet<string>): TeamRow[] {
-  return panelists.map((member) => ({
-    ...teamRows({ roles: { [member.id]: member.provider }, model_overrides: { [member.id]: `${member.provider}:${member.model}` } },
-      catalog, locale, copy.lineup.defaultModel, unverifiedProviders)[0],
-    roleLabel: copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective,
-  }));
+  const row = displayRow(catalog, locale, copy.lineup.defaultModel, unverifiedProviders);
+  return panelists.map(({ id, perspective, provider, model }) =>
+    row(id, copy.recommendation.panelPerspectives[perspective] ?? perspective, provider, `${provider}:${model}`));
 }
 
 /** The cross-review synthesizer as display names: tool, catalog model label and effort. */
@@ -160,6 +191,13 @@ export function panelEffort(allowed: readonly string[], order: readonly string[]
   return known.find((id) => order.indexOf(id) >= middle) ?? known[known.length - 1] ?? '';
 }
 
+function panelSelection(member: PanelSpecialist, provider: string, model: string, wanted: string,
+  entry: Model | undefined, catalog: Catalog): PanelSpecialist {
+  const allowed = effortOptionsFor(entry, provider, catalog.efforts).map(option => option.id);
+  const effort = allowed.includes(wanted) ? wanted : panelEffort(allowed, catalog.efforts.map(option => option.id));
+  return { ...member, provider, model: effort ? `${model}@${effort}` : model };
+}
+
 /**
  * One specialist moved to another tool, model or effort. A tool that does not offer the current model takes
  * its first one; an effort the new choice does not take is replaced by the panel's rule.
@@ -170,16 +208,13 @@ export function assignPanelist(panelists: readonly PanelSpecialist[], id: string
     if (member.id !== id) return member;
     const current = parseRoleSpec(`${member.provider}:${member.model}`, member.provider);
     const provider = change.provider ?? member.provider;
-    const models = modelsForProvider(catalog.models, provider);
-    const model = change.model ?? (
-      change.provider !== undefined && !models.some((entry) => entry.id === current.model)
-        ? models[0]?.id ?? ''
-        : current.model
-    );
-    const allowed = effortOptionsFor(models.find((entry) => entry.id === model), provider, catalog.efforts).map((option) => option.id);
-    const wanted = change.effort ?? current.effort;
-    const effort = allowed.includes(wanted) ? wanted : panelEffort(allowed, catalog.efforts.map((option) => option.id));
-    return { ...member, provider, model: effort ? `${model}@${effort}` : model };
+    let model = change.model ?? current.model;
+    let entry = modelLookup(catalog.models)(provider, model);
+    if (change.provider !== undefined && change.model === undefined && !entry) {
+      entry = modelsForProvider(catalog.models, provider)[0];
+      model = entry?.id ?? '';
+    }
+    return panelSelection(member, provider, model, change.effort ?? current.effort, entry, catalog);
   });
 }
 
@@ -192,16 +227,17 @@ export function panelistsShareOneModel(panelists: readonly PanelSpecialist[]): b
 export function applySavedPanelists(saved: readonly PanelSpecialist[] | null | undefined,
   template: readonly PanelSpecialist[] | null | undefined, providers: readonly string[], catalog: Catalog): PanelSpecialist[] | null {
   if (!saved?.length || !template?.length || saved.length !== template.length) return null;
+  const lookup = modelLookup(catalog.models);
   const savedById = new Map(saved.map((member) => [member.id, member]));
   const result: PanelSpecialist[] = [];
   for (const member of template) {
     const choice = savedById.get(member.id);
     if (!choice || !providers.includes(choice.provider)) return null;
     const parsed = parseRoleSpec(`${choice.provider}:${choice.model}`, choice.provider);
-    if (!modelsForProvider(catalog.models, choice.provider).some((model) => model.id === parsed.model)) return null;
-    result.push(assignPanelist([member], member.id, {
-      provider: choice.provider, model: parsed.model, effort: parsed.effort || undefined,
-    }, catalog)[0]);
+    const entry = lookup(choice.provider, parsed.model);
+    if (!entry) return null;
+    const current = parseRoleSpec(`${member.provider}:${member.model}`, member.provider);
+    result.push(panelSelection(member, choice.provider, parsed.model, parsed.effort || current.effort, entry, catalog));
   }
   return panelistsShareOneModel(result) ? null : result;
 }
@@ -1284,10 +1320,12 @@ export function GuidedLaunchBar({
   }, [mode, selection, locked, dispatchCrossReview]);
   useLayoutEffect(() => () => dispatchCrossReview?.({ type: 'lineupChanged' }), [dispatchCrossReview]);
 
-  // A specialist needs a named model, so only tools the catalog lists models for can be chosen.
-  const panelChoices = [...new Set([...providers, ...specialists.map((member) => member.provider)])]
-    .filter((choice) => modelsForProvider(catalog.models, choice).length > 0);
-  const groupedPanelChoices = groupProvidersForSelect(panelChoices);
+  const available = new Set<string>();
+  if (mode === 'panel' && specialists.length && onPanelistsChange) {
+    for (const model of catalog.models) for (const tool of model.providers) available.add(tool);
+  }
+  const groupedPanelChoices = groupProvidersForSelect([...new Set([...providers, ...specialists.map(m => m.provider)])]
+    .filter(provider => available.has(provider)));
   const thisRunOnly = <span className="guided-launch-bar__scope">{copy.launch.thisRunOnly}</span>;
   // A replan or the legacy interactive default does not use the project policy, so it gets no project-default badge.
   const policyScope = approvalOverride !== undefined ? thisRunOnly
@@ -1312,8 +1350,29 @@ export function GuidedLaunchBar({
     ...(subscriptionLock === undefined ? {} : { subscriptionOnly: subscriptionLock }),
   };
 
-  function modelOptionsFor(provider: string, models: ReturnType<typeof modelsForProvider>,
-    parsed: ReturnType<typeof parseRoleSpec>): ModelPickerOption[] {
+  const ranked = new Map<string, Model[]>();
+  function editorRow(id: string, provider: string, label: string, raw: string, panelChange?: GuidedLaunchBarProps['onPanelistsChange']) {
+    const parsed = parseRoleSpec(raw, provider);
+    const models = ranked.get(provider) ?? modelsForProvider(catalog.models, provider);
+    ranked.set(provider, models);
+    const selected = models.find(model => model.id === parsed.model);
+    const waiting = !selected && upgradedModels.current.has(`${provider}:${parsed.model}`);
+    const efforts = waiting ? [] : effortOptionsFor(selected, provider, catalog.efforts);
+    const grouped = panelChange ? groupedPanelChoices : groupedChoices;
+    const field = `${modelFieldId}-${panelChange ? 'panelist' : 'role'}-${id}`;
+    const change = (next: Parameters<typeof assignPanelist>[2]) => panelChange?.(assignPanelist(specialists, id, next, catalog));
+    const setProvider = (value: string) => panelChange ? change({ provider: value })
+      : onLineupChange(assignRoleProvider(lineup, id, value, catalog));
+    const setRole = (model: string, effort: string, speed: string) =>
+      onLineupChange(assignRoleModelSpec(lineup, id, provider, model, effort, speed));
+    function setModel(value: string) {
+      if (value === parsed.model) return;
+      if (panelChange) return change({ model: value });
+      const next = models.find(model => model.id === value);
+      const effort = coerceEffort(parsed.effort, effortOptionsFor(next, provider, catalog.efforts),
+        next?.provider_defaults?.[provider] ?? next?.default_effort ?? '');
+      setRole(value, effort, offersFastSpeed(next, provider) ? parsed.speed : '');
+    }
     const options: ModelPickerOption[] = models.map(entry => ({
       id: entry.id, label: entry.label, provider, model: entry.id,
       effort: entry.id === parsed.model && parsed.effort ? parsed.effort : undefined,
@@ -1321,10 +1380,68 @@ export function GuidedLaunchBar({
       contextWindow: entry.provider_context_windows?.[provider] ?? entry.context_window,
       provider_context_windows: entry.provider_context_windows,
     }));
-    return parsed.model && !models.some(entry => entry.id === parsed.model) ? [...options, {
+    if (parsed.model && !selected) options.push({
       id: parsed.model, label: parsed.model, provider, model: parsed.model,
       effort: parsed.effort || undefined, speed: parsed.speed === FAST_SPEED ? FAST_SPEED : undefined,
-    }] : options;
+    });
+    return (
+      <fieldset key={id} disabled={controlsDisabled} className="guided-launch-bar__role" aria-label={label}>
+        <span className="guided-launch-bar__role-name">{label}</span>
+        <label>{copy.lineup.provider}
+          <select className="guided-setup__input" value={grouped.selectedToolValue(provider)}
+            onChange={event => setProvider(grouped.resolveToolSelection(event.currentTarget.value, provider))}>
+            {grouped.toolOptions.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+          </select>
+        </label>
+        {isDshProvider(provider) && grouped.dshChannels.length > 0 ? (
+          <label>{copy.lineup.channel}
+            <select className="guided-setup__input" value={provider} onChange={event => setProvider(event.currentTarget.value)}>
+              {grouped.dshChannels.map(channel => (
+                <option key={channel} value={channel}>{formatDshChannelLabel(channel, locale)}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <div className="guided-launch-bar__field">
+          <label htmlFor={field}>{copy.lineup.model}</label>
+          <ModelPicker id={field} className="guided-setup__input" options={options} sortContext={sortContext}
+            value={parsed.model} allowCustom {...(panelChange ? {} : { allowAuto: true, autoLabel: setup.modelGroupLatest })}
+            ariaLabel={`${copy.lineup.model} ${label}`} disabled={controlsDisabled} locale={locale}
+            getOptionDisabledReason={pickerDisabledReason} onChange={setModel} />
+        </div>
+        {!efforts.length && (panelChange ? !waiting : !!selected) ? (
+          <p className="guided-launch-bar__effort-none">{setup.effortUnsupported}</p>
+        ) : (
+          <label>
+            {panelChange ? copy.lineup.effort : (
+              <span>
+                {copy.lineup.effort}
+                {effortSourceFor(selected, provider) === 'default' ? (
+                  <span className="guided-launch-bar__unverified" title={setup.effortUnverifiedTitle}>
+                    {setup.effortUnverified}
+                  </span>
+                ) : null}
+              </span>
+            )}
+            <select className="guided-setup__input" value={parsed.effort} disabled={waiting || (!panelChange && !parsed.model)}
+              onChange={({ currentTarget: { value } }) => panelChange ? change({ effort: value })
+                : setRole(parsed.model, value, parsed.speed)}>
+              {!panelChange && <option value="">—</option>}
+              {(panelChange || parsed.effort) && !efforts.some(option => option.id === parsed.effort)
+                ? <option value={parsed.effort}>{parsed.effort || '—'}</option> : null}
+              {efforts.map(option => <option key={option.id} value={option.id}>{effortDisplayName(option.id, option.label, locale)}</option>)}
+            </select>
+          </label>
+        )}
+        {!panelChange && offersFastSpeed(selected, provider) && parsed.effort ? (
+          <label className="guided-launch-bar__speed" title={setup.speedFastHint}>
+            <span>{setup.speedFast}</span>
+            <Switch checked={parsed.speed === FAST_SPEED} aria-label={setup.speedFast}
+              onCheckedChange={on => setRole(parsed.model, parsed.effort, on ? FAST_SPEED : '')} />
+          </label>
+        ) : null}
+      </fieldset>
+    );
   }
 
   // The card appears once the blueprint is first ready; bring it into view.
@@ -1476,98 +1593,8 @@ export function GuidedLaunchBar({
         <summary>{copy.lineup.open}{thisRunOnly}</summary>
         <p className="guided-launch-bar__drawer-note">{copy.lineup.description}</p>
         {shown !== lineup ? <p className="guided-launch-bar__drawer-note">{copy.lineup.leanNote}</p> : null}
-        {Object.entries(shown.roles).map(([role, provider]) => {
-          const parsed = parseRoleSpec(lineup.model_overrides?.[role] ?? '', provider);
-          const models = modelsForProvider(catalog.models, provider);
-          const selectedModel = models.find((model) => model.id === parsed.model);
-          const awaitingCatalog = !selectedModel && upgradedModels.current.has(`${provider}:${parsed.model}`);
-          const efforts = awaitingCatalog ? [] : effortOptionsFor(selectedModel, provider, catalog.efforts);
-          // A known model whose tool takes no effort shows a note instead of a picker.
-          const noEffort = !!selectedModel && efforts.length === 0;
-          const unverified = effortSourceFor(selectedModel, provider) === 'default';
-          const showDshChannel = isDshProvider(provider) && groupedChoices.dshChannels.length > 0;
-          return (
-            <fieldset key={role} disabled={controlsDisabled} className="guided-launch-bar__role"
-              aria-label={translateRole(role, locale)}>
-              <span className="guided-launch-bar__role-name">{translateRole(role, locale)}</span>
-              <label>{copy.lineup.provider}
-                <select className="guided-setup__input" value={groupedChoices.selectedToolValue(provider)}
-                  onChange={(event) => {
-                    const nextProvider = groupedChoices.resolveToolSelection(event.currentTarget.value, provider);
-                    onLineupChange(assignRoleProvider(lineup, role, nextProvider, catalog));
-                  }}>
-                  {groupedChoices.toolOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                </select>
-              </label>
-              {showDshChannel ? (
-                <label>{copy.lineup.channel}
-                  <select className="guided-setup__input" value={provider}
-                    onChange={(event) => onLineupChange(assignRoleProvider(lineup, role, event.currentTarget.value, catalog))}>
-                    {groupedChoices.dshChannels.map((channel) => (
-                      <option key={channel} value={channel}>{formatDshChannelLabel(channel, locale)}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              <div className="guided-launch-bar__field">
-                <label htmlFor={`${modelFieldId}-role-${role}`}>{copy.lineup.model}</label>
-                <ModelPicker
-                  id={`${modelFieldId}-role-${role}`}
-                  className="guided-setup__input"
-                  options={modelOptionsFor(provider, models, parsed)}
-                  sortContext={sortContext}
-                  value={parsed.model}
-                  allowAuto
-                  autoLabel={setup.modelGroupLatest}
-                  allowCustom
-                  ariaLabel={`${copy.lineup.model} ${translateRole(role, locale)}`}
-                  disabled={controlsDisabled}
-                  locale={locale}
-                  getOptionDisabledReason={pickerDisabledReason}
-                  onChange={(value) => {
-                    if (value === parsed.model) return;
-                    const next = models.find((model) => model.id === value);
-                    const available = effortOptionsFor(next, provider, catalog.efforts);
-                    const effort = coerceEffort(parsed.effort, available,
-                      next?.provider_defaults?.[provider] ?? next?.default_effort ?? '');
-                    const speed = offersFastSpeed(next, provider) ? parsed.speed : '';
-                    onLineupChange(assignRoleModelSpec(lineup, role, provider, value, effort, speed));
-                  }}
-                />
-              </div>
-              {noEffort ? (
-                <p className="guided-launch-bar__effort-none">{setup.effortUnsupported}</p>
-              ) : (
-                <label>
-                  <span>
-                    {copy.lineup.effort}
-                    {unverified ? (
-                      <span className="guided-launch-bar__unverified" title={setup.effortUnverifiedTitle}>
-                        {setup.effortUnverified}
-                      </span>
-                    ) : null}
-                  </span>
-                  <select className="guided-setup__input" value={parsed.effort} disabled={!parsed.model || awaitingCatalog} onChange={(event) =>
-                    onLineupChange(assignRoleModelSpec(lineup, role, provider, parsed.model, event.currentTarget.value,
-                      parsed.speed))}>
-                    <option value="">—</option>
-                    {parsed.effort && !efforts.some((effort) => effort.id === parsed.effort)
-                      ? <option value={parsed.effort}>{parsed.effort}</option> : null}
-                    {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effortDisplayName(effort.id, effort.label, locale)}</option>)}
-                  </select>
-                </label>
-              )}
-              {offersFastSpeed(selectedModel, provider) && parsed.effort ? (
-                <label className="guided-launch-bar__speed" title={setup.speedFastHint}>
-                  <span>{setup.speedFast}</span>
-                  <Switch checked={parsed.speed === FAST_SPEED} aria-label={setup.speedFast}
-                    onCheckedChange={(on) => onLineupChange(assignRoleModelSpec(lineup, role, provider, parsed.model,
-                      parsed.effort, on ? FAST_SPEED : ''))} />
-                </label>
-              ) : null}
-            </fieldset>
-          );
-        })}
+        {Object.entries(shown.roles).map(([role, provider]) =>
+          editorRow(role, provider, translateRole(role, locale), lineup.model_overrides?.[role] ?? ''))}
         {profiles.length ? (
           <div className="guided-launch-bar__saved">
             <label>{setup.savedProfilesTitle}{thisRunOnly}
@@ -1637,70 +1664,9 @@ export function GuidedLaunchBar({
             <details className="guided-launch-bar__drawer guided-launch-bar__panel-editor">
               <summary>{copy.recommendation.panelEdit}{thisRunOnly}</summary>
               <p className="guided-launch-bar__drawer-note">{copy.recommendation.panelEditNote}</p>
-              {specialists.map((member) => {
-                const parsed = parseRoleSpec(`${member.provider}:${member.model}`, member.provider);
-                const models = modelsForProvider(catalog.models, member.provider);
-                const selectedModel = models.find((entry) => entry.id === parsed.model);
-                const awaitingCatalog = !selectedModel && upgradedModels.current.has(`${member.provider}:${parsed.model}`);
-                const efforts = awaitingCatalog ? [] : effortOptionsFor(selectedModel, member.provider, catalog.efforts);
-                const label = copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective;
-                const change = (next: { provider?: string; model?: string; effort?: string }) =>
-                  onPanelistsChange(assignPanelist(specialists, member.id, next, catalog));
-                const showDshChannel = isDshProvider(member.provider) && groupedPanelChoices.dshChannels.length > 0;
-                return (
-                  <fieldset key={member.id} disabled={controlsDisabled} className="guided-launch-bar__role" aria-label={label}>
-                    <span className="guided-launch-bar__role-name">{label}</span>
-                    <label>{copy.lineup.provider}
-                      <select className="guided-setup__input" value={groupedPanelChoices.selectedToolValue(member.provider)}
-                        onChange={(event) => {
-                          const nextProvider = groupedPanelChoices.resolveToolSelection(
-                            event.currentTarget.value, member.provider,
-                          );
-                          change({ provider: nextProvider });
-                        }}>
-                        {groupedPanelChoices.toolOptions.map((opt) => (
-                          <option key={opt.value} value={opt.value}>{opt.label}</option>
-                        ))}
-                      </select>
-                    </label>
-                    {showDshChannel ? (
-                      <label>{copy.lineup.channel}
-                        <select className="guided-setup__input" value={member.provider}
-                          onChange={(event) => change({ provider: event.currentTarget.value })}>
-                          {groupedPanelChoices.dshChannels.map((channel) => (
-                            <option key={channel} value={channel}>{formatDshChannelLabel(channel, locale)}</option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : null}
-                    <div className="guided-launch-bar__field">
-                      <label htmlFor={`${modelFieldId}-panelist-${member.id}`}>{copy.lineup.model}</label>
-                      <ModelPicker
-                        id={`${modelFieldId}-panelist-${member.id}`}
-                        className="guided-setup__input"
-                        options={modelOptionsFor(member.provider, models, parsed)}
-                        sortContext={sortContext}
-                        value={parsed.model}
-                        allowCustom
-                        ariaLabel={`${copy.lineup.model} ${label}`}
-                        disabled={controlsDisabled}
-                        locale={locale}
-                        getOptionDisabledReason={pickerDisabledReason}
-                        onChange={(value) => { if (value !== parsed.model) change({ model: value }); }}
-                      />
-                    </div>
-                    {efforts.length || awaitingCatalog ? (
-                      <label>{copy.lineup.effort}
-                        <select className="guided-setup__input" value={parsed.effort} disabled={awaitingCatalog}
-                          onChange={(event) => change({ effort: event.currentTarget.value })}>
-                          {efforts.some((effort) => effort.id === parsed.effort) ? null : <option value={parsed.effort}>{parsed.effort || '—'}</option>}
-                          {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effortDisplayName(effort.id, effort.label, locale)}</option>)}
-                        </select>
-                      </label>
-                    ) : <p className="guided-launch-bar__effort-none">{setup.effortUnsupported}</p>}
-                  </fieldset>
-                );
-              })}
+              {specialists.map(({ id, provider, perspective, model }) =>
+                editorRow(id, provider, copy.recommendation.panelPerspectives[perspective] ?? perspective,
+                  `${provider}:${model}`, onPanelistsChange))}
               {panelists ? (
                 <>
                   <p role="status" className="guided-launch-bar__panel-hint">{copy.recommendation.panelSaveReminder}</p>
