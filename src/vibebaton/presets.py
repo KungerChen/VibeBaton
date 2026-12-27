@@ -71,32 +71,31 @@ def presets_dir() -> Path:
     return Path.cwd() / "presets"
 
 
+def summarize_preset(graph: WorkflowGraph, path: Path) -> PresetSummary:
+    """Build a ``PresetSummary`` from an already-loaded ``WorkflowGraph``."""
+    return PresetSummary(
+        id=graph.id,
+        name=graph.name,
+        difficulty=graph.difficulty,
+        description=graph.description,
+        recommended_for=graph.recommended_for,
+        path=str(path),
+        node_count=len(graph.nodes),
+        edge_count=len(graph.edges),
+        category=graph.category if graph.category is not None else _default_category(graph),
+        required_providers=(
+            graph.required_providers
+            if graph.required_providers is not None
+            else _providers_from_nodes(graph)
+        ),
+        cost_tier=graph.cost_tier if graph.cost_tier is not None else "medium",
+        inspired_by=graph.inspired_by,
+    )
+
+
 def list_presets(directory: str | Path | None = None) -> list[PresetSummary]:
     """Summarize every ``*.baton.json`` preset, sorted by filename."""
-    summaries: list[PresetSummary] = []
-    for path in _preset_paths(directory):
-        graph = _load_graph(path)
-        summaries.append(
-            PresetSummary(
-                id=graph.id,
-                name=graph.name,
-                difficulty=graph.difficulty,
-                description=graph.description,
-                recommended_for=graph.recommended_for,
-                path=str(path),
-                node_count=len(graph.nodes),
-                edge_count=len(graph.edges),
-                category=graph.category if graph.category is not None else _default_category(graph),
-                required_providers=(
-                    graph.required_providers
-                    if graph.required_providers is not None
-                    else _providers_from_nodes(graph)
-                ),
-                cost_tier=graph.cost_tier if graph.cost_tier is not None else "medium",
-                inspired_by=graph.inspired_by,
-            )
-        )
-    return summaries
+    return [summarize_preset(_load_graph(path), path) for path in _preset_paths(directory)]
 
 
 def _validate_preset_in_directory(candidate: Path, directory: str | Path) -> Path:
