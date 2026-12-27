@@ -5951,13 +5951,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_workspace_worktree_presets(self) -> None:
         with self.server.config_lock:
-            payload = _worktree_presets_payload(
-                self.server.repo_path,
-                self.server.loader.path,
-                self.server.loader.current.worktree,
-                self.server.workspace_generation,
-            )
-        self._send_json(200, payload)
+            repo, path = self.server.repo_path, self.server.loader.path
+            settings = deepcopy(self.server.loader.current.worktree)
+            generation = self.server.workspace_generation
+        self._send_json(200, _worktree_presets_payload(repo, path, settings, generation))
 
     def _put_workspace_worktree_presets(self) -> None:
         payload = self._read_json_body()

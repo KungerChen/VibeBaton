@@ -1,7 +1,7 @@
 import { act, createElement, StrictMode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, type BatonApiClient } from '../../api/client';
+import { ApiError, type BatonApiClient, type WorktreePresetsResponse } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -855,16 +855,13 @@ describe('GuidedSetupStep interactions', () => {
     const install = deferred<CliInstallResult>();
     api.installCli.mockReturnValue(install.promise);
     const screen = await mountSetup(api);
-    const card = dshCard(screen);
-    await screen.click(screen.button('Install', card));
-    let dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    const { card, dialog } = await openInstall(screen);
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
     expect(api.installCli).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.cancel, dialog));
     expect(api.installCli).not.toHaveBeenCalled();
-    await screen.click(screen.button('Install', card));
-    dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
-    const confirm = screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog);
+    const reopened = await openInstall(screen);
+    const confirm = screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, reopened.dialog);
     const onConfirm = propsOf(confirm).onClick as (event: object) => void;
     await act(async () => { onConfirm({}); onConfirm({}); });
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
@@ -1100,8 +1097,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toBe('noreferrer');
     expect(link.textContent).toBe('Download Node.js');
-    await screen.click(screen.button('Install Node.js', card));
-    const dialog = card.find('*', (node) => node.getAttribute('role') === 'dialog')!;
+    const { dialog } = await openInstall(screen, { label: 'Install Node.js' });
     expect(dialog.find('*', (node) => node.tagName === 'H2')!.textContent).toBe('Install Node.js');
     expect(dialog.textContent).toContain(MESSAGES.en.guided.setup.prereqInstallNote);
     expect(dialog.textContent).toContain('winget install --id OpenJS.NodeJS.LTS');
@@ -1118,8 +1114,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = prereqApi();
     api.installCli.mockResolvedValue({ id: 'node', ok: false, command: NODE_INSTALL, returncode: 1, output: 'winget failed' });
     const screen = await mountSetup(api);
-    const { card, dialog } = await openInstall(screen, { label: 'Install Node.js' });
-    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
+    const { card, dialog } = await openInstall(screen, { label: 'Install Node.js', confirm: true });
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.failed);
     expect(dialog.textContent).toContain('winget failed');
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
@@ -1131,9 +1126,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = prereqApi();
     const screen = await mountSetup(api);
     api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
-    const card = dshCard(screen);
-    await screen.click(screen.button('Install Node.js', card));
-    await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, card.find('*', (node) => node.getAttribute('role') === 'dialog')!));
+    const { card } = await openInstall(screen, { label: 'Install Node.js', confirm: true });
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(screen.container.textContent).toContain('Scan unavailable');
     expect(card.textContent).not.toContain('Installed, restart Studio to use it');
@@ -1481,18 +1474,23 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
   });
 
-  test('a scan from the previous workspace cannot overwrite the new workspace scan', async () => {
+  async function selectDuringScan(target: WorkspaceInfo, next: CliRegistryScanResponse) {
     const api = setupApi(['installed_unauthenticated', 'missing']);
     const selection = deferred<WorkspaceInfo>();
     api.selectWorkspace.mockReturnValueOnce(selection.promise);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await typePath(screen, '/next');
+    if (target.path !== repo.path) await typePath(screen, target.path);
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
     const oldScan = deferred<CliRegistryScanResponse>();
-    api.scanCliRegistry.mockReturnValueOnce(oldScan.promise).mockResolvedValueOnce(scanResponse(['missing', 'missing']));
+    api.scanCliRegistry.mockReturnValueOnce(oldScan.promise).mockResolvedValueOnce(next);
     await act(async () => screen.focus());
-    await act(async () => { selection.resolve({ ...repo, path: '/next' }); });
+    await act(async () => { selection.resolve(target); });
+    return { api, screen, oldScan };
+  }
+
+  test('a scan from the previous workspace cannot overwrite the new workspace scan', async () => {
+    const { api, screen, oldScan } = await selectDuringScan({ ...repo, path: '/next' }, scanResponse(['missing', 'missing']));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
     await act(async () => { oldScan.resolve(scanResponse(['ready', 'missing'])); });
     expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
@@ -1500,16 +1498,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('reselecting the same path starts a fresh scan after invalidating the old one', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
-    const selection = deferred<WorkspaceInfo>();
-    api.selectWorkspace.mockReturnValueOnce(selection.promise);
-    const screen = await mountSetup(api);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
-    const oldScan = deferred<CliRegistryScanResponse>();
-    api.scanCliRegistry.mockReturnValueOnce(oldScan.promise).mockResolvedValueOnce(scanResponse(['missing', 'ready']));
-    await act(async () => screen.focus());
-    await act(async () => { selection.resolve(repo); });
+    const { api, screen, oldScan } = await selectDuringScan(repo, scanResponse(['missing', 'ready']));
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
     expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
     await act(async () => { oldScan.resolve(scanResponse(['missing', 'missing'])); });
@@ -1720,8 +1709,9 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       ok: true, fetched: true, skipped_fresh: false, added_count: 0, error: null,
       catalog: { ...BUILTIN_MODEL_CATALOG, cache: {} },
     }));
-    const api = { ...setupApi(['ready', 'ready']), getModelCatalog, syncModelCatalog };
+    const api = { ...setupApi(['ready', 'ready']), getModelCatalog, syncModelCatalog, getWorktreePresets: vi.fn() };
     const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
+    expect(api.getWorktreePresets).not.toHaveBeenCalled();
     expect(syncModelCatalog).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.setup.syncModels));
     expect(syncModelCatalog).toHaveBeenCalledWith(true);
@@ -1791,23 +1781,34 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(reports.at(-1)?.checking).toBe(false);
     const reportsBefore = reports.length;
 
-    await screen.rerender({
+    const freshProps = () => ({
       initialRoles: { ...sixRoles },
       initialModelOverrides: { tactical_planner: 'claude_sub:claude-opus-5-5@medium' },
       onFirstUseRead: vi.fn(),
     });
-    await screen.rerender({
-      locale: 'zh',
-      initialRoles: { ...sixRoles },
-      initialModelOverrides: { tactical_planner: 'claude_sub:claude-opus-5-5@medium' },
-      onFirstUseRead: vi.fn(),
-    });
+    await screen.rerender(freshProps());
+    await screen.rerender({ locale: 'zh', ...freshProps() });
 
     expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(1);
     expect(api.getCliRegistry).toHaveBeenCalledTimes(1);
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
     expect(reports.slice(reportsBefore).every((report) => !report.checking)).toBe(true);
     await screen.unmount();
+  });
+
+  test('preset discovery does not hold the first scan or a workspace switch', async () => {
+    const gate = deferred<null>();
+    const api = { ...setupApi(['ready', 'ready']), getWorktreePresets: vi.fn().mockReturnValue(gate.promise) };
+    const screen = await mountSetup(api);
+    expect(api.scanCliRegistry).toHaveBeenCalledWith(repo.path);
+    await typePath(screen, '/next');
+    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+    expect(api.getWorktreePresets).toHaveBeenCalledTimes(2);
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.folderSelected);
+    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+    expect(api.getWorktreePresets).toHaveBeenCalledTimes(3);
+    await screen.unmount();
+    gate.resolve(null);
   });
 
   test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
@@ -1833,12 +1834,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     await screen.unmount();
 
     const rolesGate = deferred<{ providers: Record<string, unknown> }>();
-    const presetsGate = deferred<{
-      workspace: { path: string; generation: number };
-      shared_dirs: string[];
-      copy_files: string[];
-      candidates: { shared_dirs: string[]; copy_files: string[] };
-    }>();
+    const presetsGate = deferred<Pick<WorktreePresetsResponse, 'workspace' | 'shared_dirs' | 'copy_files' | 'candidates'>>();
     const api2 = {
       ...setupApi(['ready', 'ready']),
       getRoles: vi.fn()

@@ -76,18 +76,22 @@ function setup() {
     assert(match, 'Expected a visible settings control');
     return match;
   }
+  const budgetOption = (profileKey: 'eco' | 'balanced' | 'max_quality') => find((element) =>
+    element.attributes.role === 'radio'
+    && element.textContent.includes(MESSAGES.en.budgetProfile.options[profileKey].label));
+  const signOff = () => find((element) => element.tagName === 'INPUT' && propsOf(element).value === 'milestone_signoff');
+  const change = (element: TestElement, currentTarget: object) => act(async () => {
+    (propsOf(element).onChange as (event: unknown) => void)({ currentTarget });
+  });
   const refreshPending = () => {
-    config.mockImplementation(() => new Promise(() => {}));
-    catalogs.mockImplementation(() => new Promise(() => {}));
-    lineups.mockImplementation(() => new Promise(() => {}));
-    prices.mockImplementation(() => new Promise(() => {}));
+    for (const read of [config, catalogs, lineups, prices]) read.mockReturnValue(new Promise<never>(() => {}));
   };
   // Saved lineups and model pricing live on the roles page; pricing opens as a dialog there, loaded on first use.
   const openPricing = async () => {
     await act(async () => (propsOf(find((element) => 'data-open-pricing' in element.attributes)).onClick as () => void)());
     await act(async () => { await vi.dynamicImportSettled(); });
   };
-  return { client, config, catalogs, lineups, prices, container, find, render, refreshPending, openPricing };
+  return { client, config, catalogs, lineups, prices, container, find, render, budgetOption, signOff, change, refreshPending, openPricing };
 }
 
 test('opening Preferences warms all four resources and Project paints from cache while refresh is pending', async () => {
@@ -98,10 +102,7 @@ test('opening Preferences warms all four resources and Project paints from cache
   }
   fixture.refreshPending();
   await fixture.render('workflow');
-  const budgetOption = (profileKey: 'eco' | 'balanced' | 'max_quality') => fixture.find((element) =>
-    element.attributes.role === 'radio'
-    && element.textContent.includes(MESSAGES.en.budgetProfile.options[profileKey].label));
-  budgetOption('balanced');
+  fixture.budgetOption('balanced');
   const policyStatus = fixture.find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
   expect(policyStatus.textContent).toContain(MESSAGES.en.approvalPolicy.presets.smart_guard);
   await fixture.render('workflow');
@@ -119,7 +120,7 @@ test('opening Preferences warms all four resources and Project paints from cache
 });
 
 test('saved budget, limits, role, lineup and pricing are rendered on reopen before the server can answer', async () => {
-  const { client, config, find, container, render, refreshPending, openPricing } = setup();
+  const { client, config, find, container, render, budgetOption, change, refreshPending, openPricing } = setup();
   vi.spyOn(client, 'setBudgetProfile').mockResolvedValue({ budget_profile: 'eco', model_catalog: [] });
   vi.spyOn(client, 'updateRunLimits').mockResolvedValue({ config_path: initial.config_path, limits: { ...initial.limits!, max_invocations: 27 } });
   vi.spyOn(client, 'updateRole').mockResolvedValue({ provider: 'codex_sub', model: 'saved-role-model', fallback: [] });
@@ -139,13 +140,8 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   });
   const button = (label: string) => find((element) => element.tagName === 'BUTTON' && element.textContent === label);
   const submission = { preventDefault() {} };
-  const budgetOption = (profileKey: 'eco' | 'balanced' | 'max_quality') => find((element) =>
-    element.attributes.role === 'radio'
-    && element.textContent.includes(MESSAGES.en.budgetProfile.options[profileKey].label));
   await trigger(budgetOption('eco'), 'onClick');
-  await trigger(find((element) => element.attributes['data-limit-field'] === 'max_invocations'), 'onChange', {
-    currentTarget: { value: '27' },
-  });
+  await change(find((element) => element.attributes['data-limit-field'] === 'max_invocations'), { value: '27' });
   await trigger(find((element) => 'data-run-limits' in element.attributes), 'onSubmit', submission);
   await act(async () => deliverOldConfig(initial));
   expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
@@ -187,7 +183,7 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
 });
 
 test('saving the approval policy posts the gates and retains the saved policy after a stale refresh and reopen', async () => {
-  const { client, config, find, render, refreshPending } = setup();
+  const { client, config, find, render, signOff, change, refreshPending } = setup();
   const copy = MESSAGES.en.approvalPolicy;
   const saved: RolesConfigUpdateResult = {
     policies: { approval_policy: { gates: ['milestone_amendment', 'milestone_signoff', 'final_merge'], preset: 'custom' } },
@@ -202,11 +198,8 @@ test('saving the approval policy posts the gates and retains the saved policy af
   config.mockImplementationOnce(() => new Promise((resolve) => { deliverOldConfig = resolve; }));
   await render('workflow');
 
-  const signOff = () => find((element) => element.tagName === 'INPUT' && propsOf(element).value === 'milestone_signoff');
   expect(propsOf(signOff()).checked).toBe(false);
-  await act(async () => {
-    (propsOf(signOff()).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
-  });
+  await change(signOff(), { checked: true });
   expect(fetch.mock.calls.filter(([url]) => url === '/api/config/roles')).toEqual([['/api/config/roles', expect.objectContaining({
     method: 'POST',
     body: JSON.stringify({ policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] } }),
@@ -239,7 +232,7 @@ test('a workspace change discards late responses from the previous project for t
 });
 
 test('revalidating a cached form in another workspace drops the old project edits', async () => {
-  const { config, find, render } = setup();
+  const { config, find, render, signOff, change } = setup();
   const alpha = { ...initial, workspace: { path: '/alpha', generation: 1 } };
   const beta = { ...initial, workspace: { path: '/beta', generation: 2 } };
   config.mockResolvedValue(alpha);
@@ -249,35 +242,31 @@ test('revalidating a cached form in another workspace drops the old project edit
   config.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
   await render('workflow');
   const limit = () => find((element) => element.attributes['data-limit-field'] === 'max_invocations');
-  const gate = () => find((element) => element.tagName === 'INPUT' && propsOf(element).value === 'milestone_signoff');
   const effort = () => find((element) => element.tagName === 'SELECT' && propsOf(element).name === 'effort');
-  const trigger = (element: TestElement, currentTarget: object) => act(async () => {
-    (propsOf(element).onChange as (event: unknown) => void)({ currentTarget });
-  });
 
-  await trigger(limit(), { value: '31' });
+  await change(limit(), { value: '31' });
   // Arrowing through the policy leaves the choice waiting; a mouse or space press would have saved it already.
   const policy = find((element) => element.hasAttribute('data-approval-policy'));
   (propsOf(policy).onKeyDownCapture as (event: object) => void)({ key: 'ArrowDown' });
-  await trigger(gate(), { checked: true });
+  await change(signOff(), { checked: true });
   expect(propsOf(limit()).value).toBe('31');
-  expect(propsOf(gate()).checked).toBe(true);
+  expect(propsOf(signOff()).checked).toBe(true);
 
   await act(async () => finishRead(beta));
   expect(propsOf(limit()).value).toBe('10');
-  expect(propsOf(gate()).checked).toBe(false);
+  expect(propsOf(signOff()).checked).toBe(false);
 
   await render('preferences');
   config.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
   await render('workflow');
-  await trigger(effort(), { value: 'high' });
+  await change(effort(), { value: 'high' });
   expect(propsOf(effort()).value).toBe('high');
   await act(async () => finishRead(alpha));
   expect(propsOf(effort()).value).toBe('');
 });
 
 test('the first pricing paint bounds price rows while scrolling and search reach the entire catalog', async () => {
-  const { container, find, prices, render, openPricing } = setup();
+  const { container, find, prices, render, change, openPricing } = setup();
   const models = Array.from({ length: 200 }, (_, index) => ({
     ...pricing.models[0], model: 'fixture-model-' + String(index).padStart(3, '0'),
   }));
@@ -295,10 +284,6 @@ test('the first pricing paint bounds price rows while scrolling and search reach
   expect(rows().at(-1)!.textContent).toBe('fixture-model-199');
 
   const search = find((element) => propsOf(element).type === 'search' && !element.hasAttribute('data-settings-search'));
-  await act(async () => {
-    (propsOf(search).onChange as (event: { currentTarget: { value: string } }) => void)({
-      currentTarget: { value: 'fixture-model-199' },
-    });
-  });
+  await change(search, { value: 'fixture-model-199' });
   expect(rows().map((element) => element.textContent)).toEqual(['fixture-model-199']);
 });
