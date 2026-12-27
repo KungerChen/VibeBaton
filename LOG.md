@@ -8996,3 +8996,9 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`9266df13`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,479/4,479 passed**（24.75s）、`vite build` 9.22s 0 警告。
   - Python 双平台独立全量（`696e21ce`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 20 Windows，**5,299 passed / 0 failed / 7 skipped**，耗时再刷新低至 **107.4s**，累计较第 18 波提速 **244.4s / -69.5%**；回执 `696e21ce1ebf-ba1e52c53faa`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +10、无超 1,500 行新文件）。
+
+## 20261226-190607-studio-ux-01
+
+- 2026-12-26 19:06 PST。在独立工作树 `VibeBaton-wt-ux-1226`、分支 `ux/studio-1226` 从 `44ada61a` 开始。用户授权直接探索并持续实施体验和流畅度优化，保留原有能力。主工作区与其他运行独立。
+- 本轮先处理签收变更浏览、批注定位和稀疏分组。范围及验证见 [RFC](docs/RFC_STUDIO_UX_01.md)。本地证据目录 `D:\Projects\VibeBaton-ux-evidence-1226` 的 `base-diff.json` 是合成样本、Chrome 无头浏览器、生产模式 React 的隔离组件实测。2,000 文件加 20,000 行样本开合另一文件中位 170.2 ms，10,000 文件与 10,000 任务一对一分组中位 1,589.4 ms。前者包含布局，后者只计函数。
+- 状态为进行中。已核对启动配置、独立分支、经验库、计划图与 RFC，接下来执行自举、验收门禁和浏览器复测。保留最初基线与本地提交，未合入、推送或重启。
