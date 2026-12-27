@@ -1201,14 +1201,21 @@ def derive_in_flight_review(events: list[dict[str, Any]]) -> dict[str, Any] | No
 
 
 def _decision_inbox_items(
-    store: StateStore, base: dict[str, Any], decisions: list[RunDecision],
+    store: StateStore,
+    base: dict[str, Any],
+    decisions: list[RunDecision],
+    *,
+    openings: dict[str, dict[str, Any]] | None = None,
+    policy: Any = ...,
 ) -> list[dict[str, Any]]:
     """One item per open decision, each with its own target and prompt.
 
     The run has a single attention message, and the latest decision overwrites it.
     """
-    openings = store.waiting_decision_payloads(base["run_id"])
-    policy = store.effective_approval_policy(base["run_id"])
+    if openings is None:
+        openings = store.waiting_decision_payloads(base["run_id"])
+    if policy is ...:
+        policy = store.effective_approval_policy(base["run_id"])
     items = []
     for decision in decisions:
         opening = openings.get(decision["decision_id"], {})
@@ -1237,19 +1244,29 @@ def derive_inbox(
     limit: int = 20,
     now: float | None = None,
     events_out: dict[str, list[dict[str, Any]]] | None = None,
+    _batch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """List current attention items from the most recent runs, newest attention first."""
     now_ts = time.time() if now is None else float(now)
+    batch = _batch if _batch is not None else store.get_briefing_batch_data(
+        limit=limit, after_event_id=None, include_inbox=True,
+    )
+    milestones_by_run = batch["milestones_by_run"]
+    tasks_by_run = batch["tasks_by_run"]
+    events_by_run = batch["events_by_run"]
+    open_decisions_by_run = batch["open_decisions_by_run"]
+    waiting_payloads_by_run = batch["waiting_payloads_by_run"]
+    policies_by_run = batch["policies_by_run"]
     items: list[dict[str, Any]] = []
-    for run in store.list_runs(limit=limit):
+    for run in batch["runs"]:
         if run.get("archived_at") is not None:
             continue
         if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
             continue
         run_id = str(run["id"])
-        milestones = store.get_milestones(run_id)
-        tasks = store.get_tasks(run_id)
-        events = store.get_events(run_id, limit=-1)
+        milestones = milestones_by_run.get(run_id, [])
+        tasks = tasks_by_run.get(run_id, [])
+        events = events_by_run.get(run_id, [])
         if events_out is not None:
             events_out[run_id] = events
         run_status = str(run.get("status") or "PENDING")
@@ -1281,8 +1298,14 @@ def derive_inbox(
             "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
             "created_at": created_at,
         }
-        if kind == "waiting_human" and (decisions := store.list_open_decisions(run_id)):
-            pending = _decision_inbox_items(store, item, decisions)
+        if kind == "waiting_human" and (decisions := open_decisions_by_run.get(run_id)):
+            pending = _decision_inbox_items(
+                store,
+                item,
+                decisions,
+                openings=waiting_payloads_by_run.get(run_id),
+                policy=policies_by_run.get(run_id),
+            )
         else:
             pending = [item]
         for entry in pending:
@@ -1444,6 +1467,16 @@ def _plan_lint_warning_count(payload: dict[str, Any]) -> int:
     return 0
 
 
+_BRIEFING_PAYLOAD_KINDS = frozenset((
+    "human_attention_required",
+    "limit_reached",
+    "gate_receipt",
+    "human_decision",
+    "human_resolved",
+    "failure_retried",
+))
+
+
 def derive_briefing(
     store: StateStore,
     cursor: dict[str, Any] | None,
@@ -1470,16 +1503,26 @@ def derive_briefing(
     cursor_runs = cursor.get("runs")
     raw_runs_map = cursor_runs if isinstance(cursor_runs, dict) else {}
 
-    recent_runs = store.list_runs(limit=limit)
-    run_ids = [str(run["id"]) for run in recent_runs]
-    all_events = store.get_events_after(ws_event_id, run_ids=run_ids)
+    prefetched_events = dict(events_by_run) if events_by_run is not None else {}
+    batch = store.get_briefing_batch_data(
+        limit=limit,
+        after_event_id=ws_event_id,
+        include_inbox=inbox is None,
+        skip_full_event_run_ids=tuple(prefetched_events.keys()) if inbox is not None else (),
+    )
+    recent_runs = batch["runs"]
+    all_events = batch["events_after"]
     after_events_by_run: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for event in all_events:
         after_events_by_run[str(event["run_id"])].append(event)
 
-    prefetched_events = dict(events_by_run) if events_by_run is not None else {}
+    for rid, evs in batch["events_by_run"].items():
+        prefetched_events.setdefault(rid, evs)
+
     if inbox is None:
-        resolved_inbox = derive_inbox(store, limit=limit, now=now, events_out=prefetched_events)
+        resolved_inbox = derive_inbox(
+            store, limit=limit, now=now, events_out=prefetched_events, _batch=batch,
+        )
     else:
         resolved_inbox = inbox
     inbox_items = resolved_inbox["items"]
@@ -1541,7 +1584,7 @@ def derive_briefing(
         all_notables: list[dict[str, Any]] = []
         for event in events:
             kind = str(event["kind"])
-            payload = _parse_json_payload(event.get("payload_json"))
+            payload = _parse_json_payload(event.get("payload_json")) if kind in _BRIEFING_PAYLOAD_KINDS else {}
             notable_type: str | None = None
             notable_exit_code: int | None = None
             notable_environment_error: str | None = None
@@ -1904,15 +1947,26 @@ def repair_event_summary(kind: str, data: dict[str, Any]) -> str | None:
 
 
 def _repair_section(
-    store: StateStore, run: dict[str, Any], events: list[dict[str, Any]], tasks: list[dict[str, Any]], lang: str,
+    store: StateStore,
+    run: dict[str, Any],
+    events: list[dict[str, Any]],
+    tasks: list[dict[str, Any]],
+    lang: str,
+    *,
+    repair_states: dict[tuple[str, str], Any] | None = None,
 ) -> list[str]:
     run_id = run["id"]
     rows = []
     nodes = set()
     for event in events:
+        kind = event["kind"]
+        if kind == "repair_authorization" or (
+            kind not in ("role_invoked", "role_completed") and not kind.startswith(("review_", "repair_"))
+        ):
+            continue
         data = _parse_json_payload(event.get("payload_json"))
-        summary = repair_event_summary(event["kind"], data)
-        if not summary or event["kind"] == "repair_authorization":
+        summary = repair_event_summary(kind, data)
+        if not summary:
             continue
         tid, mid = event.get("task_id"), event.get("milestone_id")
         if tid or mid:
@@ -1935,9 +1989,11 @@ def _repair_section(
     lines.append("- " + " · ".join(f"{k}={v}" for k, v in usage["calls"].items() if k != "invocations"))
     index = ReviewEvidence(Path(run["repo_path"]), run_id, events)
     parents = {t["id"]: t["milestone_id"] for t in tasks}
-    repair_states = store.list_repair_states(run_id) if nodes else {}
+    resolved_repair_states = (
+        repair_states if repair_states is not None else (store.list_repair_states(run_id) if nodes else {})
+    )
     for kind, target in sorted(nodes):
-        state = repair_states.get((kind, target))
+        state = resolved_repair_states.get((kind, target))
         if state:
             lines.append(f"- {_inline_code_text(target)} · cycle={state.cycle} · valid_rejects={state.valid_rejects}"
                          f" · {'修复预算' if zh else 'repair budget'} {state.repairs_used}/{state.repair_limit}")
@@ -1970,16 +2026,23 @@ def _with_v1_reject_history(tasks: list[dict[str, Any]], events: list[dict[str, 
     return [{**t, "review_reject_count": rejects.get(t["id"], 0)} for t in tasks]
 
 
-def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> str:
+def generate_battle_report(
+    store: StateStore,
+    run_id: str,
+    lang: str = "en",
+    *,
+    data: dict[str, Any] | None = None,
+) -> str:
     """Compile structured run telemetry into a shareable Markdown battle report."""
-    run = store.get_run(run_id)
-    if not run:
+    report_data = data if data is not None else store.get_battle_report_data(run_id)
+    if not report_data:
         raise ValueError(f"Run '{run_id}' not found")
 
     locale = normalize_report_lang(lang)
-    milestones = store.get_milestones(run_id)
-    tasks = store.get_tasks(run_id)
-    events = store.get_events(run_id, limit=-1)
+    run = report_data["run"]
+    milestones = report_data["milestones"]
+    tasks = report_data["tasks"]
+    events = report_data["events"]
     # Keep the existing metric window while reading the full allocation history.
     recent_events = events[-2000:]
 
@@ -1988,7 +2051,7 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     )
     elapsed_sec = telemetry["elapsed_sec"]
     panel_lines = _panel_section(events, lang=locale)
-    if store.repair_contract(run_id) == Contract.V1:
+    if report_data["repair_contract"] == Contract.V1:
         tasks = _with_v1_reject_history(tasks, events)
 
     total_tasks = len(tasks)
@@ -2067,9 +2130,13 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
         lines.extend(["", heading, "", _localized_summary(str(run["summary"]), locale)])
 
     summary_index = len(lines) - 1 if run.get("summary") else None
-    lines.extend(_repair_section(store, run, events, tasks, locale))
+    lines.extend(_repair_section(store, run, events, tasks, locale, repair_states=report_data["repair_states"]))
     lines.extend(_human_interventions_section(events, lang=locale))
-    lines.extend(_review_separation_inactive_section(store, run_id, lang=locale))
+    lines.extend(
+        _review_separation_inactive_section(
+            store, run_id, lang=locale, review_separation=report_data["review_separation"],
+        )
+    )
     lines.extend(_review_separation_waiver_section(events, lang=locale))
     lines.extend(_known_limitations_section(events, lang=locale))
     lines.extend(_smart_allocation_summary(events, lang=locale))
@@ -2220,9 +2287,17 @@ def _waiver_display_value(value: str, *, lang: str) -> str:
     return text or ("n/a" if lang == "en" else "—")
 
 
-def _review_separation_inactive_section(store: StateStore, run_id: str, *, lang: str) -> list[str]:
+def _review_separation_inactive_section(
+    store: StateStore,
+    run_id: str,
+    *,
+    lang: str,
+    review_separation: tuple[str, Any] | None = None,
+) -> list[str]:
     """Say when the chosen separation policy had no effect on this run, and which models did not count."""
-    policy, snapshot = store.load_review_separation_snapshot(run_id)
+    policy, snapshot = (
+        review_separation if review_separation is not None else store.load_review_separation_snapshot(run_id)
+    )
     if policy == "relaxed" or snapshot.active:
         return []
     zh = lang == "zh"

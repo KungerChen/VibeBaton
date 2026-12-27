@@ -2838,10 +2838,15 @@ def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, A
 _DECISION_BINDING_KEYS = ("purpose", "cycle", "candidate_id", "repair_paths", "repair_paths_digest")
 
 
-def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> list[_OpenDecision]:
+def _open_decision_payloads(
+    store: StateStore,
+    decisions: list[RunDecision],
+    *,
+    waiting_payloads: dict[str, dict[str, Any]] | None = None,
+) -> list[_OpenDecision]:
     if not decisions:
         return []
-    events = store.waiting_decision_payloads(decisions[0]["run_id"])
+    events = waiting_payloads if waiting_payloads is not None else store.waiting_decision_payloads(decisions[0]["run_id"])
     payloads: list[_OpenDecision] = []
     for row in decisions:
         event = events.get(row["decision_id"], {})
@@ -2860,11 +2865,20 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
     return payloads
 
 
-def _run_approval_state(store: StateStore, state: DecisionState | None) -> _RunApprovalState:
+def _run_approval_state(
+    store: StateStore,
+    state: DecisionState | None,
+    *,
+    waiting_payloads: dict[str, dict[str, Any]] | None = None,
+) -> _RunApprovalState:
     policy = state["approval_policy"] if state else None
     return {
         "approval_policy": {key: policy[key] for key in ("gates", "preset", "version")} if policy else None,
-        "open_decisions": _open_decision_payloads(store, state["open_decisions"]) if state else [],
+        "open_decisions": (
+            _open_decision_payloads(store, state["open_decisions"], waiting_payloads=waiting_payloads)
+            if state
+            else []
+        ),
     }
 
 
@@ -4672,8 +4686,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"revoked": removed, **self._snapshot_with_current(snapshot)})
 
     def _get_presets(self) -> None:
-        summaries = presets.list_presets()
-        required = {provider for summary in summaries for provider in summary.required_providers}
+        models = self._catalog_models()
+        entries = []
+        for path in presets.list_preset_paths():
+            graph = presets.load_preset(path, models=models)
+            entries.append((presets.summarize_preset(graph, path), graph))
+        required = {provider for summary, _ in entries for provider in summary.required_providers}
         with self.server.config_lock:
             config = self.server.loader.current
         checks = self.server.provider_checks(config, required)
@@ -4688,10 +4706,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if check["ok"] and configured_keys.issuperset(credentials.PROVIDER_KEY_MAP.get(provider, ()))
         }
 
-        models = self._catalog_models()
         rows = []
-        for summary in summaries:
-            graph = presets.load_preset(summary.path, models=models)
+        for summary, graph in entries:
             validation = validate_graph(graph)
             missing = [provider for provider in summary.required_providers if provider not in ready]
             rows.append(
@@ -6309,13 +6325,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_runs(self, workspace: _RunReadWorkspace) -> None:
         store = workspace.store
-        raw_runs = store.list_runs(limit=20)
-        run_ids = [str(run["id"]) for run in raw_runs]
-        progress = store.get_run_progress_counts(run_ids)
-        decision_states = store.get_decision_states(run_ids)
-        last_activities = store.get_last_activity_timestamps([
-            r for r in raw_runs if r.get("finished_at") is None and r.get("status") not in ("RUNNING", "PLANNING")
-        ])
+        data = store.get_runs_list_data(limit=20)
+        raw_runs = data["runs"]
+        progress = data["progress"]
+        decision_states = data["decision_states"]
+        last_activities = data["last_activities"]
+        waiting_payloads = data["waiting_payloads"]
         items: list[dict[str, Any]] = []
         for run in raw_runs:
             rid = str(run["id"])
@@ -6339,7 +6354,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     "total_tasks": counts["tasks_total"],
                     "passed_milestones": counts["milestones_passed"],
                     "total_milestones": counts["milestones_total"],
-                    **_run_approval_state(store, decision_states.get(rid)),
+                    **_run_approval_state(
+                        store, decision_states.get(rid), waiting_payloads=waiting_payloads.get(rid),
+                    ),
                 }
             )
         self._send_json(200, {"runs": items})
@@ -6364,12 +6381,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_report(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
-        _require_run(store, run_id)
         lang = parse_qs(urlsplit(self.path).query).get("lang", ["en"])[0]
-        self._send_json(
-            200,
-            {"run_id": run_id, "battle_report_markdown": generate_battle_report(store, run_id, lang=lang)},
-        )
+        try:
+            markdown = generate_battle_report(store, run_id, lang=lang)
+        except ValueError as exc:
+            if str(exc) == f"Run '{run_id}' not found":
+                raise _UnknownRun(run_id) from exc
+            raise
+        self._send_json(200, {"run_id": run_id, "battle_report_markdown": markdown})
 
     def _get_run_handoffs(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
