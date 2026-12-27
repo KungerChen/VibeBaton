@@ -2329,3 +2329,32 @@ test('getBriefingRun binds expected_workspace when runWorkspace is set while get
     '/api/briefing',
   ]);
 });
+
+test('subscribeAuthLost notifies on 401 AUTH_REQUIRED and 403 PLAINTEXT_LAN_DISABLED across workspace clones', async () => {
+  const { client } = await localClient(
+    Response.json({ code: 'AUTH_REQUIRED', error: 'Authentication required' }, { status: 401 }),
+    Response.json({ code: 'PLAINTEXT_LAN_DISABLED', error: 'Plaintext disabled' }, { status: 403 }),
+    Response.json({ code: 'OTHER_ERROR', error: 'Other' }, { status: 403 }),
+    Response.json({ code: 'AUTH_REQUIRED', error: 'Session check' }, { status: 401 }),
+    Response.json({ code: 'AUTH_REQUIRED', error: 'After unsubscribe' }, { status: 401 }),
+  );
+  const onAuthLost = vi.fn();
+  const unsubscribe = client.subscribeAuthLost(onAuthLost);
+  const scoped = client.withRunWorkspace({ path: '/repo-a', generation: 1 });
+
+  await expect(scoped.listRuns()).rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
+  expect(onAuthLost).toHaveBeenCalledTimes(1);
+
+  await expect(client.getInboxBriefing()).rejects.toMatchObject({ status: 403, code: 'PLAINTEXT_LAN_DISABLED' });
+  expect(onAuthLost).toHaveBeenCalledTimes(2);
+
+  await expect(client.getInboxBriefing()).rejects.toMatchObject({ status: 403, code: 'OTHER_ERROR' });
+  expect(onAuthLost).toHaveBeenCalledTimes(2);
+
+  await expect(client.getRemoteSession()).rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
+  expect(onAuthLost).toHaveBeenCalledTimes(2);
+
+  unsubscribe();
+  await expect(scoped.listRuns()).rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
+  expect(onAuthLost).toHaveBeenCalledTimes(2);
+});

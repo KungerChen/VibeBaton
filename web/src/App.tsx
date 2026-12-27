@@ -69,6 +69,7 @@ function SettingsContent(props: SettingsCentreProps) {
 const LabHost = lazy(() => import('./components/lab/LabHost').then(({ LabHost }) => ({ default: LabHost })));
 
 const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
+export const REMOTE_AUTH_LOCK_STORAGE_KEY = 'vibebaton.remoteAuthLockedAt';
 
 interface OpenedRunLink {
   runId: string;
@@ -104,6 +105,46 @@ function AppContent() {
   const initialization = useRef<Promise<ApiMode> | null>(null);
   const [mode, setMode] = useState<ApiMode | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
+  const modeRef = useRef<ApiMode | null>(mode);
+  modeRef.current = mode;
+  const authRequiredRef = useRef(authRequired);
+  authRequiredRef.current = authRequired;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const sessionReloadRef = useRef<Promise<void> | null>(null);
+  const reloadSession = useCallback(async () => {
+    if (sessionReloadRef.current) return sessionReloadRef.current;
+    const run = (async () => {
+      const nextMode = await client.init();
+      if (!mountedRef.current) return;
+      const nextAuthRequired = client.authRequired === true;
+      modeRef.current = nextMode;
+      authRequiredRef.current = nextAuthRequired;
+      setMode(nextMode);
+      setAuthRequired(nextAuthRequired);
+    })().finally(() => {
+      if (sessionReloadRef.current === run) sessionReloadRef.current = null;
+    });
+    sessionReloadRef.current = run;
+    return run;
+  }, [client]);
+  const handleAuthLost = useCallback(() => {
+    if (authRequiredRef.current) return;
+    void reloadSession().catch(() => {});
+  }, [reloadSession]);
+  useEffect(() => client.subscribeAuthLost(handleAuthLost), [client, handleAuthLost]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== REMOTE_AUTH_LOCK_STORAGE_KEY || event.newValue === null) return;
+      if (modeRef.current !== 'local' || authRequiredRef.current) return;
+      void reloadSession().catch(() => {});
+    };
+    window.addEventListener?.('storage', onStorage);
+    return () => window.removeEventListener?.('storage', onStorage);
+  }, [reloadSession]);
   // Resizing unmounts the desktop workbench. Keep its pending drafts only within this login.
   const draftRecovery = useMemo(() => new Map<string, BlueprintDraft>(), [client, mode, authRequired]);
   const [blueprintPending, setBlueprintPending] = useState(false);
@@ -395,7 +436,10 @@ function AppContent() {
         void assistantStore.refreshWorkspaceInfo();
       } else push(errorMessage(error), 'err');
     },
-    onStreamError: () => { void assistantStore.refreshWorkspaceInfo(); },
+    onStreamError: () => {
+      void assistantStore.refreshWorkspaceInfo();
+      handleAuthLost();
+    },
     onStreamSnapshot: (snapshot) => {
       if (initialSnapshotHydratedRef.current) return;
       const streamRunId = typeof snapshot.run?.id === 'string' ? snapshot.run.id : null;
@@ -405,7 +449,7 @@ function AppContent() {
       }
       initialSnapshotHydratedRef.current = true;
     },
-  }), [client, runClient, activeRunLink, push]);
+  }), [client, runClient, activeRunLink, push, handleAuthLost]);
   const showRun = useCallback((id: string, follow = false) => {
     if (openingRunLink) return;
     // Restoring a session can select its run in the same render that reports its workspace.
@@ -727,18 +771,17 @@ function AppContent() {
   // Checked at every address: going back can bring up one from before the session was known.
   useEffect(() => { if (mode === 'local' && !authRequired) takeLoginCodeFromUrl('pair'); }, [mode, authRequired, route]);
 
-  const reloadSession = useCallback(async () => {
-    const nextMode = await client.init();
-    setMode(nextMode);
-    setAuthRequired(client.authRequired === true);
-  }, [client]);
-
   const signOutRemote = useCallback(async () => {
     try {
       await client.logoutRemote();
     } catch (error) {
       push(errorMessage(error), 'err');
     } finally {
+      try {
+        window.localStorage?.setItem(REMOTE_AUTH_LOCK_STORAGE_KEY, String(Date.now()));
+      } catch {
+        // Ignore restricted storage errors (e.g. private browsing).
+      }
       await reloadSession().catch(() => {});
     }
   }, [client, push, reloadSession]);

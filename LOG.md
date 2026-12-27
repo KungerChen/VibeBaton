@@ -9266,3 +9266,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - ready48-web.log 为独立启动包构建，Node 依赖与锁一致。按真实输入登记 .studio-build 并校验。launch-probe.py 首次只识别 /assets/，漏掉 ./assets/，扩充路径匹配后 launch-probe-ready48b.json 通过。临时用户目录、全新中文 Git 工作区、独立回环端口，调用实际 launch_studio 及子进程，核对启动证明、首页和 11 个资源，仅关闭自己启动的子进程。未测试真实账号、可见启动窗或业务发车。setup-verify-ready48.json 隔离 Chrome 10 组通过。folder-entry-ready48.json 三次到可编辑 466/482/444 ms，同路径浏览成功只写一次。新包入口 D:\Projects\VibeBaton-wt-ux-ready-1226\VibeBaton-Studio.bat。启动程序根由启动入口决定，打开项目路径本身不会替换前端或服务。
 - 20 结果 2569fa00f，候选 ec0d04b4，4499 项前端、5365 项双平台 Python 通过，跳过 7。setup-cache-race-cold20a.json 的 14 项通过。cli20-audit-formal20.json 另验 19 种并发和 6856 个输入，8 处无效配置或报错差异。模拟探测路径改变时见 3 组旧扫描误写暖缓存，暂缓整合直到补验。21 的 70aea2f6 候选通过 11 组页面交互和 48 项来源校验，recommend-order-early21.json 中旧请求先完成的一例会阻碍更新来源，需跟进。24（run-20261226-214524-95ee65bb5010457eafee4bf8228be549）的 1d51ef44 候选通过 11 组 Git 实测，folder-entry-early24.json 三次 300/316/309 ms。以上候选数据不代表现包。
 - 19（run-20261226-214246-b7c7630fc8fa43cc9508c4bed3e8414e）继续处理失败重试与工具抽屉重复写。25（run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6）处理可选预置的等待和手填配置保护。两期正等待订阅恢复，备用执行者报告沙箱无法启动、没有写入。21 和 24 的独立评审首选失败，备用缺少有效证据。21 仅对原候选换到已有订阅角色重新请求评审，仍遇调用失败，保留完整门禁、原候选和审查材料，未把命令退出成功当作通过。26 预检通过，未发车。后续按各期结果复验并核对整体回归。回退参考合流前 4bec3c27、18 合并前 ea2bb5d8，未改主线。已自测，待用户验收。
+
+## 20261226-220100-opt-wave49-remote-auth-lock-pair-toctou-77s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@9674a72b`，代码提交 `7d507050`..`b6aff5dd`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **远端失权自动锁屏与助手工作区竞态修复（`7d507050`）**：`web/src/api/client.ts` 新增 `subscribeAuthLost`（跨 `withRunWorkspace` 共享）在 `401 AUTH_REQUIRED` / `403 PLAINTEXT_LAN_DISABLED` 时触发通知；`web/src/App.tsx` 将 `reloadSession` 收敛为单飞，接入 `subscribeAuthLost`、`onStreamError` 与 `signOutRemote` 的跨标签 `localStorage`/`storage` 同步，使被吊销、禁用或同设备他标签登出的远端页面即时锁回 `RemoteLoginView`；`assistantStore.ts:setCurrentWorkspace` 递增 `workspaceRead` 并结清 `pendingWorkspaceVerification`，避免切工作区后迟到响应把新工作区置为 `failed`/`offline`。
+  - **配对码 TOCTOU 锁保护与用法时间 UTC 归一（`b6aff5dd`）**：`web_auth.py` 新增 `RemoteAuthDisabledError` 并在 `_lock` 内复核 `_enabled`（`create_pairing_code` 抛错、`exchange_pairing_code` 拒绝兑换），`web_server.py`（+3 行）在 `_post_remote_auth_pair` 映射为 `409 REMOTE_AUTH_DISABLED`；`web_assistant.py:summarize_usage` 改用 `assistant_telemetry._ledger_row_time` 统一按 UTC 解析无时区时间戳，消除本地时区偏移。
+- **验证**：
+  - 前端全量（`7d507050`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,504/4,504 passed**（28.34s，零警告）、`vite build` 8.62s 0 警告。
+  - Python 双平台独立全量（`b6aff5dd`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows 单批，**5,360 passed / 0 failed / 7 skipped**，总耗时首破 80 秒达 **77.9s（1 分 17 秒）**，累计较第 18 波 351.8s 提速 **273.9s / -77.9% / 4.51x**；回执 `b6aff5dd1293-8a85d604e7fa`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +3、`engine.py` +0、无超 1,500 行新文件）。

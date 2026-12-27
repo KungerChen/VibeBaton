@@ -4661,6 +4661,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             base_url = candidates[0]["url"] if candidates else f"http://127.0.0.1:{port}"
         try:
             pairing = self.server.remote_auth.create_pairing_code(base_url)
+        except web_auth.RemoteAuthDisabledError as exc:
+            self._send_json(409, {"error": str(exc), "code": "REMOTE_AUTH_DISABLED"})
+            return
         except ValueError as exc:
             raise _BadRequest(str(exc)) from exc
         self._send_json(200, pairing)
