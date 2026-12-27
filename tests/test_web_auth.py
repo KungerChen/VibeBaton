@@ -808,6 +808,42 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         )
         self.assertEqual(st_other, 401)
 
+    def test_paired_device_cannot_probe_cli_scan_path_or_modify_host_settings(self) -> None:
+        desktop, phone = self._pair_remote_phone()
+
+        st_scan_path, _, body_scan_path = self._raw_http(
+            "POST", "/api/cli-registry/scan", body={"repo_path": str(self.repo)}, headers=phone,
+        )
+        self.assertEqual(st_scan_path, 403, body_scan_path)
+        self.assertEqual(body_scan_path.get("code"), "LOCAL_DESKTOP_ONLY")
+
+        with patch.object(web_server, "_run_cli_registry_scan", return_value=(200, {"clis": []})):
+            st_scan_active, _, body_scan_active = self._raw_http(
+                "POST", "/api/cli-registry/scan", body={}, headers=phone,
+            )
+        self.assertEqual(st_scan_active, 200, body_scan_active)
+
+        st_anth, _, body_anth = self._raw_http(
+            "PUT", "/api/anthropic-workspace", body={"workspace_id": "wrkspc_01AbCdEfGhJkLmNp"}, headers=phone,
+        )
+        self.assertEqual(st_anth, 403, body_anth)
+        self.assertEqual(body_anth.get("code"), "LOCAL_DESKTOP_ONLY")
+
+        st_settings, _, body_settings = self._raw_http(
+            "PUT", "/api/studio-settings", body={"show_console_on_launch": True}, headers=phone,
+        )
+        self.assertEqual(st_settings, 403, body_settings)
+        self.assertEqual(body_settings.get("code"), "LOCAL_DESKTOP_ONLY")
+
+        st_anth_ok, _, _ = self._raw_http(
+            "PUT", "/api/anthropic-workspace", body={"workspace_id": "wrkspc_01AbCdEfGhJkLmNp"}, headers=desktop,
+        )
+        self.assertEqual(st_anth_ok, 200)
+        st_settings_ok, _, _ = self._raw_http(
+            "PUT", "/api/studio-settings", body={"show_console_on_launch": True}, headers=desktop,
+        )
+        self.assertEqual(st_settings_ok, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

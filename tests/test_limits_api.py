@@ -472,6 +472,31 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
                 self.assertIsNotNone(snapshot["telemetry"]["limit_state"]["limit_pause"])
                 self.assertEqual(snapshot["telemetry"]["limit_state"]["limit_pause"]["limit"], "max_invocations")
 
+    def test_put_config_limits_enforces_expected_workspace(self) -> None:
+        limits_payload = {
+            "max_invocations": 25,
+            "max_model_minutes": 15.0,
+            "max_reported_cost_usd": 3.5,
+        }
+        stale = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation + 99}
+        status, _, body = self.send_json(
+            "/api/config/limits",
+            {**limits_payload, "expected_workspace": stale},
+            method="PUT",
+        )
+        self.assertEqual(status, 409, body)
+        self.assertEqual(body.get("code"), "WORKSPACE_CHANGED")
+        self.assertEqual(self.server.loader.current.limits.max_invocations, 0)
+
+        current = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
+        status_ok, _, body_ok = self.send_json(
+            "/api/config/limits",
+            {**limits_payload, "expected_workspace": current},
+            method="PUT",
+        )
+        self.assertEqual(status_ok, 200, body_ok)
+        self.assertEqual(self.server.loader.current.limits.max_invocations, 25)
+
 
 if __name__ == "__main__":
     unittest.main()

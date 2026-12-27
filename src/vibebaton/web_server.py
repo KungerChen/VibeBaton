@@ -995,6 +995,8 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_put_regression_settings",
     "_get_pty_quota_settings",
     "_put_pty_quota_settings",
+    "_put_anthropic_workspace",
+    "_put_studio_settings",
 })
 
 
@@ -4856,10 +4858,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._config_request(lambda server, body: _put_config_budget_locked(server, body))
 
     def _put_config_limits(self) -> None:
-        body = self._read_json_body()
-        with self.server.config_lock:
-            result = _put_config_limits_locked(self.server, body)
-        self._send_json(*result)
+        self._config_request(
+            lambda server, body: _put_config_limits_locked(server, {k: v for k, v in body.items() if k != "expected_workspace"})
+        )
 
     def _patch_config_limits(self) -> None:
         payload = self._read_json_body()
@@ -5673,6 +5674,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         body = self._read_json_body(optional=True)
         repo_path = None
         if "repo_path" in body:
+            if not self._is_trusted_local_request():
+                self._send_json(403, {"error": "This action is restricted to the local desktop Studio.", "code": "LOCAL_DESKTOP_ONLY"})
+                return
             repo_path = Path(_text_field(body, "repo_path")).expanduser().resolve()
             if not repo_path.is_dir():
                 raise _BadRequest("repo_path must be an existing directory")
@@ -5800,8 +5804,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 or not session["brainstorm"]["latest_rfc_draft"].strip()
             ):
                 raise _BadRequest("Reset the session to discard a protected online draft")
-            team = session["workflow"]["lineup"]
-            if ("lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
+            team = session["workflow"].get("lineup") if isinstance(session.get("workflow"), dict) else None
+            if (isinstance(team, dict) and "lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
                     and team.get("remembered") is None and _setup_lineup(session) != _setup_lineup(previous)):
                 team["remembered"] = True  # the setup sheet found other tools, so the next check works the team out again
             _save_guided_session(repo, session)
@@ -6196,11 +6200,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return dispatch
 
     def _post_brainstorm_confirm(self) -> None:
-        markdown = _text_field(self._read_json_body(), "rfc_markdown")
+        payload = self._read_json_body()
+        markdown = _text_field(payload, "rfc_markdown")
         if self._refuse_remote_launch():
             return
+        repo, _ = self._blueprint_workspace(payload)
         try:
-            result = confirm_blueprint(self.server.repo_path, markdown)
+            result = confirm_blueprint(repo, markdown)
         except ValueError as exc:
             raise _BadRequest(str(exc)) from exc
         except OSError as exc:
