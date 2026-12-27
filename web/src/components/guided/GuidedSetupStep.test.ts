@@ -1810,6 +1810,31 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     await screen.unmount();
   });
 
+  test('reads provider names lightly on entry and after a switch; settings keep the full config', async () => {
+    const api = {
+      ...setupApi(['ready', 'ready']),
+      getRoles: vi.fn().mockResolvedValue({ providers: { codex_sub: {} } }),
+      getConfiguredProviders: vi.fn()
+        .mockResolvedValueOnce({ providers: { claude_sub: {}, dsh_opencode: {} } })
+        .mockResolvedValueOnce({ providers: { dsh_opencode: {} } }),
+    };
+    const onReadiness = vi.fn<(report: SetupReadinessReport) => void>();
+    const configured = () => onReadiness.mock.lastCall![0].input.configuredProviders;
+    const screen = await mountSetup(api, vi.fn(), { onReadiness });
+    expect(configured()).toEqual(['claude_sub', 'dsh_opencode']);
+    await typePath(screen, '/next');
+    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+    expect(configured()).toEqual(['dsh_opencode']);
+    expect(api.getConfiguredProviders).toHaveBeenCalledTimes(2);
+    expect(api.getRoles).not.toHaveBeenCalled();
+    await screen.unmount();
+
+    const settings = await mountSetup(api, vi.fn(), { onReadiness, providersOnly: true });
+    expect(configured()).toEqual(['codex_sub']);
+    expect(api.getConfiguredProviders).toHaveBeenCalledTimes(2);
+    await settings.unmount();
+  });
+
   test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
     const initGate = deferred<WorkspaceInfo & { created: boolean }>();
     const nonGit: WorkspaceInfo = { path: '/repo', is_git_repo: false, branch: null, has_commits: false, has_rfc: false, generation: 1 };
@@ -1831,7 +1856,10 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     });
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.gitEnabledDone);
     await screen.unmount();
+  });
 
+  // Clients without the light read fall back to the full roles config, behind the same switch check.
+  test.each(['getConfiguredProviders', 'getRoles'])('a list from %s that arrives after another switch is dropped', async (read) => {
     const rolesGate = deferred<{ providers: Record<string, unknown> }>();
     const presetsGate = deferred<{
       workspace: { path: string; generation: number };
@@ -1841,14 +1869,16 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     }>();
     const api2 = {
       ...setupApi(['ready', 'ready']),
-      getRoles: vi.fn()
+      [read]: vi.fn()
         .mockResolvedValueOnce({ providers: { claude_sub: {} } })
         .mockImplementationOnce(() => rolesGate.promise),
       getWorktreePresets: vi.fn()
         .mockResolvedValueOnce(null)
         .mockImplementationOnce(() => presetsGate.promise),
     };
-    const screen2 = await mountSetup(api2);
+    const onReadiness = vi.fn<(report: SetupReadinessReport) => void>();
+    const screen2 = await mountSetup(api2, vi.fn(), { onReadiness });
+    expect(onReadiness.mock.lastCall![0].input.configuredProviders).toEqual(['claude_sub']);
     await typePath(screen2, '/next');
     await screen2.click(screen2.button(MESSAGES.en.guided.setup.applyPath));
     await act(async () => {
@@ -1864,6 +1894,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       await Promise.resolve();
     });
     expect(screen2.container.textContent).not.toContain(MESSAGES.en.guided.setup.folderSelected);
+    expect(onReadiness.mock.lastCall![0].input.configuredProviders).toBeUndefined();
     await screen2.unmount();
   });
 

@@ -578,7 +578,7 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
     if (!matchingRequest) return null;
     if (session.active_run_id === parentId) {
       await client.saveGuidedSession({ active_run_id: childId, active_stage: 'build', open_human_gate: null, open_drawer: null },
-        workspace);
+        workspace, ...(session.revision === undefined ? [] as const : [session.revision] as const));
     }
     return childId;
   }
@@ -617,7 +617,7 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
       const child = await recover(current, candidate);
       if (child) return child;
     } catch (recoveryFailure) {
-      if (recoveryFailure instanceof ApiError && recoveryFailure.code === 'WORKSPACE_CHANGED') throw recoveryFailure;
+      if (recoveryFailure instanceof ApiError && ['WORKSPACE_CHANGED', 'SESSION_CONFLICT'].includes(recoveryFailure.code ?? '')) throw recoveryFailure;
       // Keep the original failure and the saved intent available for retry.
     }
     throw failure;

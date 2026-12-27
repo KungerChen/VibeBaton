@@ -40,7 +40,7 @@ export type GuidedSetupApi = Pick<
   'getWorkspaceInfo' | 'selectWorkspace' | 'initGitWorkspace' | 'getCliRegistry' | 'scanCliRegistry' | 'installCli' | 'loginCli'
 > & Partial<Pick<
   BatonApiClient,
-  'browseWorkspace' | 'createWorkspace' | 'getRoles' | 'doctorRole' | 'getModelCatalog' | 'syncModelCatalog'
+  'browseWorkspace' | 'createWorkspace' | 'getConfiguredProviders' | 'getRoles' | 'doctorRole' | 'getModelCatalog' | 'syncModelCatalog'
   | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
   | 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'
   | 'getWorktreePresets' | 'updateWorktreePresets'
@@ -1014,7 +1014,6 @@ function GuidedSetupBody({
   const [modelCatalog, setModelCatalog] = useState<Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers' | 'efforts'>>(
     () => BUILTIN_MODEL_CATALOG,
   );
-  const cancelCatalogRefetch = useRef<(() => void) | null>(null);
   const [customRoles, setCustomRoles] = useState<Record<string, string> | null>(() => initialRoles);
   const [customModelOverrides, setCustomModelOverrides] = useState<Record<string, string> | null>(() => initialModelOverrides);
   // Saved settings the server just corrected (shown once; the server already saved the fix).
@@ -1092,9 +1091,12 @@ function GuidedSetupBody({
     }
   }, []);
 
-  const applyRemoteCatalog = useCallback((catalog: ModelCatalogResponse) => {
-    setModelCatalog(catalog);
-  }, []);
+  /** Re-reads the model catalog while `current` still holds; a failed read keeps the list on screen. */
+  const rereadCatalog = useCallback((current: () => boolean) => {
+    void api.getModelCatalog?.().then((catalog) => {
+      if (catalog && current()) setModelCatalog(catalog);
+    }).catch(() => {});
+  }, [api]);
 
   /** Shows a scan's tools, prerequisites and lineup; `refreshCatalog` also re-reads the model catalog. */
   const applyScan = useCallback((result: CliRegistryScanResponse, refreshCatalog: boolean) => {
@@ -1110,14 +1112,9 @@ function GuidedSetupBody({
     setLineup(result.lineup);
     if (refreshCatalog) {
       invalidateProjectModelCatalog(api);
-      const catalogPromise = api.getModelCatalog?.();
-      if (catalogPromise) {
-        void catalogPromise.then((catalog) => {
-          if (mounted.current && catalog) applyRemoteCatalog(catalog);
-        }).catch(() => {});
-      }
+      rereadCatalog(() => mounted.current);
     }
-  }, [api, applyRemoteCatalog]);
+  }, [api, rereadCatalog]);
 
   /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
   /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
@@ -1176,7 +1173,7 @@ function GuidedSetupBody({
       try {
         const res = await syncCatalog(true);
         if (!mounted.current) return;
-        if (res.catalog) applyRemoteCatalog(res.catalog);
+        if (res.catalog) setModelCatalog(res.catalog);
         invalidateProjectModelCatalog(api);
         onCatalogSynced?.();
         setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
@@ -1185,7 +1182,7 @@ function GuidedSetupBody({
         setModelsFeedback(copy.modelsSyncFailed);
       }
     });
-  }, [api, applyRemoteCatalog, copy, locale, onCatalogSynced, run]);
+  }, [api, copy, locale, onCatalogSynced, run]);
 
   const scan = useCallback((repoPath?: string) => run('scan', async () => { await scanRegistry(repoPath, true); }), [run, scanRegistry]);
 
@@ -1201,30 +1198,39 @@ function GuidedSetupBody({
     }
   }, [api, deferInitialScan, deferredScan, run, scanRegistry, workspace?.path]);
 
+  /** The wizard only needs names; settings and older clients read the full roles config. */
+  const readConfiguredProviders = useCallback(async () => {
+    const reading = !providersOnly && api.getConfiguredProviders ? api.getConfiguredProviders() : api.getRoles?.();
+    const config = await reading?.catch(() => null);
+    return config ? Object.keys(config.providers) : undefined;
+  }, [api, providersOnly]);
+  const readWorktreePresets = useCallback(async () => (
+    providersOnly ? null : await api.getWorktreePresets?.().catch(() => null) ?? null
+  ), [api, providersOnly]);
+
   useEffect(() => {
     if (apiMode === null) return;
     let active = true;
+    let cancelCatalogRefetch: (() => void) | null = null;
     void run('load', async () => {
       const profiles = readProfiles();
       void profiles.then(store => {
         if (active) onFirstUseReadRef.current?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
       });
-      const [info, registry, rolesCfg, remoteCatalog, lineupStore, presetsInfo] = await Promise.all([
+      const [info, registry, providerIds, remoteCatalog, lineupStore, presetsInfo] = await Promise.all([
         api.getWorkspaceInfo(),
         api.getCliRegistry(),
-        api.getRoles ? api.getRoles().catch(() => null) : Promise.resolve(null),
+        readConfiguredProviders(),
         api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
         profiles,
-        !providersOnly && typeof api.getWorktreePresets === 'function'
-          ? api.getWorktreePresets().catch(() => null)
-          : Promise.resolve(null),
+        readWorktreePresets(),
       ]);
       if (!active) return;
       setWorkspace(info);
       setPathInput(info.path);
       setDrivers(registry.drivers);
       setRegistryPrereqs(registry.prereqs ?? []);
-      setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
+      setConfiguredProviders(providerIds);
       setWorktreePresets(presetsInfo);
       if (lineupStore) {
         setSavedProfiles(lineupStore.profiles);
@@ -1240,49 +1246,22 @@ function GuidedSetupBody({
         }
       }
       if (remoteCatalog) {
-        applyRemoteCatalog(remoteCatalog);
-        cancelCatalogRefetch.current?.();
-        cancelCatalogRefetch.current = scheduleStaleCatalogRefetch(remoteCatalog, () => {
-          void api.getModelCatalog?.().then((catalog) => {
-            if (active && catalog) applyRemoteCatalog(catalog);
-          }).catch(() => {});
-        });
+        setModelCatalog(remoteCatalog);
+        cancelCatalogRefetch = scheduleStaleCatalogRefetch(remoteCatalog, () => rereadCatalog(() => active));
       }
       await scanAfterLoad(info.path);
     });
-    return () => { active = false; cancelCatalogRefetch.current?.(); };
-  }, [api, apiMode, providersOnly, applyRemoteCatalog, readProfiles, run]);
-
-  useEffect(() => () => cancelCatalogRefetch.current?.(), []);
+    return () => { active = false; cancelCatalogRefetch?.(); };
+  }, [api, apiMode, readConfiguredProviders, readProfiles, readWorktreePresets, rereadCatalog, run]);
 
   const initialCatalogVersion = useRef(catalogVersion);
   useEffect(() => {
     if (catalogVersion === undefined || catalogVersion === initialCatalogVersion.current) return;
     initialCatalogVersion.current = catalogVersion;
-    if (typeof api.getModelCatalog !== 'function') return;
     let active = true;
-    void api.getModelCatalog().then((catalog) => {
-      if (active && catalog) applyRemoteCatalog(catalog);
-    }).catch(() => {});
+    rereadCatalog(() => active);
     return () => { active = false; };
-  }, [api, applyRemoteCatalog, catalogVersion]);
-
-  const refreshRolesConfig = useCallback(async (epoch = workspaceEpoch.current) => {
-    if (!api.getRoles) return;
-    const rolesCfg = await api.getRoles().catch(() => null);
-    if (!mounted.current || epoch !== workspaceEpoch.current) return;
-    setConfiguredProviders(rolesCfg ? Object.keys(rolesCfg.providers) : undefined);
-  }, [api]);
-
-  const refreshWorktreePresets = useCallback(async (epoch = workspaceEpoch.current) => {
-    if (providersOnly || typeof api.getWorktreePresets !== 'function') {
-      setWorktreePresets(null);
-      return;
-    }
-    const info = await api.getWorktreePresets().catch(() => null);
-    if (!mounted.current || epoch !== workspaceEpoch.current) return;
-    setWorktreePresets(info);
-  }, [api, providersOnly]);
+  }, [catalogVersion, rereadCatalog]);
 
   const rememberWorkspace = async (target: WorkspaceInfo | null) => {
     if (!guidedSession || !target?.path) return;
@@ -1335,7 +1314,11 @@ function GuidedSetupBody({
     onWorkspaceChanged?.(info);
     // The keyed workbench reloads the destination itself after dispatch.
     if (!currentSwitch()) return;
-    await Promise.all([scanRegistry(info.path), refreshRolesConfig(epoch), refreshWorktreePresets(epoch)]);
+    await Promise.all([
+      scanRegistry(info.path),
+      readConfiguredProviders().then((ids) => { if (currentSwitch()) setConfiguredProviders(ids); }),
+      readWorktreePresets().then((presets) => { if (currentSwitch()) setWorktreePresets(presets); }),
+    ]);
     if (!currentSwitch()) return;
     setWorkspaceFeedback(copy.folderSelected);
   };
@@ -1390,73 +1373,65 @@ function GuidedSetupBody({
     setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
   });
 
-  const install = (driver: CliDriver) => {
-    if (installOpen !== driver.id || installInFlight.current || busy !== null || scanning) return;
-    const currentEntry = entries[driver.id];
-    if (!canInstall(currentEntry, true)) return;
-    installInFlight.current = true;
-    setInstallError(null);
-    setBusy(`install:${driver.id}`);
-    void (async () => {
-      try {
-        await installWithConsent(api, currentEntry, true);
-        if (!mounted.current) return;
-        setInstallOpen(null);
-        // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
-        // nothing from it is used and the row waits for sign-in as before, until the next scan.
-        const generation = scanGeneration.current;
-        const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
-        if (!mounted.current) return;
-        if (fresh && generation === scanGeneration.current
-          && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
-          applyScan(fresh, false);
-          return;
-        }
-        const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
-        setEntries((current) => ({ ...current, [driver.id]: installed }));
-        setScanResult((current) => current ? {
-          ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
-        } : current);
-        setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
-      } catch (failure) {
-        if (mounted.current) setInstallError(errorText(failure, locale));
-      } finally {
-        installInFlight.current = false;
-        if (mounted.current) setBusy(null);
-      }
-    })();
-  };
-
-  /** One fresh scan after an install, without re-reading the model catalog; a failure shows as the step's error. */
-  const rescanAfterInstall = () => scanRegistry(workspacePath.current, true, false).catch((failure: unknown) => {
-    if (mounted.current) setError(errorText(failure, locale));
-    return undefined;
-  });
-
-  const installPrereq = (driverId: string, prereqId: string) => {
-    if (prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
+  /** Runs one confirmed install at a time; a failure stays in its open confirmation. */
+  const runConfirmedInstall = async (key: string, task: () => Promise<void>) => {
     if (installInFlight.current || busy !== null || scanning) return;
     installInFlight.current = true;
     setInstallError(null);
-    setBusy(`prereq:${prereqId}`);
-    void (async () => {
-      try {
-        await runInstall(api, { prereq: prereqId, confirmed: true });
-        if (!mounted.current) return;
-        setPrereqOpen(null);
-        const result = await rescanAfterInstall();
-        if (!mounted.current) return;
-        // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
-        if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
-          setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
-        }
-      } catch (failure) {
-        if (mounted.current) setInstallError(errorText(failure, locale));
-      } finally {
-        installInFlight.current = false;
-        if (mounted.current) setBusy(null);
+    setBusy(key);
+    try {
+      await task();
+    } catch (failure) {
+      if (mounted.current) setInstallError(errorText(failure, locale));
+    } finally {
+      installInFlight.current = false;
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const install = (driver: CliDriver) => {
+    const currentEntry = entries[driver.id];
+    if (installOpen !== driver.id || !canInstall(currentEntry, true)) return;
+    void runConfirmedInstall(`install:${driver.id}`, async () => {
+      await installWithConsent(api, currentEntry, true);
+      if (!mounted.current) return;
+      setInstallOpen(null);
+      // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
+      // nothing from it is used and the row waits for sign-in as before, until the next scan.
+      const generation = scanGeneration.current;
+      const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
+      if (!mounted.current) return;
+      if (fresh && generation === scanGeneration.current
+        && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
+        applyScan(fresh, false);
+        return;
       }
-    })();
+      const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
+      setEntries((current) => ({ ...current, [driver.id]: installed }));
+      setScanResult((current) => current ? {
+        ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
+      } : current);
+      setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
+    });
+  };
+
+  const installPrereq = (driverId: string, prereqId: string) => {
+    if (prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
+    void runConfirmedInstall(`prereq:${prereqId}`, async () => {
+      await runInstall(api, { prereq: prereqId, confirmed: true });
+      if (!mounted.current) return;
+      setPrereqOpen(null);
+      // One fresh scan, without re-reading the model catalog; a failure shows as the step's error.
+      const result = await scanRegistry(workspacePath.current, true, false).catch((failure: unknown) => {
+        if (mounted.current) setError(errorText(failure, locale));
+        return undefined;
+      });
+      if (!mounted.current) return;
+      // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
+      if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
+        setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
+      }
+    });
   };
 
   const login = (driver: CliDriver) => run(`login:${driver.id}`, async () => {

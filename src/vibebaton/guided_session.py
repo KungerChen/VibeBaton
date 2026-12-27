@@ -282,32 +282,22 @@ def session_conflict(
 ) -> dict[str, Any] | None:
     """Return a 409 SESSION_CONFLICT payload when a conditional PUT cannot safely apply."""
     current_revision = previous.get("revision", 0)
+    error = None
     if expected_revision is not None and current_revision != expected_revision:
-        return {
-            "error": "The guided session was updated in another window or device.",
-            "code": "SESSION_CONFLICT",
-            "current_revision": current_revision,
-            "session": copy.deepcopy(dict(previous)),
-        }
-    workflow_update = update.get("workflow")
-    if isinstance(workflow_update, Mapping) and workflow_update.get("guided_pending_launch") is not None:
-        existing_pending = (
-            previous.get("workflow", {}).get("guided_pending_launch")
-            if isinstance(previous.get("workflow"), Mapping)
-            else None
-        )
-        incoming_pending = workflow_update.get("guided_pending_launch")
-        if existing_pending is not None:
-            existing_id = _pending_launch_request_id(existing_pending)
-            incoming_id = _pending_launch_request_id(incoming_pending)
-            if existing_id is None or incoming_id is None or existing_id != incoming_id:
-                return {
-                    "error": "Another window already prepared a launch request for this session.",
-                    "code": "SESSION_CONFLICT",
-                    "current_revision": current_revision,
-                    "session": copy.deepcopy(dict(previous)),
-                }
-    return None
+        error = "The guided session was updated in another window or device."
+    else:
+        workflows = (document.get("workflow") for document in (previous, update))
+        existing, incoming = (item.get("guided_pending_launch") if isinstance(item, Mapping) else None for item in workflows)
+        if existing is not None and incoming is not None:
+            existing_id = _pending_launch_request_id(existing)
+            if existing_id is None or existing_id != _pending_launch_request_id(incoming):
+                error = "Another window already prepared a launch request for this session."
+    return error and {
+        "error": error,
+        "code": "SESSION_CONFLICT",
+        "current_revision": current_revision,
+        "session": copy.deepcopy(dict(previous)),
+    }
 
 
 def commit_session(repo_path: str | Path, session: dict[str, Any]) -> int:

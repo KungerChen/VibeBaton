@@ -758,7 +758,7 @@ class TestAnthropicMessagesTransport(unittest.TestCase):
 
     def _start_keep_alive_server(self, handler_factory):
         server = ThreadingHTTPServer(("127.0.0.1", 0), handler_factory)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(close_idle_connections)
         self.addCleanup(server.server_close)
