@@ -9355,3 +9355,26 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 对照实验。folder-entry-ready53b.json、folder-entry-merge24a.json 以同一构建和 3000 模型、8 个模拟服务商各 25 ms 进行 5 次切换，编辑区中位 921→659 ms，5 次均进入一次且草稿相同。后者只归档合并树 b67d2267（820a77c1 与待审 1d51ef44），未写入 ready。单键仍触发 3004 次查找和 4576566 次匹配。37 在独立工作树准备按需读取默认值并预热工具，参见 guided-defaults-warm-reviewed.json。
 - 隔离样例。目标目录只由新会话带版本保存，按路径保存单独控制抽屉，解决重试被遮挡。path-entry-dftog-v2、df2rep、df2round 共 34 例通过。early-goal-df2full.json 等待检查时可先写目标，36 例通过，33 个慢检查样本首次可输入中位 1142 ms。recommend-lineup-stale-r2-*.json 的 21 例 89 项验证中，21 早期候选仍有 17 项偏差，仅比较开始和保存时的阵容仍有 4 项，加入实际计算阵容后为 0 项。样例未替代正式施工或评审。
 - 后续继续验证首次读取失败、强制复查失败后重扫、检查慢时的真实可操作性。19 和 25 等待引擎记录的额度恢复，21 和 24 等待按原候选重试评审。未替用户签收。
+
+## 20261226-230900-opt-wave54-sealed-candidate-review-perf-74s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@0df81682`，代码提交 `e6b61825`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **封存候选与评审工作区 5 处冗余 Git 子进程消除（`e6b61825`）**：`git_ops.py` 在 `restore_candidate_checkout` 已存在目录上免除重复 `check_sealed_candidate`、`_candidate_checkout_owned` 支持 `tree_by_sha` 跳过冗余 `rev-parse`、新增 `_read_verified_head_tree_fast` 为 `_review_workspace` 提供纯 Python 快速路径；`engine_review.py`（严守 **1,500 行**，0 净增）消除 `_review_milestone_candidate` 首轮重复核验、`_resume_v1_task` 与 `_run_v1_review` 紧邻重复核验，以及 `_retired_gate_checkout` 双重检查；`evidence.py` / `repair_material.py` / `engine_repair.py`（+2 净增）通过 `_verified_source` 复用已核验签出摘要（空命令路径完整保留 `switch_before_index` TOCTOU 守卫）。
+- **验证**：
+  - Python 双平台独立全量（`e6b61825`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **74.4s（1 分 14 秒）**，累计较第 18 波 351.8s 提速 **277.4s / -78.9% / 4.73x**；回执 `e6b618257b30-023081c6bfd8`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_review.py` 1,500 行、`test_stdlib_only` 通过）。
+
+
+## 20261226-231500-opt-wave55-lessons2-134-studio-smoke-20of20
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@610e27e5`，代码提交 `c24d07f8`），按用户 7 小时连续优化授权完成最终收官自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **第 52–54 波 2 条工程经验入库（`c24d07f8`）**：新增 `GIT-008`（生产修复提交与封存候选路径零风险 Git 子进程去重，守住跨变更 TOCTOU 边界）与 `TEST-018`（高并发回归测试防抖与进程内 Git 模板目录缓存），经验库增至 **134 条**，通过 `search_lessons.py --build`/`--check` 与 `test_search_lessons` 9/9 校验。
+  - **隔离实例实机安全复验 20/20（100% 通过）**：确认 `GET /` 与 `GET /api/health` 均返回 `X-Frame-Options: DENY`、`Content-Security-Policy: frame-ancestors 'none'` 与 `X-Content-Type-Options: nosniff`，静态路径遍历均返 `403`、`gzip` 正常，远端配对/登录/未鉴权 `401 AUTH_REQUIRED`/桌面专属 `403 LOCAL_DESKTOP_ONLY`/吊销 `401`/禁用 `409 REMOTE_AUTH_DISABLED` 全链路通过。
+- **验证**：
+  - 契约与体量：`gen_studio_locations.py --check`、`search_lessons.py --check`（134 条）、`size_budget.py` 全部通过。
+  - 前端全量（`c24d07f8`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,504/4,504 passed**（零警告）、`vite build` 0 警告。
+  - Python 双平台独立全量（`c24d07f8`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时 **75.3s**，回执 `c24d07f89740-de62d0940a3a`）。
