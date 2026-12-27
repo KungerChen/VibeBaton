@@ -15,7 +15,7 @@ from dataclasses import asdict, replace
 from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
@@ -354,8 +354,7 @@ class LaunchEntryPointTests(unittest.TestCase):
         self.repo.mkdir()
         self.rfc = self.repo / "RFC.md"
         self.rfc.write_text("# RFC\n\nImplement the requested change.\n", encoding="utf-8")
-        self.config_path = self.repo / "baton.toml"
-        self.config_path.write_text(_LAUNCH_CONFIG, encoding="utf-8")
+        (self.repo / "baton.toml").write_text(_LAUNCH_CONFIG, encoding="utf-8")
         self.credentials_path = self.root / "credentials.json"
         self.db_path = self.repo / ".baton" / "state.sqlite"
         env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
@@ -370,15 +369,14 @@ class LaunchEntryPointTests(unittest.TestCase):
                                        side_effect=lambda path=None: path or self.credentials_path))
         self.authenticated: set[str] = set()
         self.enterContext(patch.object(cli_registry, "_SCAN_CACHE", {}))
-        self.enterContext(patch.object(cli_registry, "resolve_cli_binary", side_effect=self.resolve_binary))
+        self.resolve = self.enterContext(patch.object(cli_registry, "resolve_cli_binary", side_effect=self.resolve_binary))
         self.enterContext(patch.object(cli_registry, "_probe", side_effect=self.probe_driver))
         self.scan = self.enterContext(patch.object(cli_registry, "scan_host_clis", wraps=cli_registry.scan_host_clis))
         self.cli_spawn = self.enterContext(patch.object(cli, "_spawn_detached_daemon", return_value=4241))
         self.mcp_spawn = self.enterContext(patch.object(mcp_server, "_spawn_detached_daemon", return_value=4242))
         self.studio_spawn = Mock(return_value=4243)
 
-    @staticmethod
-    def resolve_binary(binary: str) -> str | None:
+    def resolve_binary(self, binary: str) -> str | None:
         return f"/fixture/bin/{binary}" if binary in {"claude", "codex", "node"} else None
 
     def probe_driver(self, binary: str, args: list[str], **_: Any) -> tuple[int, str]:
@@ -453,7 +451,7 @@ class LaunchEntryPointTests(unittest.TestCase):
         self.studio_spawn.assert_not_called()
 
     def test_studio_start_warns_on_fallback_and_reuses_the_host_scan(self) -> None:
-        self.start_studio()
+        server = self.start_studio()
         self.authenticated.add("codex")
         first = self.studio_started()
         self.assertEqual(first["warnings"], [{**_CLAUDE_NOT_READY, **_FALLBACK}])
@@ -461,7 +459,11 @@ class LaunchEntryPointTests(unittest.TestCase):
         self.assertEqual(self.scan.call_args.kwargs["max_age_sec"], 600)
 
         # A distinct launch uses the same host scan, even though it resolves different roles.
+        server.credentials_path = self.repo / ".." / self.credentials_path.name
+        self.resolve.reset_mock()
         second = self.studio_started(role_providers={"tactical_planner": "codex_sub"})
+        drivers = self.scan.call_args.kwargs["registry"]["drivers"]
+        self.assertCountEqual(self.resolve.call_args_list, [call(d["binary"]) for d in drivers])
         self.assertNotEqual(second["run_id"], first["run_id"])
         self.assertEqual(set(second), {"run_id", "daemon_pid", "status", "session_revision"})
         self.assertEqual(self.studio_spawn.call_count, 2)

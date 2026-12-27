@@ -3833,7 +3833,7 @@ def _scan_launch_host(repo: Path, config: BatonConfig, credentials_path: Path) -
         drivers = registry["drivers"]
         http_keys, keys_present = cli_registry._scan_keys(drivers, config, credentials_path)
         key = (
-            str(credentials_path),
+            cli_registry._normalize_credentials_path(credentials_path),
             tuple((driver["id"], cli_registry.resolve_cli_binary(driver["binary"])) for driver in drivers),
             frozenset(keys_present), frozenset(http_keys),
         )
