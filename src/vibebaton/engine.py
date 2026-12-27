@@ -2753,6 +2753,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         for child in children:
                             if not child.done():
                                 child.cancel()
+                        with suppress(BaseException):
+                            await asyncio.wait_for(asyncio.gather(*children, return_exceptions=True), timeout=5.0)
                         raise
                 if self.store.get_run(run_id)["status"] == RunStatus.PAUSED and self._phase_stopped(run_id):
                     await self._phase_attention(run_id, stopping=True)
@@ -3820,6 +3822,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             pin = (pin[0], allocation._with_role_speed(role, *pin)) if capability and capability.ready else None
         return provider, model, reason, (provider, model) == pin
 
+    def _create_fresh_takeover(self, worktree_dir: Path, branch_name: str, start_point: str) -> None:
+        expected_sha = resolve_ref_sha(self.repo_path, start_point)
+        git_ops.create_fresh_branch(self.repo_path, branch_name, expected_sha)
+        try:
+            git_ops.create_takeover_worktree(self.repo_path, worktree_dir, branch_name,
+                                             worktree_settings=self.cfg.worktree)
+        except BaseException:
+            with suppress(GitError, OSError):
+                _run_git(self.repo_path, ["update-ref", "--no-deref", "-d", f"refs/heads/{branch_name}", expected_sha],
+                         check=False)
+            raise
+
     async def _execute_task(
         self,
         *,
@@ -4063,9 +4077,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         # Rerun every selected task from the same handoff, even after a sibling merged.
                         if worktree_dir.exists() or git_ops._branch_exists(self.repo_path, branch_name):
                             raise RepairStopped("occupied_handoff_checkout")
-                        git_ops.create_fresh_branch(self.repo_path, branch_name, sha)
-                        git_ops.create_takeover_worktree(self.repo_path, worktree_dir, branch_name,
-                                                         worktree_settings=self.cfg.worktree)
+                        self._create_fresh_takeover(worktree_dir, branch_name, sha)
                 elif repair_v1:
                     # Never let the legacy checkout reset an unregistered, interrupted first writer.
                     if os.path.lexists(worktree_dir) or git_ops._branch_exists(self.repo_path, branch_name):
@@ -4088,9 +4100,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                 completed_input = True
                     if calls or completed_input:
                         raise RepairStopped("unconfirmed_task_dispatch")
-                    git_ops.create_fresh_branch(self.repo_path, branch_name, milestone_branch)
-                    git_ops.create_takeover_worktree(self.repo_path, worktree_dir, branch_name,
-                                                     worktree_settings=self.cfg.worktree)
+                    self._create_fresh_takeover(worktree_dir, branch_name, milestone_branch)
                 else:
                     create_worktree(
                         self.repo_path, worktree_dir, branch_name, start_point=milestone_branch,
@@ -4847,7 +4857,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if active:
                 candidate_sha = active.candidate.candidate_sha
             else:
-                self.store.update_task(run_id, spec.id, attempts=attempt - 1)
+                self.store.update_task(run_id, spec.id, attempts=max(0, attempt - 1))
             await self._request_auth_decision(
                 run_id, exc, task_id=spec.id, milestone_id=milestone_id,
                 candidate_sha=candidate_sha, duration_sec=time.monotonic() - start_time,

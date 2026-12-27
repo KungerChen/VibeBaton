@@ -251,6 +251,66 @@ class TaskRecoveryTests(TaskRecoveryBase, unittest.IsolatedAsyncioTestCase):
         fx.store.release_run_execution("run", fx.store.claim_run_execution("run"))
         self.assertFalse(fx.case.engine._provider_is_billing_exhausted(call["provider"]))
 
+    async def test_failed_takeover_worktree_rolls_back_fresh_branch_for_retry(self):
+        fx = self.task()
+        with patch.object(git_ops, "create_takeover_worktree", side_effect=git_ops.GitError("worktree boom")):
+            await fx.scheduled([], False)
+        self.assertEqual(fx.store.get_task("run", "T1")["status"], TaskStatus.FAILED)
+        self.assertFalse(git_ops._branch_exists(fx.case.repo, "baton/run/T1"))
+        fail_and_retry(fx.store)
+        await fx.scheduled([fx.loop.right, "PASS"])
+        fx.assert_merged_once()
+
+    async def test_provider_auth_expired_at_attempt_zero_clamps_attempts_to_zero(self):
+        from vibebaton.engine import _ProviderAuthExpired
+
+        fx = self.task()
+        auth_err = _ProviderAuthExpired("codex", login_cmd="codex login", api_key_env=None)
+        with patch.object(fx.case.engine, "_create_fresh_takeover", side_effect=auth_err):
+            await fx.scheduled([], False)
+        self.assertEqual(fx.store.get_task("run", "T1")["attempts"], 0)
+        self.assertTrue(fx.store.list_open_decisions("run"))
+
+    async def test_execute_locked_awaits_cancelled_children_before_releasing_lock(self):
+        from vibebaton.engine import FailureDelivery
+
+        fx = self.task()
+        order: list[str] = []
+        child_started = asyncio.Event()
+        child_unblock = asyncio.Event()
+
+        async def slow_child():
+            child_started.set()
+            try:
+                await child_unblock.wait()
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.02)
+                order.append("child_cleaned")
+                raise
+
+        async def fake_claimed(run_id: str) -> RunStatus:
+            fx.case.engine._run_children[run_id].add(asyncio.create_task(slow_child()))
+            await child_started.wait()
+            return RunStatus.COMPLETED
+
+        real_release = fx.store.release_run_execution
+
+        def tracking_release(run_id: str, token: str, *, cancelled: bool = False):
+            order.append("lock_released")
+            return real_release(run_id, token, cancelled=cancelled)
+
+        token = fx.store.claim_run_execution("run")
+        fx.case.engine._failures["run"] = FailureDelivery()
+        with patch.object(fx.case.engine, "_execute_run_claimed", side_effect=fake_claimed), patch.object(
+                fx.store, "release_run_execution", side_effect=tracking_release):
+            outer = asyncio.create_task(fx.case.engine._execute_locked("run", token))
+            await child_started.wait()
+            await asyncio.sleep(0)
+            outer.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await outer
+        self.assertEqual(order, ["child_cleaned", "lock_released"])
+
 
 if __name__ == "__main__":
     unittest.main()
