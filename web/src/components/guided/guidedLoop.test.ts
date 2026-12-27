@@ -181,7 +181,7 @@ function fakeServer(initial: GuidedSession) {
     withRunWorkspace: vi.fn((workspace: WorkspaceIdentity): BatonApiClient =>
       ({ ...client, previewRepair: previewFor(workspace) }) as unknown as BatonApiClient),
     getGuidedSession: vi.fn(async () => structuredClone(saved)),
-    saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch, _workspace?: WorkspaceIdentity) => {
+    saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch, _workspace?: WorkspaceIdentity, _revision?: number) => {
       saved = merge(saved, patch as Record<string, unknown>) as unknown as GuidedSession;
       return structuredClone(saved);
     }),
@@ -1177,8 +1177,8 @@ describe('revision response recovery', () => {
     expect(targetChildren).toEqual([]);
   });
 
-  test.each(['matching request', 'different request', 'workspace switched'] as const)('recovers a revision with %s', async (scenario) => {
-    const saved = blueprintSession();
+  test.each(['matching request', 'different request', 'workspace switched', 'another run chosen'] as const)('recovers a revision with %s', async (scenario) => {
+    const saved = { ...blueprintSession(), revision: 0 };
     saved.active_run_id = 'run-1';
     const context = { ok: true, status: 'SUPERSEDED', run_id: 'run-1', failed_tasks: [], last_errors: {},
       current_sha: shaB, run_summary: '' };
@@ -1202,25 +1202,32 @@ describe('revision response recovery', () => {
     server.runs.set('run-2', snap({ id: 'run-2', status: 'RUNNING', parent_run_id: 'run-1',
       base_ref: 'main', start_sha: shaB, result_sha: shaC }));
     server.calls.requestChanges.mockRejectedValue(new ApiError(409, 'already superseded', { code: 'RUN_SUPERSEDED' }));
-    if (scenario === 'workspace switched') {
+    if (scenario === 'workspace switched' || scenario === 'another run chosen') {
+      const newer = scenario === 'workspace switched' ? targetSession
+        : { ...structuredClone(saved), revision: 1, active_stage: 'build' as const, active_run_id: 'chosen-run' };
+      const code = scenario === 'workspace switched' ? 'WORKSPACE_CHANGED' : 'SESSION_CONFLICT';
       const write = server.calls.saveGuidedSession.getMockImplementation()!;
       server.calls.getLineageRun.mockImplementation(async (runId) => {
-        if (runId === 'run-1') server.setSaved(targetSession);
+        if (runId === 'run-1') server.setSaved(newer);
         return structuredClone(server.runs.get(runId) ?? snap(null));
       });
-      server.calls.saveGuidedSession.mockImplementation(async (patch, expected) => {
-        if (expected && (expected.path !== target.path || expected.generation !== target.generation)) {
+      server.calls.saveGuidedSession.mockImplementation(async (patch, expected, revision) => {
+        const current = scenario === 'workspace switched' ? target : source;
+        if (expected && (expected.path !== current.path || expected.generation !== current.generation)) {
           throw new ApiError(409, 'The workspace changed', { code: 'WORKSPACE_CHANGED' });
+        }
+        if (revision !== undefined && revision !== server.saved().revision) {
+          throw new ApiError(409, 'The session changed', { code: 'SESSION_CONFLICT' });
         }
         return write(patch);
       });
-      await expect(startReplannedRevision(server.client, 'run-1', payload)).rejects.toMatchObject({ status: 409, code: 'WORKSPACE_CHANGED' });
-      expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active_run_id: 'run-2' }), source);
-      expect(server.saved()).toEqual(targetSession);
+      await expect(startReplannedRevision(server.client, 'run-1', payload)).rejects.toMatchObject({ status: 409, code });
+      expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active_run_id: 'run-2' }), source, 0);
+      expect(server.saved()).toEqual(newer);
     } else if (scenario === 'matching request') {
       await expect(startReplannedRevision(server.client, 'run-1', payload)).resolves.toBe('run-2');
       expect(server.saved().active_run_id).toBe('run-2');
-      expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active_run_id: 'run-2' }), source);
+      expect(server.calls.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ active_run_id: 'run-2' }), source, 0);
     } else {
       await expect(startReplannedRevision(server.client, 'run-1', payload)).rejects.toThrow('already superseded');
       expect(server.saved().active_run_id).toBe('run-1');
