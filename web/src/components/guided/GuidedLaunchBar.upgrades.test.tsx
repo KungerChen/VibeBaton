@@ -744,4 +744,109 @@ describe('model upgrades on the launch card', () => {
       ], scenes: { ...updatedScenes, backend_core: { review: [SLOTS.runScene.to_spec, 'untouched'], execute: [] } },
     });
   });
+
+  test('older settled runReplace cannot clear applying state of a newer in-flight runReplace', async () => {
+    const { api, render, button, click, choose, applied } = card();
+    const first = deferred<ProjectResult>();
+    const second = deferred<ProjectResult>();
+    api.applyRoleModelUpgrades.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await render();
+    await choose(SLOTS.projectRole.slot_id!);
+    await click(copy.apply);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
+
+    // Close and reopen confirmation while the first replacement is still in flight, then start a second one.
+    await render({ confirmation: null });
+    await render();
+    await choose(SLOTS.projectRole.slot_id!);
+    await click(copy.apply);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
+
+    // Settling the stale first request must not unlock the newer in-flight replacement.
+    await act(async () => first.resolve({
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
+    }));
+    expect(applied).not.toHaveBeenCalled();
+    expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
+    await act(async () => { (propsOf(button(copy.apply)).onClick as () => void)(); });
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
+
+    // Resolving the newer request applies and unlocks cleanly.
+    await act(async () => second.resolve({
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
+    }));
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(propsOf(button(launchCopy.confirm)).disabled).toBeFalsy();
+  });
+
+  test('switching workspace invalidates an in-flight replacement and unlocks the new workspace', async () => {
+    const { api, render, button, click, choose, applied, request } = card();
+    const nextWorkspace = { path: '/other-repo', generation: 4 };
+    const first = deferred<ProjectResult>();
+    const second = deferred<ProjectResult>();
+    api.applyRoleModelUpgrades.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await render({}, request, true, { workspace });
+    await choose(SLOTS.projectRole.slot_id!);
+    await click(copy.apply);
+    expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
+
+    await render({}, request, true, { workspace: nextWorkspace });
+    expect(propsOf(button(launchCopy.confirm)).disabled).toBeFalsy();
+    await choose(SLOTS.projectRole.slot_id!);
+    await click(copy.apply);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
+      expected_workspace: nextWorkspace, selected_slot_ids: [SLOTS.projectRole.slot_id!],
+    });
+
+    await act(async () => first.resolve({
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
+    }));
+    expect(applied).not.toHaveBeenCalled();
+    expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
+
+    await act(async () => second.resolve({
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
+    }));
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(propsOf(button(launchCopy.confirm)).disabled).toBeFalsy();
+  });
+
+  test('stale legacy updateSceneMode response after workspace switch does not invoke onSceneModeUpdated', async () => {
+    const { api, render, click, applied, request } = card();
+    const nextWorkspace = { path: '/other-repo', generation: 4 };
+    const legacySceneSlot: UpgradeSlot = {
+      kind: 'scene', id: 'backend_core:review:0', from_spec: SLOTS.deviceScene.from_spec, to_spec: SLOTS.deviceScene.to_spec,
+    };
+    const legacyUpgrade = { ...sol, slots: [legacySceneSlot] };
+    const onSceneModeUpdated = vi.fn();
+    const sceneSave = deferred<SceneModeResponse>();
+    api.queryModelUpgrades.mockResolvedValue({ upgrades: [legacyUpgrade], refreshing: false });
+    api.updateSceneMode.mockReturnValueOnce(sceneSave.promise);
+    await render({
+      onSceneModeUpdated,
+      upgradeContext: {
+        client: api, workspace, request,
+        sceneMode: { state: 'on', customized: true, table: request.scenes!, adjustments: [] },
+      },
+    });
+    await click(copy.all);
+    expect(api.updateSceneMode).toHaveBeenCalledTimes(1);
+
+    await render({
+      onSceneModeUpdated,
+      upgradeContext: {
+        client: api, workspace: nextWorkspace, request,
+        sceneMode: { state: 'on', customized: true, table: request.scenes!, adjustments: [] },
+      },
+    });
+    await act(async () => sceneSave.resolve({
+      state: 'on', customized: true, table: request.scenes!, eligible: true, usable_models: 4, families: 2,
+      min_models: 4, min_families: 2, recommended: { table: request.scenes!, sources: {}, ranking_as_of: null },
+      adjustments: [], options: [],
+    }));
+    expect(onSceneModeUpdated).not.toHaveBeenCalled();
+    expect(applied).not.toHaveBeenCalled();
+  });
 });

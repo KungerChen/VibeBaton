@@ -112,7 +112,16 @@ def _timestamp(after: str | None = None) -> str:
     now = datetime.now(timezone.utc)
     if after is not None:
         # A successful update must invalidate the old CAS token even if the clock stalls.
-        now = max(now, datetime.fromisoformat(after) + timedelta(microseconds=1))
+        try:
+            prev = datetime.fromisoformat(after)
+        except ValueError:
+            prev = None
+        if prev is not None:
+            if prev.tzinfo is None:
+                prev = prev.replace(tzinfo=timezone.utc)
+            else:
+                prev = prev.astimezone(timezone.utc)
+            now = max(now, prev + timedelta(microseconds=1))
     return now.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 

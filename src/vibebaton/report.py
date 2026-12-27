@@ -1151,27 +1151,45 @@ def compute_run_telemetry(
     return telemetry
 
 
+_IN_FLIGHT_REVIEW_PURPOSES = ("review", *_REVIEW_PURPOSES)
+
+
 def derive_in_flight_review(events: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return the latest active review call whose completion has not been logged yet (#09)."""
-    def _pl(ev: dict[str, Any]) -> dict[str, Any]:
-        raw = ev.get("payload_json")
-        if isinstance(raw, str) and raw:
-            try:
-                parsed = json.loads(raw)
-                return parsed if isinstance(parsed, dict) else {}
-            except ValueError:
-                return {}
-        return {}
-    completed = {cid for ev in events if ev.get("kind") == "role_completed"
-                 and isinstance((cid := _pl(ev).get("call_id")), str) and cid}
-    for ev in reversed(events):
-        if ev.get("kind") != "role_invoked":
+    pending_by_call_id: dict[str, deque[int]] = defaultdict(deque)
+    pending_legacy: dict[tuple[str, str, str, str], deque[int]] = defaultdict(deque)
+    matched_invocations: set[int] = set()
+    parsed_payloads: dict[int, dict[str, Any]] = {}
+    for idx, ev in enumerate(events):
+        kind = ev.get("kind")
+        if kind not in ("role_invoked", "role_completed"):
             continue
-        p = _pl(ev)
+        p = _parse_json_payload(ev.get("payload_json"))
+        parsed_payloads[idx] = p
+        cid = p.get("call_id")
+        if isinstance(cid, str) and cid:
+            if kind == "role_invoked":
+                pending_by_call_id[cid].append(idx)
+            elif queue := pending_by_call_id.get(cid):
+                matched_invocations.add(queue.popleft())
+        else:
+            legacy_key = (
+                str(ev.get("actor") or ""),
+                str(p.get("role") or ""),
+                str(ev.get("task_id") or ""),
+                str(ev.get("milestone_id") or ""),
+            )
+            if kind == "role_invoked":
+                pending_legacy[legacy_key].append(idx)
+            elif queue := pending_legacy.get(legacy_key):
+                matched_invocations.add(queue.popleft())
+    for idx in range(len(events) - 1, -1, -1):
+        ev = events[idx]
+        if ev.get("kind") != "role_invoked" or idx in matched_invocations:
+            continue
+        p = parsed_payloads.get(idx) or {}
         role, cid = p.get("role"), p.get("call_id")
-        if role in ("milestone_reviewer", "micro_orchestrator") or p.get("purpose") == "review":
-            if isinstance(cid, str) and cid and cid in completed:
-                continue
+        if role in ("milestone_reviewer", "micro_orchestrator") or p.get("purpose") in _IN_FLIGHT_REVIEW_PURPOSES:
             return {
                 "status": "running",
                 "target_id": ev.get("task_id") or ev.get("milestone_id") or p.get("target_id") or "",

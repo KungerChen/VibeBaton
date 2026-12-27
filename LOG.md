@@ -9073,3 +9073,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`f7a7060a`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,492/4,492 passed**、`vite build` 8.80s 0 警告。
   - Python 双平台独立全量（`0a63300f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,327 passed / 0 failed / 7 skipped**，耗时再刷新低至 **91.7s（1 分 31 秒）**，累计较第 18 波提速 **260.1s / -73.9%**；回执 `0a63300ffa02-88bfb7ac8e35`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`cli.py` 1,489 行）。
+
+
+## 20261226-195800-opt-wave42-report-asst-launchbar-vitest
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@cf38017d`，代码提交 `b11c4b96`..`d7480249`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **助手记忆时间戳规范化与卡片取消幂等（`b11c4b96`）**：`assistant_memory.py:_timestamp` 捕获非法 ISO 字符串、将无时区与非 UTC 偏移时间统一转为 UTC `Z` 避免 `TypeError`/`ValueError` 500 与排序错乱；`assistant_actions.py:dismiss_card` 仅在卡片真正从 `pending -> dismissed` 时调用 `sessions.note_card_outcome`，消除重放与竞态重复写入 `_prompt_history`。
+  - **在途评审配对、发车栏替换竞态与 Vitest `test.projects` 迁移（`d7480249`）**：`report.py:derive_in_flight_review` 为缺失 `call_id` 的旧事件补齐 `(actor, role, task_id, milestone_id)` FIFO 配对并识别引擎全部 `_REVIEW_PURPOSES`；`GuidedLaunchBar.tsx` 在 `runReplace` 的 `finally` 改用 `if (active())` 防止旧替换解开新替换锁，工作区/弹窗关闭时递增 `replaceEpoch`，并在 `updateSceneMode` 返回后校验工作区一致再回调 `onSceneModeUpdated`；`web/vitest.config.cts` 将废弃的 `poolMatchGlobs` 迁移为 `test.projects`（`threads` + `forks`），彻底消除 Vitest 3.2.7 弃用警告且保留只读 `node_modules` 兼容。
+- **验证**：
+  - 前端全量（`d7480249`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,495/4,495 passed**（零 `DEPRECATED` 警告）、`vite build` 0 警告。
+  - Python 双平台独立全量（`d7480249`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,331 passed / 0 failed / 7 skipped**，回执 `d7480249b797-a6fbc8d922d0`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
