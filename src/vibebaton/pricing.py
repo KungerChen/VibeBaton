@@ -6,6 +6,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping
@@ -517,19 +518,23 @@ def _fetch_pricing(url: str, timeout_sec: float) -> bytes:
         opener = urllib.request.build_opener(_SafeRedirectHandler()).open
     else:
         opener = urllib.request.urlopen
-    with opener(url, timeout=timeout_sec) as response:
-        final_url = getattr(response, "geturl", lambda: None)()
-        if isinstance(final_url, str) and final_url:
-            final_parts = urllib.parse.urlsplit(final_url)
-            if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
-                raise ValueError("Pricing feed redirected to an unsupported URL scheme.")
-        try:
-            raw = response.read(_MAX_FEED_BYTES + 1)
-        except TypeError:
-            raw = response.read()
-        if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_FEED_BYTES:
-            raise ValueError(f"Pricing feed exceeded {_MAX_FEED_BYTES} bytes.")
-        return raw
+    try:
+        with opener(url, timeout=timeout_sec) as response:
+            final_url = getattr(response, "geturl", lambda: None)()
+            if isinstance(final_url, str) and final_url:
+                final_parts = urllib.parse.urlsplit(final_url)
+                if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
+                    raise ValueError("Pricing feed redirected to an unsupported URL scheme.")
+            try:
+                raw = response.read(_MAX_FEED_BYTES + 1)
+            except TypeError:
+                raw = response.read()
+            if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_FEED_BYTES:
+                raise ValueError(f"Pricing feed exceeded {_MAX_FEED_BYTES} bytes.")
+            return raw
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
 
 
 def _parse_official_payload(payload: bytes | str | Mapping[str, object]) -> dict[str, dict[str, float]]:

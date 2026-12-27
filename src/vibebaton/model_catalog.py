@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
@@ -430,19 +431,23 @@ def _default_fetcher(url: str, timeout_sec: float) -> bytes:
         opener = urllib.request.build_opener(_SafeRedirectHandler()).open
     else:
         opener = urllib.request.urlopen
-    with opener(request, timeout=timeout_sec) as response:
-        final_url = getattr(response, "geturl", lambda: None)()
-        if isinstance(final_url, str) and final_url:
-            final_parts = urllib.parse.urlsplit(final_url)
-            if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
-                raise ValueError("Model catalog redirected to an unsupported URL scheme.")
-        try:
-            raw = response.read(_MAX_FEED_BYTES + 1)
-        except TypeError:
-            raw = response.read()
-        if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_FEED_BYTES:
-            raise ValueError(f"Model catalog feed exceeded {_MAX_FEED_BYTES} bytes.")
-        return raw
+    try:
+        with opener(request, timeout=timeout_sec) as response:
+            final_url = getattr(response, "geturl", lambda: None)()
+            if isinstance(final_url, str) and final_url:
+                final_parts = urllib.parse.urlsplit(final_url)
+                if final_parts.scheme not in ("http", "https") or not final_parts.hostname:
+                    raise ValueError("Model catalog redirected to an unsupported URL scheme.")
+            try:
+                raw = response.read(_MAX_FEED_BYTES + 1)
+            except TypeError:
+                raw = response.read()
+            if isinstance(raw, (bytes, bytearray)) and len(raw) > _MAX_FEED_BYTES:
+                raise ValueError(f"Model catalog feed exceeded {_MAX_FEED_BYTES} bytes.")
+            return raw
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
 
 
 # Only first-party rows describe what VibeBaton's providers can actually call.
@@ -952,14 +957,18 @@ def _fetch_json_request(
     timeout_sec: float,
     opener: Callable[..., Any] | None,
 ) -> Any:
-    if opener is not None:
-        with opener(request, timeout=timeout_sec) as response:
-            raw = response.read(_MAX_FEED_BYTES + 1)
-    else:
-        custom = urllib.request.build_opener(_SafeRedirectHandler()) if _STDLIB_URLOPEN is urllib.request.urlopen else None
-        open_fn = custom.open if custom is not None else _STDLIB_URLOPEN
-        with open_fn(request, timeout=timeout_sec) as response:
-            raw = response.read(_MAX_FEED_BYTES + 1)
+    try:
+        if opener is not None:
+            with opener(request, timeout=timeout_sec) as response:
+                raw = response.read(_MAX_FEED_BYTES + 1)
+        else:
+            custom = urllib.request.build_opener(_SafeRedirectHandler()) if _STDLIB_URLOPEN is urllib.request.urlopen else None
+            open_fn = custom.open if custom is not None else _STDLIB_URLOPEN
+            with open_fn(request, timeout=timeout_sec) as response:
+                raw = response.read(_MAX_FEED_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
     if isinstance(raw, (bytes, bytearray)):
         if len(raw) > _MAX_FEED_BYTES:
             raise ValueError(f"Vendor models response exceeded {_MAX_FEED_BYTES} bytes.")

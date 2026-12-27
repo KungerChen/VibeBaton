@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import tempfile
 import tomllib
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -474,3 +476,17 @@ class TestPricing(unittest.TestCase):
             pricing.resolve_model_pricing("gpt-4o", **paths),
             pricing.ResolvedModelPricing("gpt-4o", 2.5, 10.0, 1.25, "builtin"),
         )
+
+    def test_fetch_pricing_closes_http_error_response(self) -> None:
+        url = "https://example.invalid/pricing.json"
+        fp = io.BytesIO(b"not found")
+        exc = urllib.error.HTTPError(url, 404, "Not Found", None, fp)
+        with (
+            patch.object(exc, "close", wraps=exc.close) as close_spy,
+            patch("vibebaton.pricing.urllib.request.urlopen", side_effect=exc),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                pricing._fetch_pricing(url, 5.0)
+        self.assertIs(raised.exception, exc)
+        close_spy.assert_called_once()
+        self.assertTrue(fp.closed)

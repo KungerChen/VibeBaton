@@ -9,6 +9,7 @@ import os
 import tempfile
 import tomllib
 import unittest
+import urllib.error
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from vibebaton.notifier import (
     AttentionEvent,
     AttentionNotifier,
     NotificationResult,
+    _post_webhook,
     build_toast_script,
     detect_webhook_format,
     format_webhook_payload,
@@ -290,6 +292,19 @@ class TestAttentionNotifier(unittest.TestCase):
         self.assertEqual(json.loads(request.data.decode("utf-8")), format_webhook_payload(event, _WEBHOOK_URL))
         self.assertEqual(urlopen.call_args.kwargs, {"timeout": 5.0})
         self.assertTrue(result.channels[0]["ok"])
+
+    def test_post_webhook_closes_http_error_response(self) -> None:
+        fp = io.BytesIO(b"bad gateway")
+        exc = urllib.error.HTTPError(_WEBHOOK_URL, 502, "Bad Gateway", None, fp)
+        with (
+            patch.object(exc, "close", wraps=exc.close) as close_spy,
+            patch("vibebaton.notifier.urllib.request.urlopen", side_effect=exc),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                _post_webhook(_WEBHOOK_URL, {"text": "hello"}, 5.0)
+        self.assertIs(raised.exception, exc)
+        close_spy.assert_called_once()
+        self.assertTrue(fp.closed)
 
     def test_default_toast_encodes_literal_strings_and_does_not_wait(self) -> None:
         event = replace(_EVENT, title="It's ready \u2019", message="Line one\r\n'$env:PATH'; `$literal")

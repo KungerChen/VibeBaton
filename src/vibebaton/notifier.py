@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
@@ -358,10 +359,14 @@ def _post_webhook(url: str, payload: dict[str, Any], timeout: float) -> None:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        final_url = getattr(response, "geturl", lambda: None)()
-        if isinstance(final_url, str) and final_url and _webhook_parts(final_url) is None:
-            raise ValueError("Webhook redirected to an unsupported URL.")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            final_url = getattr(response, "geturl", lambda: None)()
+            if isinstance(final_url, str) and final_url and _webhook_parts(final_url) is None:
+                raise ValueError("Webhook redirected to an unsupported URL.")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise
 
 
 def _failed_channel(channel: str, detail: str) -> ChannelResult:

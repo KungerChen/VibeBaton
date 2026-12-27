@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import tempfile
 import threading
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1140,6 +1143,48 @@ class CorruptCatalogCacheTests(unittest.TestCase):
                 # Deleting the custom credentials file immediately invalidates cache.
                 cred_b.unlink()
                 self.assertFalse(_has_dsh_account())
+
+    def test_default_fetcher_and_fetch_json_request_close_http_error(self) -> None:
+        url = "https://example.invalid/models.json"
+
+        fp1 = io.BytesIO(b"error")
+        exc1 = urllib.error.HTTPError(url, 503, "Service Unavailable", None, fp1)
+        with (
+            patch.object(exc1, "close", wraps=exc1.close) as close_spy1,
+            patch("vibebaton.model_catalog.urllib.request.urlopen", side_effect=exc1),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as raised1:
+                model_catalog._default_fetcher(url, 5.0)
+        self.assertIs(raised1.exception, exc1)
+        close_spy1.assert_called_once()
+        self.assertTrue(fp1.closed)
+
+        fp2 = io.BytesIO(b"unauthorized")
+        exc2 = urllib.error.HTTPError(url, 401, "Unauthorized", None, fp2)
+        req = urllib.request.Request(url)
+
+        def failing_opener(request, timeout):
+            raise exc2
+
+        with patch.object(exc2, "close", wraps=exc2.close) as close_spy2:
+            with self.assertRaises(urllib.error.HTTPError) as raised2:
+                model_catalog._fetch_json_request(req, 5.0, failing_opener)
+        self.assertIs(raised2.exception, exc2)
+        close_spy2.assert_called_once()
+        self.assertTrue(fp2.closed)
+
+        fp3 = io.BytesIO(b"rate limited")
+        exc3 = urllib.error.HTTPError(url, 429, "Too Many Requests", None, fp3)
+        fake_opener = type("_FakeOpener", (), {"open": staticmethod(lambda request, timeout: (_ for _ in ()).throw(exc3))})()
+        with (
+            patch.object(exc3, "close", wraps=exc3.close) as close_spy3,
+            patch("vibebaton.model_catalog.urllib.request.build_opener", return_value=fake_opener),
+        ):
+            with self.assertRaises(urllib.error.HTTPError) as raised3:
+                model_catalog._fetch_json_request(req, 5.0, None)
+        self.assertIs(raised3.exception, exc3)
+        close_spy3.assert_called_once()
+        self.assertTrue(fp3.closed)
 
 
 if __name__ == "__main__":

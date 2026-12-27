@@ -86,11 +86,12 @@ def _open(request: urllib.request.Request, timeout: float) -> tuple[int, str]:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return int(response.status), ""
     except urllib.error.HTTPError as exc:
-        try:
-            body = exc.read(2048).decode("utf-8", "replace")
-        except OSError:
-            body = ""
-        return int(exc.code), body
+        with exc:
+            try:
+                body = exc.read(2048).decode("utf-8", "replace")
+            except OSError:
+                body = ""
+            return int(exc.code), body
 
 
 def verify_credential(
