@@ -43,6 +43,11 @@ _REVIEWER_ROLES = frozenset({"micro_reviewer", "micro_orchestrator", "milestone_
 _PANEL_EVENT_KINDS = frozenset({
     "panel_started", "panel_member_completed", "panel_synthesized", "panel_trace_recorded",
 })
+# Every kind derive_handoffs and gate_receipts consume.
+HANDOFF_EVENT_KINDS = (
+    "role_invoked", "role_completed", "gate_receipt", "task_passed", "task_review_passed", "task_review_rejected",
+    "milestone_passed", "milestone_rejected", "task_changes", "ready_for_final_gate", "final_gate_approved",
+)
 _TRACE_STATUSES = frozenset({"valid", "invalid_references", "missing", "malformed"})
 
 

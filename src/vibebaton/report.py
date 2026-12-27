@@ -1159,21 +1159,12 @@ def compute_run_telemetry(
 
 def derive_in_flight_review(events: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return the latest active review call whose completion has not been logged yet (#09)."""
-    def _pl(ev: dict[str, Any]) -> dict[str, Any]:
-        raw = ev.get("payload_json")
-        if isinstance(raw, str) and raw:
-            try:
-                parsed = json.loads(raw)
-                return parsed if isinstance(parsed, dict) else {}
-            except ValueError:
-                return {}
-        return {}
     completed = {cid for ev in events if ev.get("kind") == "role_completed"
-                 and isinstance((cid := _pl(ev).get("call_id")), str) and cid}
+                 and isinstance((cid := _parse_json_payload(ev.get("payload_json")).get("call_id")), str) and cid}
     for ev in reversed(events):
         if ev.get("kind") != "role_invoked":
             continue
-        p = _pl(ev)
+        p = _parse_json_payload(ev.get("payload_json"))
         role, cid = p.get("role"), p.get("call_id")
         if role in ("milestone_reviewer", "micro_orchestrator") or p.get("purpose") == "review":
             if isinstance(cid, str) and cid and cid in completed:
@@ -1235,12 +1226,15 @@ def derive_inbox(
         if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
             continue
         run_id = str(run["id"])
-        milestones = store.get_milestones(run_id)
+        run_status = str(run.get("status") or "PENDING")
         tasks = store.get_tasks(run_id)
+        # An active run can only need attention for a cooling task.
+        if run_status in ("RUNNING", "PLANNING") and all(task["status"] != "COOLDOWN" for task in tasks):
+            continue
+        milestones = store.get_milestones(run_id)
         events = store.get_events(run_id, limit=-1)
         if events_out is not None:
             events_out[run_id] = events
-        run_status = str(run.get("status") or "PENDING")
         task_map = {str(task["id"]): task for task in tasks}
         attention = _compute_run_attention(run, run_status, milestones, task_map, events, now_ts)
         if not attention:
