@@ -66,7 +66,7 @@ import { useRepairSummary } from './FailureRecoverySection';
 import { eventPayload as asRecord, isCompletedTask, loadSignOffLineage } from './signOffLineage';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
-import { GateActivity, runningGates } from './GateActivity';
+import { GateActivity } from './GateActivity';
 import { LiveCallOutput } from './LiveCallOutput';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
 import { converge, type ReviewSettings } from './reviewSeparation';
@@ -1386,12 +1386,28 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
   const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)
     ? selectedNode.id.slice(LIVE_MILESTONE_NODE_PREFIX.length) || null : null;
-  const loadGateLog = typeof runClient.getRunGateLog === 'function'
-    ? (id: string, key: string) => runClient.getRunGateLog(id, key) : undefined;
+  const loadGateLog = useMemo(
+    () => typeof runClient.getRunGateLog === 'function'
+      ? (id: string, key: string) => runClient.getRunGateLog(id, key) : undefined,
+    [runClient],
+  );
   // An older client has no live output; the drawers and the dock then stay as they were.
-  const loadLiveOutput = typeof runClient.getRunLiveOutput === 'function'
-    ? (id: string, query: { target?: string; call?: number; offset: number; raw: boolean }) => runClient.getRunLiveOutput(id, query)
-    : undefined;
+  const loadLiveOutput = useMemo(
+    () => typeof runClient.getRunLiveOutput === 'function'
+      ? (id: string, query: { target?: string; call?: number; offset: number; raw: boolean }) => runClient.getRunLiveOutput(id, query)
+      : undefined,
+    [runClient],
+  );
+  const loadArtifact = useCallback(
+    (key: string) => runClient.getRunArtifact(shownRunId ?? '', key),
+    [runClient, shownRunId],
+  );
+  const loadDockLiveOutput = useMemo(
+    () => loadLiveOutput && shownRunId
+      ? (call: number, offset: number, raw: boolean) => loadLiveOutput(shownRunId, { call, offset, raw })
+      : undefined,
+    [loadLiveOutput, shownRunId],
+  );
   const relaySelection = selectedEdge || selectedNode ? selection : null;
   // The stop after planning exists to change node models: a selected node or handoff opens in front of its card,
   // and clearing the selection shows the card again. Every other decision keeps the drawer.
@@ -1400,12 +1416,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
   const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
   const receipts = handoffs?.runId === shownRunId ? handoffs.receipts : null;
-  const hasRunningGate = liveNowSec === undefined
-    && hasDock
-    && snapshot.run?.status !== 'PAUSED'
-    && snapshot.run?.status !== 'WAITING_HUMAN'
-    && runningGates(snapshot, receipts).length > 0;
-  const dockGateNowSec = useLiveClock(hasRunningGate, snapshot?.telemetry?.server_now);
   const lastEventId = snapshot?.events[snapshot.events.length - 1]?.id;
   const runStatus = snapshot?.run?.status;
   const panelEventCount = snapshot?.events.reduce(
@@ -1631,15 +1641,16 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }
 
   /** Selection only changes the drawer; the session remembers a selected task, as it always has. */
-  function selectRelay(next: RelaySelection | null) {
+  const savedOpenDrawer = session?.open_drawer ?? null;
+  const sessionActiveRunId = session?.active_run_id;
+  const selectRelay = useCallback((next: RelaySelection | null) => {
     setFocusProposalId(null);
     setSelection(next);
     const taskId = next?.kind === 'node' ? taskIdFromNodeId(next.id) : null;
-    const saved = session?.open_drawer ?? null;
-    if (viewingOther || !runId || session?.active_run_id !== runId || resetBusy || resetInFlight.current) return;
-    if (taskId ? saved?.run_id === runId && saved.task_id === taskId : !saved) return;
+    if (viewingOther || !runId || sessionActiveRunId !== runId || resetBusy || resetInFlight.current) return;
+    if (taskId ? savedOpenDrawer?.run_id === runId && savedOpenDrawer.task_id === taskId : !savedOpenDrawer) return;
     saveSession({ open_drawer: taskId ? { run_id: runId, task_id: taskId } : null });
-  }
+  }, [savedOpenDrawer, sessionActiveRunId, viewingOther, runId, resetBusy, saveSession]);
   function selectProposal(memberId: string, proposalId: string) {
     selectRelay({ kind: 'node', id: `${PANEL_SPECIALIST_NODE_PREFIX}${memberId}` });
     setFocusProposalId(proposalId);
@@ -2090,12 +2101,34 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     else if (snapshot) primaryTarget = 'signoff';
   }
 
-  const dockAction: DockAction | null = dockOffer && {
-    ...dockOffer,
-    primary: primaryTarget === 'dock',
-    // A click on what was offered before the run, its state or the workspace changed does nothing.
-    onAct: () => { if (currentDockKey.current === dockKey && !switchingWorkspace.current) dockOffer.onAct(); },
+  const dockActRef = useRef<() => void>(() => {});
+  dockActRef.current = () => {
+    if (currentDockKey.current === dockKey && !switchingWorkspace.current) dockOffer?.onAct();
   };
+  const dockActionLabel = dockOffer?.label ?? null;
+  const dockActionDisabledReason = dockOffer?.disabledReason;
+  const dockActionPrimary = primaryTarget === 'dock';
+  const dockAction = useMemo<DockAction | null>(() => (
+    dockActionLabel === null ? null : {
+      label: dockActionLabel,
+      disabledReason: dockActionDisabledReason,
+      primary: dockActionPrimary,
+      // A click on what was offered before the run, its state or the workspace changed does nothing.
+      onAct: () => dockActRef.current(),
+    }
+  ), [dockActionLabel, dockActionDisabledReason, dockActionPrimary]);
+
+  const signOffSummary = useMemo<SignOffSummary | null>(() => {
+    if (runStep !== 'signoff' || !shownRunId || !snapshot) return null;
+    return {
+      ...signOffSummaryFromSnapshot(snapshot),
+      reportUrl: signOffClient.runReportUrl?.(shownRunId, locale) ?? '',
+      totalCostUsd: snapshot.telemetry?.billing?.total_cost_usd ?? null,
+      usage: snapshot.telemetry?.billing ?? null,
+      workspacePath,
+      deliverables: signOffDeliverablesFromSnapshot(snapshot),
+    };
+  }, [runStep, shownRunId, snapshot, signOffClient, locale, workspacePath]);
 
   /** Back from an earlier stage. The status of a paused run does not say it stood at Sign-Off, so its address has to. */
   function leaveLookBack() {
@@ -2934,7 +2967,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                       {backToOverview}
                       <HandoffCard key={selectedEdge.id} runId={shownRunId} handoff={handoffForEdge(selectedEdge, handoffList)}
                         fromLabel={nodeLabel(selectedEdge.source)} toLabel={nodeLabel(selectedEdge.target)} locale={locale}
-                        loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)} />
+                        loadArtifact={loadArtifact} />
                     </DrawerPanel>
                   ) : null}
                   {owner === 'overview' ? (
@@ -2972,7 +3005,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </div>
         )}
 
-        {runStep === 'signoff' && shownRunId && snapshot && (
+        {runStep === 'signoff' && shownRunId && snapshot && signOffSummary && (
           <div className="guided-workbench__stage" hidden={lookBackStep !== null}>
             {launchNotice}
             {archivedBanner}
@@ -2986,14 +3019,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   primary={primaryTarget === 'signoff'}
                   repair={repairSummary}
                   runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
-                  summary={{
-                    ...signOffSummaryFromSnapshot(snapshot),
-                    reportUrl: signOffClient.runReportUrl?.(shownRunId, locale) ?? '',
-                    totalCostUsd: snapshot.telemetry?.billing?.total_cost_usd ?? null,
-                    usage: snapshot.telemetry?.billing ?? null,
-                    workspacePath,
-                    deliverables: signOffDeliverablesFromSnapshot(snapshot),
-                  }}
+                  summary={signOffSummary}
                   locale={locale}
                   priorRfc={session?.brainstorm.latest_rfc_draft}
                   lineageLoader={lineageLoader}
@@ -3067,11 +3093,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             locale={locale}
             syncStatus={syncStatus}
             reconnecting={reconnecting}
-            loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)}
+            loadArtifact={loadArtifact}
             loadRelayTimeline={loadRelayTimeline}
-            loadLiveOutput={loadLiveOutput && ((call, offset, raw) => loadLiveOutput(shownRunId, { call, offset, raw }))}
+            loadLiveOutput={loadDockLiveOutput}
             loadGateLog={loadGateLog}
-            nowSec={liveNowSec ?? (hasRunningGate ? dockGateNowSec : undefined)}
+            nowSec={liveNowSec}
             action={dockAction}
           />
         ) : null}

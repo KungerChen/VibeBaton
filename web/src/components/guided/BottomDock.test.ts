@@ -243,7 +243,8 @@ describe('dock interactions', () => {
     const localStorage = (globalThis.window as unknown as { localStorage?: unknown } | undefined)?.localStorage;
     let view: ReactNode;
     let dockProps = props(extra);
-    function Probe() { view = BottomDock(dockProps); return null; }
+    const renderBottomDock = (BottomDock as unknown as { type: (p: BottomDockProps) => ReactNode }).type;
+    function Probe() { view = renderBottomDock(dockProps); return null; }
     const { render } = await mount(createElement(Probe), {
       setup: ({ win }) => { if (localStorage) Object.assign(win, { localStorage }); },
     });
@@ -1155,6 +1156,45 @@ describe('dock interactions', () => {
       const updatedIds = collectElements(dock.container, (el) => el.className === 'bottom-dock__event')
         .map((el) => el.getAttribute('data-event-id'));
       expect(updatedIds).toEqual(['1', '2', '3', '4', '5']);
+    });
+
+    test('ticks the live gate elapsed clock internally without parent re-renders when nowSec is omitted', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(200_000);
+      const loadGateLog = vi.fn().mockResolvedValue({
+        run_id: 'run-abc123', log_key: 'log-1', text: 'running...', size: 10,
+        truncated: false, finished: false, exit_code: null,
+      });
+      const liveSnapshot: LiveRunSnapshot = {
+        ...snapshot,
+        run: { ...snapshot.run, status: 'RUNNING' },
+        tasks: [{ id: 'T1', status: 'GATE_CHECKING' }],
+        events: [
+          { id: 5, kind: 'gate_started', created_at: 190, payload: { scope: 'task', target_id: 'T1', log_key: 'log-1' } },
+        ],
+      };
+      try {
+        const dock = await renderDock(
+          { [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' },
+          { snapshot: liveSnapshot, loadGateLog },
+        );
+        expect(dock.container.textContent).toContain('Elapsed 10s');
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        expect(dock.container.textContent).toContain('Elapsed 12s');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test('skips re-rendering BottomDock via React.memo when props are referentially unchanged', async () => {
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
+      const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+      try {
+        await dock.rerender({});
+        expect(timeSpy).not.toHaveBeenCalled();
+      } finally {
+        timeSpy.mockRestore();
+      }
     });
   });
 });

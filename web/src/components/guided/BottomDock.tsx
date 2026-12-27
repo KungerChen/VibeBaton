@@ -7,7 +7,7 @@ import {
 import {
   ApiError, type GateLiveLog, type GateReceipt, type LiveOutputChunk, type RelayTimelineResponse, type RunArtifactResponse,
 } from '../../api/client';
-import { formatDurationSec } from '../../engine/liveClock';
+import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { eventPayload, formatLiveEventMessage, translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderModel, translateRole } from '../../i18n/presets';
@@ -17,7 +17,7 @@ import type { LiveRunSnapshot } from '../../types/graph';
 import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { toArtifactMarkdown } from '../ui/markdown/artifact';
 import { browserStorage } from './ContextDrawer';
-import { gateNowSec, LiveGate, runningGates, testSummary } from './GateActivity';
+import { gateNowSec, LiveGate, runningGates, testSummary, type RunningGateItem } from './GateActivity';
 import { localizeGuidedError } from './guidedErrors';
 import { LiveCallOutput } from './LiveCallOutput';
 import { RelaySwimlanes } from './RelaySwimlanes';
@@ -286,11 +286,44 @@ export interface BottomDockProps {
   action?: DockAction | null;
 }
 
+// Isolate the 1s running-gate clock so neither GuidedWorkbench nor BottomDock re-renders every second.
+const DockLiveGate = memo(function DockLiveGate({
+  runId,
+  gate,
+  locale,
+  snapshot,
+  nowSec,
+  loadLog,
+}: {
+  runId: string;
+  gate: RunningGateItem;
+  locale: Locale;
+  snapshot: LiveRunSnapshot;
+  nowSec?: number;
+  loadLog?: (runId: string, logKey: string) => Promise<GateLiveLog>;
+}) {
+  const active = nowSec === undefined
+    && snapshot.run?.status !== 'PAUSED'
+    && snapshot.run?.status !== 'WAITING_HUMAN';
+  const localNowSec = useLiveClock(active, snapshot.telemetry?.server_now);
+  const effectiveNowSec = nowSec ?? (active ? localNowSec : undefined);
+  return (
+    <LiveGate
+      runId={runId}
+      gate={gate}
+      locale={locale}
+      nowSec={gateNowSec(snapshot.run, snapshot.events, effectiveNowSec)}
+      loadLog={loadLog}
+      fillHeight
+    />
+  );
+});
+
 /**
  * The dock under Build and Sign-Off: one line with the latest event, or the Timeline, Terminal, Gates and Relay
  * tabs. Only the user's own expand and tab choice are remembered.
  */
-export function BottomDock({
+export const BottomDock = memo(function BottomDock({
   runId, snapshot, receipts, receiptsFailed = false, locale, signOff = false, syncStatus, reconnecting, loadArtifact, loadRelayTimeline,
   loadLiveOutput, loadGateLog, nowSec, action,
 }: BottomDockProps) {
@@ -726,8 +759,8 @@ export function BottomDock({
                     <span>{relay.handoff.scopes[resolvedLive.scope]}</span>{' '}
                     <code>{resolvedLive.target_id}</code>
                   </p>
-                  <LiveGate runId={runId} gate={resolvedLive} locale={locale}
-                    nowSec={gateNowSec(snapshot.run, snapshot.events, nowSec)} loadLog={loadGateLog} fillHeight />
+                  <DockLiveGate runId={runId} gate={resolvedLive} locale={locale}
+                    snapshot={snapshot} nowSec={nowSec} loadLog={loadGateLog} />
                 </div>
               ) : resolvedReceipt && detail ? (
                 <div className="bottom-dock__gate-receipt-detail">
@@ -873,4 +906,4 @@ export function BottomDock({
       ) : null}
     </section>
   );
-}
+});
