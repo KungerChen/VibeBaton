@@ -861,7 +861,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [firstUse, setFirstUse] = useState<FirstUseState>('loading');
   const [editorRequested, setEditorRequested] = useState(false);
   const reportFirstUse = useCallback((state: 'first' | 'configured' | 'failed') => {
-    setFirstUse(previous => previous === 'accepted' ? previous : state);
+    // A retried load that cannot read the profiles must not waive a consent already known to be needed.
+    setFirstUse(previous => previous === 'accepted' || (previous === 'first' && state === 'failed') ? previous : state);
   }, []);
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
@@ -1059,8 +1060,20 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [setupOpen, setSetupOpen] = useState(false);
   const [toolChecks, setToolChecks] = useState(0);
   const [recheckFailed, setRecheckFailed] = useState(false);
+  const recheckRound = useRef(0);
+  /** Only the newest check reports a failure or reloads the tools; the wizard's own retries can replace it too (undefined). */
+  const recheckSetup = useCallback(async (report: SetupReadinessReport, reloadTools = false) => {
+    const round = ++recheckRound.current;
+    const fresh = await report.recheck();
+    if (fresh !== undefined && round === recheckRound.current) {
+      setRecheckFailed(fresh === null);
+      if (fresh && reloadTools) setToolChecks((count) => count + 1);
+    }
+    return fresh;
+  }, []);
   const entryChecked = useRef(false);
   function returnToSetup() {
+    recheckRound.current += 1;
     setSetupOpen(false);
     setCarriedDraft(undefined);
     setLineup(null);
@@ -1084,8 +1097,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   useEffect(() => {
     if (!setupReport || checkedVersion.current === providersVersion) return;
     checkedVersion.current = providersVersion;
-    void setupReport.recheck().then((fresh) => setRecheckFailed(fresh === null));
-  }, [providersVersion, setupReport]);
+    void recheckSetup(setupReport);
+  }, [providersVersion, recheckSetup, setupReport]);
   const reportSetup = useCallback((report: SetupReadinessReport) => setSetupReport(report), []);
   const [healthQuotas, setHealthQuotas] = useState<ProviderQuotaEntry[]>(() => (
     apiMode !== 'demo' && typeof client?.cachedQuotas === 'function' ? client.cachedQuotas() : []
@@ -1236,8 +1249,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const launchBlock = checkFailed || readiness?.state === 'blocked'
     ? readinessReasonTexts(readiness, checkFailed, locale).join(locale === 'zh' ? '；' : '; ') : null;
   const checkBeforeLaunch = setupReport ? async (launchTeam: WorkflowLineup): Promise<boolean> => {
-    const fresh = await setupReport.recheck();
-    setRecheckFailed(fresh === null);
+    const fresh = await recheckSetup(setupReport);
     const verdict = fresh ? workspaceReadiness(fresh, launchTeam.roles) : null;
     return verdict !== null && verdict.state !== 'blocked';
   } : undefined;
@@ -2575,10 +2587,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
             onRefresh={() => {
-              if (setupReport) void setupReport.recheck().then((fresh) => {
-                setRecheckFailed(fresh === null);
-                if (fresh) setToolChecks((count) => count + 1);
-              });
+              if (setupReport) void recheckSetup(setupReport, true);
               if (apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
                 void client.refreshQuotas().then(setHealthQuotas);
               }
