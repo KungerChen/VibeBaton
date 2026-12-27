@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Final, Literal
 
-from ._atomic_fs import atomic_replace, atomic_unlink, suppress_unlink
+from ._atomic_fs import atomic_unlink, suppress_unlink
 from .qr_svg import encode_qr_svg
 
 COOKIE_NAME: Final[str] = "vb_remote_session"
@@ -33,6 +33,7 @@ _TAILSCALE_IPV6_NET: Final[ipaddress.IPv6Network] = ipaddress.ip_network("fd7a:1
 _SESSION_TOUCH_INTERVAL_SEC: Final[float] = 60.0
 # Pauses between startup reads of remote_auth.json while, for example, a virus scanner holds it.
 _STARTUP_READ_RETRY_SEC: Final[tuple[float, ...]] = (0.05, 0.1, 0.2)
+_REPLACE_RETRY_SEC: Final[tuple[float, ...]] = (0.01, 0.02, 0.04, 0.08, 0.16)
 
 
 class InvalidPairingCodeError(ValueError):
@@ -99,7 +100,14 @@ def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
         except OSError:
             pass  # File systems without POSIX modes refuse chmod; refusing to save would lock the user out.
         # On Windows another open handle (a scanner, the launcher reading it) refuses the replace for a moment.
-        atomic_replace(tmp_path, path)
+        for delay in (*_REPLACE_RETRY_SEC, None):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if delay is None:
+                    raise
+                time.sleep(delay)
     except BaseException:
         # Only a temp file that never replaced the target is cleaned up, and failing to remove it changes nothing.
         suppress_unlink(tmp_path)

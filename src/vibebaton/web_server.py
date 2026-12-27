@@ -623,7 +623,7 @@ def _replace_file_with_retry(src: Path, dst: Path, timeout: float = 0.25) -> Non
     deadline = monotonic() + timeout
     while True:
         try:
-            os.replace(src, dst)
+            Path(src).replace(dst)
             return
         except PermissionError as exc:
             if getattr(exc, "winerror", None) not in (5, 32) or monotonic() >= deadline:
