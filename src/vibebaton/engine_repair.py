@@ -583,10 +583,14 @@ class RepairMixin:
             try:
                 _engine.git_ops.apply_worktree_presets(self.repo_path, isolated, self.cfg.worktree)
 
-                def check() -> None:
-                    if (_engine.git_ops.check_sealed_candidate(isolated, candidate) != "HEAD"
+                def check() -> str:
+                    isolated_attachment, isolated_common, _ = _engine.git_ops._check_sealed_candidate_checkout(
+                        isolated, candidate
+                    )
+                    if (isolated_attachment != "HEAD"
                             or _engine.git_ops.check_sealed_candidate(workdir, candidate) != attachment):
                         raise _engine.GitError("Gate checkout or source branch changed")
+                    return _engine.evidence._checkout_digest(isolated_common, isolated, isolated_attachment)
 
                 def start(index: int, total: int, command: str) -> Path:
                     # record_gate_started checks both sealed trees and HEAD attachments before writing the start event.
@@ -606,13 +610,14 @@ class RepairMixin:
                                                scope=node.node_kind, credentials_path=self.credentials_path):
                     suite = await _engine.run_gate_suite(commands, workdir=isolated, timeout_sec=timeout,
                                                        on_command_start=start, capture_command_errors=True)
-                check()
+                isolated_checkout = check()
                 self.store.log_event(node.run_id, "gate_commands_finished", task_id=task_id, milestone_id=mid,
                                      payload=dict(gate_owner, passed=bool(suite.passed and len(suite.results) == len(commands)
                                          and all(_engine.evidence.receipt_payload(node.node_kind, node.target_id, r)["passed"]
                                                  for r in suite.results))))
                 _engine.record_gate_receipts(self.store, node.run_id, node.node_kind, node.target_id, suite.results,
-                                     milestone_id=mid, validation=validation, workdir=isolated)
+                                     milestone_id=mid, validation=validation, workdir=isolated,
+                                     _verified_checkout=isolated_checkout)
                 results = [replace(r, passed=False) if not _engine.evidence.receipt_payload(
                     node.node_kind, node.target_id, r)["passed"] else r for r in suite.results]
                 if not suite.passed or any(not r.passed for r in results):
