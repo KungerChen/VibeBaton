@@ -57,6 +57,7 @@ from .assistant_memory import InvalidId, InvalidMemory, MemoryFull, MemoryStore
 from .assistant_profile import default_profile_path
 from .blocking import blocked_scope
 from .brainstorm import RFC_RELATIVE_PATH, auto_select_l0_model, brainstorm_turn, confirm_blueprint
+from .cli_runner import windows_system_binary
 from .config import (
     ALLOWED_BUDGET_PROFILES,
     BatonConfig,
@@ -93,6 +94,7 @@ from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
 from .git_ops import (
     GIT_TIMEOUT_SEC,
     GitError,
+    resolve_git_executable,
     _attach_shared_node_modules,
     _detach_shared_node_modules,
     _sanitized_git_env,
@@ -1566,7 +1568,7 @@ def _hold_verified_ref(
     with tempfile.TemporaryFile() as diagnostics:
         # Wait out a short-lived lock (gc, pack-refs) instead of mistaking it for a moved base.
         git = subprocess.Popen(
-            ["git", "-C", str(repo), "-c", f"core.filesRefLockTimeout={lock_timeout_ms}", "update-ref", "--stdin"],
+            [resolve_git_executable(), "-C", str(repo), "-c", f"core.filesRefLockTimeout={lock_timeout_ms}", "update-ref", "--stdin"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics,
             env=_sanitized_git_env(), **win_no_window,
         )
@@ -1615,7 +1617,7 @@ async def _rollback_owned_base_ref(
     # Spool stderr to a file so even a verbose hook can finish during prepare.
     with tempfile.TemporaryFile() as diagnostics:
         git = await asyncio.create_subprocess_exec(
-            "git", "-C", str(repo), "update-ref", "--stdin",
+            resolve_git_executable(), "-C", str(repo), "update-ref", "--stdin",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=diagnostics,
             env=_sanitized_git_env(), **win_no_window,
         )
@@ -2089,7 +2091,7 @@ def _open_local_path(target: Path, *, reveal: bool = False) -> None:
             name = target.name.lower().rstrip(". ")
             reveal = any(name.endswith(ext) for ext in executable)
         if reveal and target.is_file():
-            subprocess.Popen(["explorer", f"/select,{target}"], shell=False)
+            subprocess.Popen([windows_system_binary("explorer"), f"/select,{target}"], shell=False)
         else:
             os.startfile(str(target))
     elif sys.platform == "darwin":
@@ -2136,7 +2138,7 @@ def _pick_workspace_directory(initial_dir: Path, title: str = "Choose Project Fo
                 "Write-Output $dlg.SelectedPath }"
             )
             proc = subprocess.run(
-                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                [windows_system_binary("powershell"), "-NoProfile", "-STA", "-Command", ps_script],
                 env={**os.environ, "VIBEBATON_INITIAL_DIR": start, "VIBEBATON_DIALOG_TITLE": title},
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",

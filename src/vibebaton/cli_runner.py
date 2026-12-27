@@ -195,11 +195,38 @@ def subprocess_tree_options() -> dict[str, int | bool]:
 
 
 _TASKKILL_TIMEOUT_SEC = 0.75
+_WINDOWS_SYSTEM_BINARIES: dict[str, tuple[str, ...]] = {
+    "taskkill": ("System32", "taskkill.exe"),
+    "taskkill.exe": ("System32", "taskkill.exe"),
+    "powershell": ("System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    "powershell.exe": ("System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    "explorer": ("explorer.exe",),
+    "explorer.exe": ("explorer.exe",),
+}
+
+
+def windows_system_binary(name: str) -> str:
+    """Resolve a built-in Windows system binary via SystemRoot to avoid CWD hijacking."""
+    if os.name != "nt":
+        return name
+    rel = _WINDOWS_SYSTEM_BINARIES.get(name.lower())
+    if rel is None:
+        return name
+    system_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    candidate = os.path.join(system_root, *rel)
+    if os.path.isfile(candidate):
+        return candidate
+    return name
+
+
+def _is_bare_executable_name(binary: str) -> bool:
+    """Return True when ``binary`` has no path separators and is not drive-qualified."""
+    return bool(binary) and "/" not in binary and "\\" not in binary and not PureWindowsPath(binary).drive
 
 
 def _taskkill(pid: int, *, timeout: float | None = None) -> bool:
     result = subprocess.run(
-        ["taskkill", "/T", "/F", "/PID", str(pid)],
+        [windows_system_binary("taskkill"), "/T", "/F", "/PID", str(pid)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -893,6 +920,8 @@ async def run_provider_cli(
     start = time.monotonic()
 
     try:
+        if resolved_exe is None and os.name == "nt" and _is_bare_executable_name(exe):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), exe)
         proc, job = await _start_cli_process(cmd, workdir, env, provider.prompt_via == "stdin", _managed_job)
     except OSError as exc:
         if recover_startup_errors and (

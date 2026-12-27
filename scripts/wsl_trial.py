@@ -20,6 +20,14 @@ BASELINE = "2ee37453"
 MAX_WSL_JOBS = 24
 DEFAULT_WSL_JOBS = min(20, os.cpu_count() or 14)
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def wsl_executable() -> str:
+    if sys.platform == "win32":
+        candidate = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wsl.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return "wsl.exe"
 # A platform partition can cover the whole inventory. The coordinator already
 # owns the slot. Older checkouts predate the locked_wait entry point.
 PARTITION = ("import sys; sys.path.insert(0,'scripts'); from run_tests_parallel import main; "
@@ -210,7 +218,7 @@ def main():
     if selection is not None:
         config["selection"] = selection
     args.out.mkdir(parents=True, exist_ok=False)
-    command = ["wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec",
+    command = [wsl_executable(), "--distribution", DISTRO, "--cd", "/", "--exec",
                "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8",
                "/usr/bin/python3", "-I", "-B", "-c",
                f"import sys; exec(compile(sys.stdin.buffer.read({len(guest)}), 'guest.py', 'exec'))"]

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 GIT_TIMEOUT_SEC = 30.0
+_GIT_CMD_TIMEOUT_SEC = 300.0
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _VERIFIED_ANCESTRY_MAX = 8192
 _VERIFIED_ANCESTRY_LOCK = threading.Lock()
@@ -183,11 +184,23 @@ def _no_window_options() -> dict[str, int]:
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
+def resolve_git_executable() -> str:
+    """Return a CWD-safe Git executable path on Windows, or ``"git"`` on POSIX."""
+    if os.name != "nt":
+        return "git"
+    from .cli_runner import _which_without_curdir
+
+    resolved = _which_without_curdir("git")
+    if not resolved:
+        raise FileNotFoundError("git executable not found on PATH")
+    return resolved
+
+
 def probe_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run Git with a bounded wait and return None if it cannot complete."""
     try:
         return subprocess.run(
-            ["git", "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
+            [resolve_git_executable(), "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
             env=_sanitized_git_env(), text=True, encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT_SEC,
             check=False, **_no_window_options(),
         )
@@ -213,17 +226,21 @@ def _run_git_bytes(
     env = _sanitized_git_env()
     if index_file is not None:
         env["GIT_INDEX_FILE"] = str(index_file)
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(repo),
-        env=env,
-        capture_output=True,
-        # On Windows, inheriting a pipe another thread is reading can block Git even for ls-files.
-        stdin=subprocess.DEVNULL if input_bytes is None else None,
-        input=input_bytes,
-        check=False,
-        **_no_window_options(),
-    )
+    try:
+        proc = subprocess.run(
+            [resolve_git_executable(), *args],
+            cwd=str(repo),
+            env=env,
+            capture_output=True,
+            # On Windows, inheriting a pipe another thread is reading can block Git even for ls-files.
+            stdin=subprocess.DEVNULL if input_bytes is None else None,
+            input=input_bytes,
+            timeout=_GIT_CMD_TIMEOUT_SEC,
+            check=False,
+            **_no_window_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git {' '.join(args)} timed out after {_GIT_CMD_TIMEOUT_SEC:g}s") from exc
     if check and proc.returncode != 0:
         detail = (
             proc.stderr.decode("utf-8", errors="replace").strip()
@@ -250,18 +267,22 @@ def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str
             )
         except UnicodeDecodeError as exc:
             raise GitError("Git returned a path that cannot be represented as UTF-8") from exc
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(repo),
-        env=_sanitized_git_env(),
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        **_no_window_options(),
-    )
+    try:
+        proc = subprocess.run(
+            [resolve_git_executable(), *args],
+            cwd=str(repo),
+            env=_sanitized_git_env(),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_GIT_CMD_TIMEOUT_SEC,
+            check=False,
+            **_no_window_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git {' '.join(args)} timed out after {_GIT_CMD_TIMEOUT_SEC:g}s") from exc
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
     return proc
@@ -2392,17 +2413,21 @@ def _check_merge_source(repo: Path, candidate: Candidate, source: str) -> None:
 @functools.lru_cache(maxsize=4096)
 def _check_ref_format(ref: str) -> bool:
     """Validate ``ref`` via ``git check-ref-format`` (pure syntax check, repo-independent)."""
-    proc = subprocess.run(
-        ["git", "check-ref-format", ref],
-        env=_sanitized_git_env(),
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        **_no_window_options(),
-    )
+    try:
+        proc = subprocess.run(
+            [resolve_git_executable(), "check-ref-format", ref],
+            env=_sanitized_git_env(),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GIT_TIMEOUT_SEC,
+            check=False,
+            **_no_window_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git check-ref-format {ref} timed out after {GIT_TIMEOUT_SEC:g}s") from exc
     return proc.returncode == 0
 
 

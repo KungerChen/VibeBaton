@@ -9,7 +9,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
@@ -769,10 +768,19 @@ def _stop_existing_studio_on_port(port: int, timeout_sec: float = 4.0) -> None:
         f"-and $p.CommandLine -match '\\s--port[= ]+{int(port)}(?:\\s|$)') {{ "
         "Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue } }"
     )
+    ps_candidate = (
+        Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        / "System32"
+        / "WindowsPowerShell"
+        / "v1.0"
+        / "powershell.exe"
+    )
+    powershell = str(ps_candidate) if ps_candidate.is_file() else "powershell"
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with suppress(OSError, subprocess.SubprocessError):
         subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            [powershell, "-NoProfile", "-NonInteractive", "-Command", ps_script],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=creationflags,
@@ -795,9 +803,7 @@ def _build_env(install_root: Path) -> dict[str, str]:
 
 def _run_web_build(install_root: Path, *, show_console: bool, log_file: Path) -> None:
     web_dir = install_root / "web"
-    npm = _which_without_curdir("npm.cmd" if sys.platform == "win32" else "npm", os.environ) or shutil.which(
-        "npm.cmd" if sys.platform == "win32" else "npm"
-    )
+    npm = _which_without_curdir("npm.cmd" if sys.platform == "win32" else "npm", os.environ)
     if not npm:
         raise RuntimeError("Studio needs a fresh frontend build but npm is unavailable.")
     creationflags = 0 if show_console else getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -810,25 +816,43 @@ def _run_web_build(install_root: Path, *, show_console: bool, log_file: Path) ->
     with log_file.open("a", encoding="utf-8") as handle:
         # An update may bring new packages. Through a link, npm would empty the folder of another checkout.
         if not node_modules.exists() or not is_linked_modules and not web_packages_match(web_dir):
-            subprocess.run(
-                [npm, "--prefix", str(web_dir), "ci"],
-                check=True,
-                stdout=subprocess.PIPE if not show_console else None,
-                stderr=subprocess.STDOUT if not show_console else None,
-                creationflags=creationflags,
-            )
-        cmd = [npm, "--prefix", str(web_dir), "run", "build"]
+            try:
+                subprocess.run(
+                    [npm, "ci"],
+                    cwd=str(web_dir),
+                    check=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE if not show_console else None,
+                    stderr=subprocess.STDOUT if not show_console else None,
+                    creationflags=creationflags,
+                    timeout=600,
+                )
+            except subprocess.TimeoutExpired as exc:
+                if exc.stdout:
+                    text = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout
+                    handle.write(text)
+                raise RuntimeError(f"Frontend dependency install timed out after 600s. See {log_file}") from exc
+        cmd = [npm, "run", "build"]
         if is_linked_modules:
             cmd.extend(["--", "--configLoader", "runner"])
-        res = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=creationflags,
-        )
+        try:
+            res = subprocess.run(
+                cmd,
+                cwd=str(web_dir),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+                timeout=300,
+            )
+        except subprocess.TimeoutExpired as exc:
+            if exc.stdout:
+                text = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else exc.stdout
+                handle.write(text)
+            raise RuntimeError(f"Frontend build timed out after 300s. See {log_file}") from exc
         if res.stdout:
             handle.write(res.stdout)
         if res.returncode != 0:
@@ -1134,10 +1158,16 @@ def launch_studio(
         )
         try:
             (health_waiter or _wait_for_health)(port, process=process, expected=expected)
-        except Exception:
+        except BaseException:
             if process is not None and process.poll() is None:
                 with suppress(OSError):
                     process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        with suppress(subprocess.TimeoutExpired):
+                            process.wait(timeout=2)
             raise
 
         target_url = _target_studio_url(port, cred)

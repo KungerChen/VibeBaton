@@ -24,7 +24,7 @@ from typing import Any, Iterable, Literal, Mapping, NotRequired, TypedDict
 
 from vibebaton import RESOURCE_ROOT
 from . import credentials
-from .cli_runner import resolve_cli_binary  # contract: binary discovery (tests patch it here)
+from .cli_runner import _is_bare_executable_name, resolve_cli_binary  # contract: binary discovery (tests patch it here)
 from .config import BatonConfig, ProviderConfig
 
 # A Studio, daemon or MCP process without a console would flash a terminal window for each child.
@@ -565,13 +565,13 @@ def run_cli_install(
 
 def _run_install_recipe(item_id: str, recipe: list[str], timeout_sec: float) -> CliInstallResult:
     """Run a validated registry install argv (no shell, no window) and report its output tail."""
-    # ``resolve_cli_binary`` honours PATHEXT, so ``npm`` normally resolves to ``npm.cmd`` on
-    # Windows; the explicit mapping covers the unresolved case (CreateProcess ignores .cmd).
-    installer = resolve_cli_binary(recipe[0])
-    if installer is None:
-        installer = "npm.cmd" if sys.platform == "win32" and recipe[0] == "npm" else recipe[0]
-    argv = [installer, *recipe[1:]]
     try:
+        installer = resolve_cli_binary(recipe[0])
+        if installer is None:
+            if os.name == "nt" and _is_bare_executable_name(recipe[0]):
+                raise FileNotFoundError(f"Installer executable not found on PATH: {recipe[0]}")
+            installer = "npm.cmd" if sys.platform == "win32" and recipe[0] == "npm" else recipe[0]
+        argv = [installer, *recipe[1:]]
         result = subprocess.run(
             argv, shell=False, stdin=subprocess.DEVNULL, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout_sec, check=False, **_NO_WINDOW,

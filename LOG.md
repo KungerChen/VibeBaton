@@ -9278,3 +9278,19 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`7d507050`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,504/4,504 passed**（28.34s，零警告）、`vite build` 8.62s 0 警告。
   - Python 双平台独立全量（`b6aff5dd`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows 单批，**5,360 passed / 0 failed / 7 skipped**，总耗时首破 80 秒达 **77.9s（1 分 17 秒）**，累计较第 18 波 351.8s 提速 **273.9s / -77.9% / 4.51x**；回执 `b6aff5dd1293-8a85d604e7fa`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +3、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-221500-opt-wave50-win-cwd-hijack-git-timeout-launcher
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@95e9007e`，代码提交 `f3dd37ff`..`740c2ef2`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Windows CWD 可执行文件劫持全仓封堵与 Git 超时（`740c2ef2`）**：
+    - `git_ops.py` 新增 `resolve_git_executable()`（Windows 下走无当前目录的 `_which_without_curdir("git")`）接入 `git_ops`、`web_server`、`assistant_takeover`、`assistant_tools_repo`、`assistant_tools_run`；为 `_run_git`/`_run_git_bytes` 补 300s 超时与 `_check_ref_format` 补 `GIT_TIMEOUT_SEC` 超时并转为 `GitError`。
+    - `model_catalog.py` 与 `gates.py` 在 Windows 下默认 `which` 改走 `_which_without_curdir`；`cli_runner.py`、`credentials.py`、`cli_registry.py` 在 Windows 下裸名未解析时直接抛 `FileNotFoundError` 不再回退裸名。
+    - `cli_runner.py` 新增 `windows_system_binary()` 通过 `SystemRoot` 定位 `taskkill.exe`、`powershell.exe`、`explorer.exe`，接入 `cli_runner`、`assistant_cli`、`notifier`、`web_server`（`web_server.py` 净增仅 +2 行）；新增 `tests/test_win_cwd_hijack_hardening.py`（15 条专项用例）。
+  - **Studio 启动器与回归脚本子进程加固（`f3dd37ff`）**：`studio_launcher.py` 移除 `_run_web_build` 的 `shutil.which` 回退、改用 `cwd=str(web_dir)` 消除 Windows `.cmd` `&` 元字符风险并补 `stdin=DEVNULL` 与 600s/300s 超时、`powershell.exe` 走 `SystemRoot`、`launch_studio` 捕获 `BaseException` 先 `terminate()`+`wait(5)` 再 `kill()`+`wait(2)`；`scripts/wsl_trial*.py` 通过 `SystemRoot\System32\wsl.exe` 定位 `wsl.exe`；`scripts/run_tests_parallel.py` 与 `run_wsl_regression.py` 捕获 `BaseException` 终止分离的 Windows 子进程。
+  - **前端全仓健壮性与 CSS 变量横扫**：390 个生产文件（`JSON.parse`、`localStorage`/`sessionStorage`、`new RegExp`、192 个 CSS 自定义属性）确认 0 缺陷。
+- **验证**：
+  - Python 双平台独立全量（`740c2ef2`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时 **85.7s**，回执 `740c2ef240e2-69902e00d184`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +2、`engine.py` +0、无超 1,500 行新文件）。
