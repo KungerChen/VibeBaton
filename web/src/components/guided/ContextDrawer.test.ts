@@ -590,52 +590,50 @@ describe('run controls and run decisions name their run', () => {
   });
 
   test('the overview counts deferrals that predate the workbench event window', async () => {
-    const old = { id: 1, kind: 'scope_deferred', payload: { deferral_id: 'older' } };
     const events = windowEvents(2);
-    const shown = { ...base, events };
+    const resolved = { id: LIVE_EVENT_LIMIT + 2, kind: 'scope_deferred_resolved', payload: { deferral_ids: ['d1'] } };
     const getRun = vi.fn<BatonApiClient['getRun']>()
-      .mockResolvedValueOnce({ ...shown, events: [old, ...events] })
-      .mockResolvedValueOnce({ ...shown, events: [old, ...events, {
-        id: LIVE_EVENT_LIMIT + 2, kind: 'scope_deferred_resolved', payload: { deferral_ids: ['older'] },
-      }] });
-    const props = overview(shown, { client: { getRun } });
+      .mockResolvedValueOnce({ ...base, events: [deferral(1), ...events] })
+      .mockResolvedValueOnce({ ...base, events: [deferral(1), ...events, resolved] });
+    const props = overview({ ...base, events }, { client: { getRun } });
     const panel = await probe(RunOverviewPanel, props);
     expect(getRun).toHaveBeenCalledWith(RUN);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
 
-    const nextEvents = (kind: string) => [...events.slice(1), { id: LIVE_EVENT_LIMIT + 2, kind }];
-    await panel.render({ ...props, snapshot: { ...shown, events: nextEvents('task_started') } });
+    await panel.render({ ...props, snapshot: { ...base, events: windowEvents(3) } });
     expect(getRun).toHaveBeenCalledOnce();
     expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
-    await panel.render({ ...props, snapshot: { ...shown, events: nextEvents('scope_deferred_resolved') } });
+    await panel.render({ ...props, snapshot: { ...base, events: [...events.slice(1), resolved] } });
     expect(getRun).toHaveBeenCalledTimes(2);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(0));
   });
 
   test('the overview reads only its own events and never shows another client\'s history', async () => {
-    const events = windowEvents(9);
-    const shown = { ...base, events };
     const reader = () => ({ getRun: vi.fn<BatonApiClient['getRun']>(), getRunOverviewEvents: vi.fn<BatonApiClient['getRunOverviewEvents']>() });
     const [first, second, offline] = [reader(), reader(), reader()];
-    const late = deferred<Pick<RunSnapshot, 'events'>>();
+    const show = (client: ReturnType<typeof reader>, events: RunSnapshot['events'] = windowEvents(9)) =>
+      overview({ ...base, events }, { client });
+    const [late, unavailable] = Array.from({ length: 2 }, () => deferred<Pick<RunSnapshot, 'events'>>());
     first.getRunOverviewEvents.mockResolvedValueOnce({ events: [deferral(1)] }).mockReturnValueOnce(late.promise);
     // An older service ignores the view and sends the whole run.
-    second.getRunOverviewEvents.mockResolvedValue({ ...shown, events: [deferral(1), deferral(2), ...events] } as RunSnapshot);
-    const unavailable = deferred<Pick<RunSnapshot, 'events'>>();
+    second.getRunOverviewEvents.mockResolvedValue({ ...base, events: [deferral(1), deferral(2), ...windowEvents(9)] } as RunSnapshot);
     offline.getRunOverviewEvents.mockReturnValue(unavailable.promise);
-    const panel = await probe(RunOverviewPanel, overview(shown, { client: first }));
+    const panel = await probe(RunOverviewPanel, show(first));
     expect(first.getRunOverviewEvents).toHaveBeenCalledWith(RUN);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
 
-    await panel.render(overview(shown, { client: offline }));
+    // Local overview events scroll out while the read is pending, so its failure must not bring them back.
+    await panel.render(show(offline, [deferral(7), { id: 8, kind: 'plan_lint_failed' }, ...windowEvents(9).slice(2)]));
+    await panel.render(show(offline));
     expect(panel.html()).not.toContain('data-field="open-deferrals"');
     await act(async () => { unavailable.reject(new Error('offline')); });
     expect(panel.html()).toContain(approvalCopy.openDeferrals(0));
     expect(panel.html()).toContain(MESSAGES.en.guided.relay.overview.planLint.noRecord);
-    await panel.render(overview(shown, { client: first }));
-    await panel.render(overview(shown, { client: second }));
+    expect(offline.getRunOverviewEvents).toHaveBeenCalledOnce();
+    await panel.render(show(first));
+    await panel.render(show(second));
     late.resolve({ events: [] });
-    await panel.render(overview(shown, { client: second }));
+    await panel.render(show(second));
     expect(panel.html()).toContain(approvalCopy.openDeferrals(2));
     for (const { getRun } of [first, second, offline]) expect(getRun).not.toHaveBeenCalled();
   });
@@ -766,16 +764,15 @@ describe('run controls and run decisions name their run', () => {
     test('keeps a plan check that predates the event window and detects a newer hash', async () => {
       const events = windowEvents(2);
       const latest = { ...rechecked, id: LIVE_EVENT_LIMIT + 2 };
-      const snapshot = { ...base, events };
       const getRun = vi.fn<BatonApiClient['getRun']>()
         .mockResolvedValueOnce({ ...base, events: [reported, ...events] })
         .mockResolvedValueOnce({ ...base, events: [reported, ...events, latest] });
-      const props = overview(snapshot, { client: { getRun } });
+      const props = overview({ ...base, events }, { client: { getRun } });
       const panel = await probe(RunOverviewPanel, props);
       expect(getRun).toHaveBeenCalledWith(RUN);
       expect(panel.html()).toContain('tests/test_routes.py');
 
-      await panel.render({ ...props, snapshot: { ...snapshot, events: [...events.slice(1), latest] } });
+      await panel.render({ ...props, snapshot: { ...base, events: [...events.slice(1), latest] } });
       const copy = MESSAGES.en.guided.relay.overview.planLint;
       expect(getRun).toHaveBeenCalledTimes(2);
       expect(panel.html()).toContain(copy.relinted);
@@ -1115,12 +1112,15 @@ describe('run controls and run decisions name their run', () => {
   });
 
   test('overview falls back to drawer events when full-history getRun rejects', async () => {
-    const shown: RunSnapshot = { ...base, events: [deferral(2), ...windowEvents(2).slice(1)] };
     const getRun = vi.fn<BatonApiClient['getRun']>().mockRejectedValueOnce(new Error('Network down'));
-    const panel = await probe(RunOverviewPanel, overview(shown, { client: { getRun } }));
+    const props = overview({ ...base, events: [deferral(2), ...windowEvents(2).slice(1)] }, { client: { getRun } });
+    const panel = await probe(RunOverviewPanel, props);
     expect(getRun).toHaveBeenCalledWith(RUN);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
     expect(panel.html()).toContain(MESSAGES.en.guided.relay.overview.planLint.noRecord);
+    await panel.render({ ...props, snapshot: { ...base, events: windowEvents(3) } });
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(0));
+    expect(getRun).toHaveBeenCalledOnce();
   });
 
   test('RunDecisionPanel scopes pending, error, and draft clearing to each run/decision key', async () => {
