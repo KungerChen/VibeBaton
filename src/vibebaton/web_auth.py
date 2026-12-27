@@ -48,6 +48,10 @@ class CannotRevokeCurrentSessionError(ValueError):
     """Raised when a targeted revocation would remove the caller's desktop session."""
 
 
+class RemoteAuthDisabledError(RuntimeError):
+    """Raised when a pairing operation is requested while remote access is disabled."""
+
+
 class UnreadableRemoteAuthError(RuntimeError):
     """Raised at startup when remote_auth.json exists but cannot be read as a JSON object."""
 
@@ -544,6 +548,8 @@ class RemoteAuthManager:
         pair_url = f"{clean_base}/?pair={formatted}"
         qr_svg = encode_qr_svg(pair_url)
         with self._lock:
+            if not self._enabled:
+                raise RemoteAuthDisabledError("Remote access is disabled.")
             now = self._clock()
             expires_at = now + PAIR_TTL_SEC
             self._pending_pairing = _PendingPairing(
@@ -588,7 +594,8 @@ class RemoteAuthManager:
             normalized = _normalize_pairing_code(code)
             pending = self._pending_pairing
             digest_ok = (
-                bool(normalized)
+                self._enabled
+                and bool(normalized)
                 and pending is not None
                 and pending.expires_at > now
                 and hmac.compare_digest(_hash_secret(normalized), pending.code_sha256)

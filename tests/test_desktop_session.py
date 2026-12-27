@@ -52,6 +52,8 @@ class DesktopSessionManagerTests(unittest.TestCase):
             return web_auth.issue_desktop_code(self.credentials)
 
     def _pair_phone(self) -> tuple[str, dict]:
+        if not self.mgr.is_enabled():
+            self.mgr.update_config(enabled=True)
         pairing = self.mgr.create_pairing_code("https://baton.ts.net:7860/")
         return self.mgr.exchange_pairing_code(pairing["pairing_code"], client_ip="100.64.1.9")
 
@@ -1019,18 +1021,21 @@ class DesktopSessionServerTests(GuidedApiTestCase):
         clock = self.enterContext(patch.object(auth, "_clock", return_value=start - web_auth.SESSION_TTL_SEC + 30))
         expired, _ = auth.issue_desktop_session()
         clock.return_value = start
-        auth.update_config(enabled=remote)
+        auth.update_config(enabled=True)
         desktop, desktop_meta = auth.issue_desktop_session()
         pairing = auth.create_pairing_code("https://studio.example.com")
         phone, phone_meta = auth.exchange_pairing_code(pairing["pairing_code"], client_ip="100.64.1.9")
         with patch.object(web_auth.time, "time", return_value=start):
             desktop_code = web_auth.issue_desktop_code(self.credentials_path)
+        pairing_code = auth.create_pairing_code("https://studio.example.com")["pairing_code"] if remote else ""
+        if not remote:
+            auth.update_config(enabled=False)
         fixture = SimpleNamespace(
             auth=auth,
             cookies={"desktop": desktop, "phone": phone, "expired": expired},
             desktop_id=desktop_meta["session_id"],
             phone_id=phone_meta["session_id"],
-            pairing_code=auth.create_pairing_code("https://studio.example.com")["pairing_code"],
+            pairing_code=pairing_code,
             desktop_code=desktop_code,
         )
         clock.return_value = start + 61
@@ -1240,8 +1245,10 @@ class DesktopSessionServerTests(GuidedApiTestCase):
 
     def test_enabling_with_a_phone_cookie_issues_a_separate_desktop_session(self) -> None:
         auth = self.server.remote_auth
+        auth.update_config(enabled=True)
         pairing = auth.create_pairing_code("https://studio.example.com")
         token, phone = auth.exchange_pairing_code(pairing["pairing_code"], client_ip="100.88.12.34")
+        auth.update_config(enabled=False)
         mobile = {"Cookie": f"{web_auth.COOKIE_NAME}={token}"}
         headers, config = self._http("PUT", self.CONFIG, headers=mobile, body={"enabled": True})
         desktop = self._desktop_headers(headers)
