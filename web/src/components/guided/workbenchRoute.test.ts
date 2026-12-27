@@ -18,16 +18,8 @@ vi.mock('./GuidedSetupStep', async (load) => {
   };
 });
 
-function findNode(
-  node: TestNode,
-  predicate: (node: TestNode) => boolean,
-): TestNode | undefined {
-  if (predicate(node)) return node;
-  for (const child of node.childNodes) {
-    const found = findNode(child, predicate);
-    if (found) return found;
-  }
-  return undefined;
+function findNode(node: TestNode, predicate: (el: TestElement) => boolean) {
+  return collectElements(node, predicate)[0];
 }
 
 function buildSession(activeRunId: string | null = 'run-cur-111111'): GuidedSession {
@@ -147,35 +139,56 @@ describe('GuidedWorkbench hash route integration', () => {
     };
   }
 
-  test('normalizes active build session to #/run/<active_run_id>/build via replace navigation', async () => {
-    const session = buildSession('run-cur-111111');
-    const { client } = stubClient(session);
-    const onRouteChange = vi.fn<(route: Route, options?: { replace?: boolean }) => void>();
+  const currentBuild = { view: 'run', runId: 'run-cur-111111', stage: 'build' } as const;
+  async function checkNormalization(route: GuidedWorkbenchProps['route']) {
+    const { client } = stubClient(buildSession());
+    const onRouteChange = vi.fn();
+    await mountWorkbench({ client, liveSnapshot: snap(currentBuild.runId, 'RUNNING'), route, onRouteChange });
+    expect(onRouteChange).toHaveBeenCalledWith(currentBuild, { replace: true });
+  }
 
-    await mountWorkbench({
-      client,
-      liveSnapshot: snap('run-cur-111111', 'RUNNING'),
-      route: { view: 'none' },
-      onRouteChange,
-    });
+  test('normalizes active build session to #/run/<active_run_id>/build via replace navigation', () =>
+    checkNormalization({ view: 'none' }));
 
-    expect(onRouteChange).toHaveBeenCalledWith(
-      { view: 'run', runId: 'run-cur-111111', stage: 'build' },
-      { replace: true },
-    );
-  });
-
-  test('pins the active session run when another run arrives in the live snapshot', async () => {
+  const runWorkspace = { path: '/repo', generation: 1, workspace_key: 'repo' };
+  const target = { view: 'run', runId: 'run-b', stage: 'build', workspaceKey: 'repo' } as const;
+  async function startOnA() {
     const { client } = stubClient(buildSession('run-a'));
     const onSelectRun = vi.fn();
+    const onFollowRun = vi.fn();
     const { rerender } = await mountWorkbench({
-      client, onSelectRun, syncStatus: 'synced', liveSnapshot: snap('run-a', 'RUNNING'),
+      client, onSelectRun, onFollowRun, syncStatus: 'synced', liveSnapshot: snap('run-a', 'RUNNING'),
       route: { view: 'run', runId: 'run-a', stage: 'build' },
     });
     onSelectRun.mockClear();
+    return { rerender, onSelectRun, onFollowRun };
+  }
 
+  test('pins the active session run when another run arrives in the live snapshot', async () => {
+    const { rerender, onSelectRun } = await startOnA();
     await rerender({ liveSnapshot: snap('run-b', 'RUNNING') });
     expect(onSelectRun).toHaveBeenCalledExactlyOnceWith('run-a');
+  });
+
+  test('a verified link and its snapshot select only B, then follow A on legacy return', async () => {
+    const { rerender, onSelectRun, onFollowRun } = await startOnA();
+    await rerender({ runWorkspace, route: target, liveSnapshot: snap('run-b', 'RUNNING') });
+    expect(onSelectRun.mock.calls).toEqual([['run-b']]);
+    const route = { view: 'run', runId: 'run-a', stage: 'build', workspacePath: '/repo' } as const;
+    await rerender({ runWorkspace, route });
+    expect(onFollowRun).toHaveBeenCalledExactlyOnceWith('run-a');
+    expect(onSelectRun.mock.calls).toEqual([['run-b']]);
+  });
+
+  test('a pending verified link selects B once and pins it against unrelated live updates', async () => {
+    const { rerender, onSelectRun } = await startOnA();
+    await rerender({ runWorkspace, route: target });
+    expect(onSelectRun.mock.calls).toEqual([['run-b']]);
+    const other = { runWorkspace, route: target, liveSnapshot: snap('run-c', 'RUNNING') };
+    await rerender(other);
+    expect(onSelectRun.mock.calls).toEqual([['run-b'], ['run-b']]);
+    await rerender({ ...other, route: { ...target } });
+    expect(onSelectRun.mock.calls).toEqual([['run-b'], ['run-b']]);
   });
 
   test('the Blueprint address shows the read-only blueprint of the active run, and a run address leaves it', async () => {
@@ -188,7 +201,7 @@ describe('GuidedWorkbench hash route integration', () => {
     const onSelectRun = vi.fn();
     const onFollowRun = vi.fn();
     const viewingRun = () => findNode(
-      container, (node) => node instanceof TestElement && 'data-viewing-run' in node.attributes,
+      container, (node) => 'data-viewing-run' in node.attributes,
     );
 
     const { rerender } = await mountWorkbench({
@@ -200,7 +213,7 @@ describe('GuidedWorkbench hash route integration', () => {
     onRouteChange.mockClear();
 
     const lookBack = () => findNode(
-      container, (node) => node instanceof TestElement && node.attributes['data-look-back'] === 'brainstorm',
+      container, (node) => node.attributes['data-look-back'] === 'brainstorm',
     );
     await rerender({ route: { view: 'blueprint' } });
     expect(onRouteChange).not.toHaveBeenCalled();
@@ -209,7 +222,7 @@ describe('GuidedWorkbench hash route integration', () => {
     expect(container.textContent).toContain('What was agreed');
     // The run's own stage stays mounted underneath, with whatever was typed there.
     await vi.waitFor(() => {
-      expect(findNode(container, (node) => node instanceof TestElement && node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
+      expect(findNode(container, (node) => node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
     });
     await rerender({ route: current });
     expect(lookBack()).toBeUndefined();
@@ -273,7 +286,7 @@ describe('GuidedWorkbench hash route integration', () => {
     }
     const viewing = findNode(
       container,
-      (node) => node instanceof TestElement && node.attributes['data-viewing-run'] === 'run-old-222222',
+      (node) => node.attributes['data-viewing-run'] === 'run-old-222222',
     );
     assert(viewing, 'Expected element with data-viewing-run="run-old-222222"');
   });
@@ -320,23 +333,8 @@ describe('GuidedWorkbench hash route integration', () => {
     expect(lookingAt()).toBeUndefined();
   });
 
-  test('normalizes mismatched stage when route says signoff while run is RUNNING', async () => {
-    const session = buildSession('run-cur-111111');
-    const { client } = stubClient(session);
-    const onRouteChange = vi.fn<(route: Route, options?: { replace?: boolean }) => void>();
-
-    await mountWorkbench({
-      client,
-      liveSnapshot: snap('run-cur-111111', 'RUNNING'),
-      route: { view: 'run', runId: 'run-cur-111111', stage: 'signoff' },
-      onRouteChange,
-    });
-
-    expect(onRouteChange).toHaveBeenCalledWith(
-      { view: 'run', runId: 'run-cur-111111', stage: 'build' },
-      { replace: true },
-    );
-  });
+  test('normalizes mismatched stage when route says signoff while run is RUNNING', () =>
+    checkNormalization({ ...currentBuild, stage: 'signoff' }));
 
   test('shows unknownRun message and a back button when route targets a missing run with syncStatus=error', async () => {
     const session = buildSession('run-cur-111111');
