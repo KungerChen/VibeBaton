@@ -467,6 +467,47 @@ class PtyQuotaFetchAndRunnerTests(unittest.TestCase):
                 kill_tree.assert_not_called()
                 self.assertTrue(pty_quota_probe.parse_pty_quota_windows(provider, result.output, now=NOW))
 
+    def test_conpty_session_close_closes_pipes_before_pseudoconsole_and_process_after(self) -> None:
+        import ctypes
+
+        calls: list[tuple[str, int]] = []
+
+        class _FakeKernel32:
+            def WaitForSingleObject(self, handle: object, timeout_ms: int) -> int:
+                calls.append(("WaitForSingleObject", int(getattr(handle, "value", 0))))
+                return 0
+
+            def TerminateProcess(self, handle: object, code: int) -> int:
+                calls.append(("TerminateProcess", int(getattr(handle, "value", 0))))
+                return 1
+
+            def CloseHandle(self, handle: object) -> int:
+                calls.append(("CloseHandle", int(getattr(handle, "value", 0))))
+                return 1
+
+            def ClosePseudoConsole(self, handle: object) -> None:
+                calls.append(("ClosePseudoConsole", int(getattr(handle, "value", 0))))
+
+        session = pty_quota_probe._ConPtySession(
+            _FakeKernel32(), pid=1234, process_handle=11, in_write=22, out_read=33, pc_handle=44,
+        )
+        if sys.platform == "win32":
+            session.close()
+            session.close()
+        else:
+            fake_wintypes = SimpleNamespace(HANDLE=lambda value: SimpleNamespace(value=value))
+            with patch.dict(sys.modules, {"ctypes.wintypes": fake_wintypes}), \
+                 patch.object(ctypes, "wintypes", fake_wintypes, create=True):
+                session.close()
+                session.close()
+        self.assertEqual(calls, [
+            ("WaitForSingleObject", 11),
+            ("CloseHandle", 22),
+            ("CloseHandle", 33),
+            ("ClosePseudoConsole", 44),
+            ("CloseHandle", 11),
+        ])
+
 
 class PtyQuotaCacheTests(unittest.TestCase):
     def test_ten_concurrent_reads_spawn_once_and_release_cache_lock_while_fetching(self) -> None:
