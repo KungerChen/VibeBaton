@@ -1567,7 +1567,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test.each(['folder', 'scan', 'unmount', 'switch failure', 'unmount failure'])('drops a replaced retry (%s)', async stage => {
     const failed = stage.endsWith('failure');
     const unmount = stage.startsWith('unmount');
-    const { api, screen, reports } = await mountReporting(failed ? undefined : failRegistry);
+    const { api, screen, reports } = await mountReporting(failed
+      ? mock => mock.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, generation: 1 }) : failRegistry);
     const pending = deferNext<CliRegistryScanResponse | WorkspaceInfo>(stage === 'scan' ? api.scanCliRegistry : api.getWorkspaceInfo);
     const { recheck, stale } = await startCheck(reports.at(-1)!);
     if (unmount) await screen.unmount();
@@ -1579,6 +1580,11 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       expect(await stale).toBeUndefined();
     });
     expect(screen.container.textContent).not.toContain('Late failure');
+    if (failed && !unmount) {
+      const next = { ...repo, generation: 2 };
+      api.getWorkspaceInfo.mockResolvedValueOnce(next);
+      expect((await act(recheck))?.workspace).toEqual(next);
+    }
     if (failed) return;
     expect(reports.at(-1)!.input.scan).toBeNull();
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(stage === 'scan' ? 1 : 0);

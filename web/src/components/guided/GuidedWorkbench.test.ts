@@ -354,7 +354,7 @@ function buildSession(active_stage: GuidedSession['active_stage'] = 'build', act
   };
 }
 
-const workspaceInfo: WorkspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false };
+const workspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false } satisfies WorkspaceInfo;
 const codexDriver: CliDriver = {
   id: 'codex', name: 'Codex', tier: 'official', binary: 'codex', summary_en: '', summary_zh: '', prereq: [],
   install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [], provider_ids: ['codex'], env_keys: [],
@@ -419,7 +419,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   async function mount(run?: LiveRunSnapshot | GuidedSession['active_stage'], props?: Partial<GuidedWorkbenchProps>,
     findTarget?: (selector: string) => Element | null) {
-    if (run) atStage(run);
+    if (run) setup(run);
     if (props) extra = { ...extra, ...props };
     function Probe() {
       const workbench = useGuidedWorkbenchView({
@@ -443,7 +443,8 @@ describe('GuidedWorkbench live interactions', () => {
     };
   }
 
-  function setup(run: LiveRunSnapshot, stage: GuidedSession['active_stage'] = 'build') {
+  function setup(run: LiveRunSnapshot | GuidedSession['active_stage'], stage: GuidedSession['active_stage'] = 'build'): void {
+    if (typeof run === 'string') return setup(snapshot(run === 'signoff' ? { id: 'r1', status: 'READY_FOR_FINAL_GATE' } : null), run);
     vi.useFakeTimers();
     stored = buildSession(stage, run.run === null ? null : undefined);
     current = run;
@@ -487,7 +488,6 @@ describe('GuidedWorkbench live interactions', () => {
     return context;
   }
 
-  const setupSignOff = () => atStage('signoff');
 
   async function askReset() {
     await pressButton(MESSAGES.en.guided.m3.session.reset);
@@ -912,7 +912,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   test.each([['', false], [' with a preference save warning', true]] as const)(
     'a saved launch sends the reviewed limits and approval together through the scoped client%s', async (_, warn) => {
-    atStage('blueprint');
+    setup('blueprint');
     const toast = vi.fn();
     const payload: LaunchPayload = { launch_request_id: 'k', rfc_markdown: '# RFC', mode: 'overnight',
       preset: null, lineup: { roles: readyTeam.roles, model_overrides: {} } };
@@ -932,7 +932,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('a new launch previews its repair path in the loaded workspace and passes a 409 change back unchanged', async () => {
-    atStage('blueprint');
+    setup('blueprint');
     const source = { path: '/repo', generation: 3 };
     api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), workspace: source }));
     const lineup: WorkflowLineup = { roles: { critical_executor: 'codex' }, model_overrides: { critical_executor: 'gpt-x@medium' } };
@@ -1281,11 +1281,6 @@ describe('GuidedWorkbench live interactions', () => {
   };
   const report = async (...args: Parameters<typeof scanned>) => await act(scanned(...args));
 
-  function atStage(entry: LiveRunSnapshot | GuidedSession['active_stage']) {
-    if (typeof entry !== 'string') return setup(entry);
-    setup(snapshot(entry === 'signoff' ? { id: 'r1', status: 'READY_FOR_FINAL_GATE' } : null), entry);
-  }
-
   test('the rail marks the stage of the restored run among its three numbered steps', async () => {
     await mount(snapshot({ id: 'r1', status: 'RUNNING' }));
     const rail = find((node) => node.type === 'ol');
@@ -1316,7 +1311,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test.each(['saving the stage', 'restoring a draft'])('a session conflict while %s stops the wizard until the session is reloaded', async (writing) => {
-    atStage('setup');
+    setup('setup');
     api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), revision: 3, workspace }));
     vi.mocked(api.saveGuidedSession).mockRejectedValueOnce(new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' }));
     await mount(undefined, { draftRecovery: new Map([['/repo', { guided_input: 'Unsent notes' }]]) });
@@ -2194,7 +2189,7 @@ describe('GuidedWorkbench live interactions', () => {
     await select({ kind: 'node', id: 'live-task-T2' });
   }
   function useStore(run?: LiveRunSnapshot | GuidedSession['active_stage'], more: Partial<GuidedWorkbenchProps> = {}) {
-    if (run) atStage(run);
+    if (run) setup(run);
     const store = { onSelectRun: vi.fn(), onChangeRun: vi.fn(async () => true) };
     extra = { recentRuns, syncStatus: 'synced', controlsBusy: false, ...store, ...more };
     return store;
@@ -2324,7 +2319,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(find((node) => node.type === BottomDock).props).toMatchObject({ runId: 'r1', receipts: [receipt] });
     unmountAll();
 
-    setupSignOff();
+    setup('signoff');
     // An older server lists no receipts at all: the dock shows none rather than waiting for them.
     api.getRunHandoffs = vi.fn(async () => ({ run_id: 'r1', handoffs: [] }));
     await mount();
@@ -2734,7 +2729,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test.each([true, false, undefined])('forwards config_is_default=%s to the brainstorm step as configIsDefault', async (config) => {
-    atStage('blueprint');
+    setup('blueprint');
     api.getWorkspaceInfo = vi.fn(async () => ({ ...workspaceInfo, ...(config !== undefined && { config_is_default: config }) }));
     await mount();
     await act(async () => {});
@@ -2744,7 +2739,7 @@ describe('GuidedWorkbench live interactions', () => {
   test.each([
     ['/beta', 7, false], ['/repo', 8, false], ['/repo', 7, true], ['/repo', undefined, true],
   ] as const)('a late answer about %s at generation %s reaches the editor of /repo at 7: %s', async (path, generation, accepted) => {
-    atStage('blueprint');
+    setup('blueprint');
     api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), workspace: { ...workspace } }));
     const own: WorkspaceInfo = { ...workspaceInfo, generation: 7, config_is_default: true };
     const late = deferred<WorkspaceInfo>();
@@ -2758,7 +2753,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test.each([false, true])('Sign-Off reloads the candidate and binds its reviewed SHA to the workspace (linked %s)', async linked => {
-    setupSignOff();
+    setup('signoff');
     const sha = 'b'.repeat(40);
     const limit = { warn: 2, stop: 4 };
     const usage = { invocations: 1, model_minutes: 1, rework: 0, reported_cost_usd: 1 };
@@ -2798,13 +2793,13 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('Sign-Off reads code changes and evidence only through a client that can read them', async () => {
-    setupSignOff();
+    setup('signoff');
     await mount();
     expect(find(isSignOffPanel).props.diffLoader).toBeUndefined();
     expect(find(isSignOffPanel).props.evidenceLoader).toBeUndefined();
     unmountAll();
 
-    setupSignOff();
+    setup('signoff');
     const diff = { run_id: 'r1', base_sha: 'a', head_sha: 'b', totals: { files: 0, additions: 0, deletions: 0 },
       files: [], milestones: [] };
     api.getRunDiff = vi.fn(async () => diff);
@@ -2826,7 +2821,7 @@ describe('GuidedWorkbench live interactions', () => {
     ['with line notes', LINE_NOTES],
     ['without line notes', undefined],
   ])('a revision requested %s keeps the overall note apart and gives Blueprint both', async (_name, notes) => {
-    setupSignOff();
+    setup('signoff');
     const context = stopped();
     api.stopAndReplan = vi.fn(async () => context);
     await mount();
@@ -2856,7 +2851,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('the page goes on with the run that a request in words has started', async () => {
-    setupSignOff();
+    setup('signoff');
     api.getRun = vi.fn(async (id: string) => snapshot({ id, status: 'RUNNING' })) as never;
     await mount();
     stored.active_run_id = 'r2';
@@ -2877,7 +2872,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   // The real sign-off hook runs inside the real workbench hook; only the DOM is left out, as everywhere here.
   test('a revision that fails before the stop is sent brings Sign-Off back with its line notes', async () => {
-    setupSignOff();
+    setup('signoff');
     const head = 'b'.repeat(40);
     const diff: RunDiffResponse = { run_id: 'r1', base_sha: 'a'.repeat(40), head_sha: head, milestones: [],
       totals: { files: 1, additions: 2, deletions: 0 },
@@ -3370,16 +3365,19 @@ describe('entering Blueprint from a ready project', () => {
   const stage = expect.objectContaining({ active_stage: 'blueprint' });
   const folder = { workspace_path: '/repo' };
 
-  async function enter(action: 'auto' | 'slow' | 'accept' | 'manual' | 'folder' | 'pending' = 'auto', focusOnly = false, remote = false) {
-    const { api, client, profiles, workspace } = server();
+  async function enter(action: 'auto' | 'slow' | 'accept' | 'manual' | 'folder' | 'pending' = 'auto', focusOnly = false, order = '', remote = false) {
+    const { api, client, profiles, workspace } = server({ draft: order.startsWith('manual') });
     client.remoteAuthInfo = { enabled: true, is_remote: remote, allow_remote_finalize: false, allow_remote_launch: false };
-    api.getWorkspaceInfo.mockImplementation(async () => ({ ...workspaceInfo, branch: 'main', ...workspace }));
-    await api.saveGuidedSession({ workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) });
+    api.getWorkspaceInfo.mockImplementation(async () => ({ ...workspaceInfo, ...workspace }));
+    if (order.endsWith('initial')) api.getWorkspaceInfo.mockResolvedValueOnce(workspaceInfo);
+    const save = api.saveGuidedSession.getMockImplementation()!;
+    const saved = await save({ workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) });
+    if (order.includes('gap')) client.getGuidedSession = async () => saved;
     const first = action === 'accept' || action === 'manual';
     if (first || focusOnly || action === 'pending') profiles.last_used = null;
+    const accepted = deferred<typeof profiles>();
+    if (order) api.saveLastUsedLineup.mockReturnValueOnce(accepted.promise);
     const receipt = deferred<void>();
-    const save = api.saveGuidedSession.getMockImplementation()!;
-    api.saveGuidedSession.mockClear();
     const scan = api.scanCliRegistry.getMockImplementation()!;
     if (action === 'slow') api.scanCliRegistry.mockImplementationOnce(() => receipt.promise.then(() => scan('/repo')));
     else if (action !== 'pending') api.saveGuidedSession.mockImplementationOnce(patch => receipt.promise.then(() => save(patch)));
@@ -3394,7 +3392,9 @@ describe('entering Blueprint from a ready project', () => {
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
     const fail = () => act(async () => receipt.reject(new Error('offline')));
-    return { api, client, container, onBlueprintPending, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save, scan, lockGuidedSessionRef };
+    const refresh = (providersVersion = 1, host = client) => renderWorkbench(host, 'en', undefined, undefined,
+      { providersVersion, lockGuidedSessionRef, draftRecovery: recovery });
+    return { api, client, container, onBlueprintPending, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save, scan, lockGuidedSessionRef, refresh, accepted };
   }
 
   test.each(['GET', 'POST', 'empty', 'pending'])('a stage receipt waits for the latest check (%s)', async phase => {
@@ -3413,11 +3413,22 @@ describe('entering Blueprint from a ready project', () => {
     expect([step(), writes()]).toEqual(['brainstorm', [stage]]);
   });
 
+  test('a conflict reload with unreadable profiles still requires first consent', async () => {
+    const { api, container, recovery, refresh, step, writes } = await enter('pending');
+    recovery.set('/repo', { guided_input: 'Unsent notes' });
+    await refresh(0);
+    api.saveGuidedSession.mockRejectedValueOnce(new ApiError(409, 'Stale', { code: 'SESSION_CONFLICT' }));
+    await click(container, session.restoreDraft);
+    api.getLineupProfiles.mockRejectedValueOnce(new Error('offline'));
+    await click(container, MESSAGES.en.guided.m3.brainstorm.reload);
+    expect([step(), writes()]).toEqual(['setup', [{ brainstorm: { guided_input: 'Unsent notes' } }]]);
+    expect(container.textContent).toContain(firstUse.title);
+  });
+
   test.each(['first', 'configured', 'reset', 'failed reset'])('a previous check failed before %s', async target => {
-    const { api, client, container, recovery, step } = await enter('pending');
-    const show = (host: BatonApiClient) => renderWorkbench(host, 'en', undefined, undefined, { providersVersion: 1, draftRecovery: recovery });
+    const { api, client, container, refresh, step } = await enter('pending');
     api.getWorkspaceInfo.mockRejectedValueOnce(new Error('offline'));
-    await show(client);
+    await refresh();
     const failed = () => Boolean(container.find('*', el => el.getAttribute('data-failed') === 'true'));
     expect(failed()).toBe(true);
     if (target.endsWith('reset')) {
@@ -3427,58 +3438,71 @@ describe('entering Blueprint from a ready project', () => {
     } else {
       const next = server();
       if (target === 'first') next.profiles.last_used = null;
-      await show(next.client);
+      await refresh(1, next.client);
     }
     expect(failed()).toBe(false);
     if (target !== 'configured') await click(container, firstUse.accept);
     expect(step()).toBe('brainstorm');
   });
 
-  test.each(['early', 'late', 'legacy', 'combined', 'generation', 'reset', 'failed reset'])('pending acceptance: %s', async order => {
-    const { api, client, profiles, workspace, container, lockGuidedSessionRef, recovery, step, writes, receipt, fail } = await enter('pending');
-    const accepted = deferred<typeof profiles>();
-    api.saveLastUsedLineup.mockReturnValueOnce(accepted.promise);
-    await click(container, firstUse.accept);
+  test.each([
+    'early', 'late', 'legacy', 'initial', 'manual legacy', 'manual initial', 'other', 'stale', 'combined', 'generation', 'reset', 'failed reset',
+    'gap same', 'manual gap same', 'gap stale', 'manual gap stale',
+  ])('pending acceptance: %s', async order => {
+    const manual = order.startsWith('manual');
+    const { api, client, profiles, workspace, container, lockGuidedSessionRef, refresh, step, writes, receipt, fail, accepted } =
+      await enter('pending', false, order);
+    const gap = order.includes('gap');
+    if (gap) {
+      api.getWorkspaceInfo.mockResolvedValueOnce(workspaceInfo);
+      await refresh(-1);
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    }
+    if (!manual) await click(container, firstUse.accept);
     if (order.endsWith('reset')) {
       client.resetGuidedSession = () => receipt.promise.then(() => api.getGuidedSession.mock.results[0].value);
       for (const label of [session.reset, session.confirmReset]) await click(container, label);
       expect(api.getGuidedSession).toHaveBeenCalledOnce();
-      if (order === 'reset') await act(async () => receipt.resolve());
-      else await fail();
+      await (order === 'reset' ? act(async () => receipt.resolve()) : fail());
     } else {
-      const scan = await api.scanCliRegistry.mock.results[0].value;
-      const roles = { ...scan.lineup.roles, tactical_planner: 'codex_sub' };
-      const changed = { ...scan, lineup: { ...scan.lineup, roles, model_overrides: {} } };
-      api.scanCliRegistry.mockImplementationOnce(() => receipt.promise.then(() => changed));
-      const refresh = (providersVersion: number) => renderWorkbench(client, 'en', undefined, undefined,
-        { providersVersion, lockGuidedSessionRef, draftRecovery: recovery });
+      const { lineup, scan } = await api.scanCliRegistry.mock.results[0].value;
+      const changed = { scan, lineup: { ...lineup, roles: { ...lineup.roles, tactical_planner: 'codex_sub' }, model_overrides: {} } };
+      api.scanCliRegistry.mockResolvedValue(changed).mockImplementationOnce(() => receipt.promise.then(() => changed));
       const combined = order === 'combined';
-      if (order === 'legacy') api.getWorkspaceInfo.mockResolvedValueOnce({ ...workspaceInfo, branch: 'main' });
-      if (!combined) await refresh(1);
-      const lock = await act(async () => lockGuidedSessionRef.current!());
+      const invalid = order === 'other' ? { path: '/other' } : order.endsWith('stale') ? { generation: 4 } : null;
+      if (invalid || order.endsWith('legacy')) api.getWorkspaceInfo.mockResolvedValueOnce({ ...workspaceInfo, ...invalid });
+      if (!combined && !manual && !gap) await refresh();
+      const lock = await act(async () => {
+        if (manual) await click(container, firstUse.manual);
+        return lockGuidedSessionRef.current!();
+      });
+      if (manual || gap) await refresh();
       await act(lock.flush);
       if (order !== 'generation') await act(async () => accepted.resolve(profiles));
       if (combined || order === 'early') await act(async () => {
         lock.release();
-        if (combined) await refresh(1);
+        if (combined) await refresh();
       });
-      expect(writes()).toEqual([]);
+      const saved = gap ? [folder] : [];
+      if (gap) expect(api.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(folder);
+      expect(writes()).toEqual(saved);
       if (combined) {
         await fail();
         expect(writes()).toEqual([]);
-        api.scanCliRegistry.mockResolvedValueOnce(changed);
         await refresh(2);
       } else await act(async () => receipt.resolve());
-      if (order === 'late' || order === 'legacy' || order === 'generation') {
-        expect(writes()).toEqual([]);
+      if (!combined && order !== 'early') {
+        expect(writes()).toEqual(saved);
         if (order === 'generation') await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { generation: 4 })));
         await act(async () => lock.release());
       }
+      expect(api.saveLastUsedLineup).toHaveBeenCalledTimes(manual ? 0 : 1);
+      if (invalid) return expect([step(), writes(), api.scanCliRegistry.mock.calls.length]).toEqual(['setup', saved, gap ? 2 : 1]);
       if (order !== 'generation') {
-        expect([step(), writes()]).toEqual(['brainstorm', [stage]]);
-        expect(api.saveLastUsedLineup).toHaveBeenCalledOnce();
+        expect([step(), writes()]).toEqual(['brainstorm', [...saved, stage]]);
+        if (manual) return expect(container.find('details', el => el.className === 'guided-launch-bar__drawer')?.open).toBe(true);
         const { roles, model_overrides } = api.saveLastUsedLineup.mock.calls[0][0];
-        const selected = JSON.parse(String(writes()[0].workflow?.guided_selected_lineup));
+        const selected = JSON.parse(String(writes().at(-1)?.workflow?.guided_selected_lineup));
         return expect([selected.roles, selected.model_overrides]).toEqual([roles, model_overrides]);
       }
     }
@@ -3493,7 +3517,7 @@ describe('entering Blueprint from a ready project', () => {
     try {
       const accept = action.startsWith('accept');
       const direct = action.startsWith('card-');
-      const { api, client, container, onBlueprintPending, receipt, step, writes, recovery, toggle, profiles, workspace, save, scan } = await enter('slow', accept || action === 'focus', action === 'remote');
+      const { api, client, container, onBlueprintPending, receipt, step, writes, recovery, toggle, profiles, workspace, save, scan } = await enter('slow', accept || action === 'focus', '', action === 'remote');
       const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
       const field = () => container.find('textarea', el => !!propsOf(el)['data-warm-draft']);
       expect(field()).toBeUndefined();
@@ -3745,7 +3769,7 @@ describe('entering Blueprint from a ready project', () => {
   test.each([null, '/next'])('a failed stage stays with its project when opening another (saved path %s)', async path => {
     const { api, client, container, workspace, toggle, step, fail } = await enter();
     const next = { path: '/next', generation: 4 };
-    const info = { ...workspaceInfo, branch: 'main', ...next };
+    const info = { ...workspaceInfo, ...next };
     const destination = server().api;
     await destination.saveGuidedSession({ workspace_path: path });
     client.browseWorkspace = vi.fn(async () => {

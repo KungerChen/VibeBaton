@@ -992,7 +992,13 @@ function GuidedSetupBody({
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const lineupCopy = MESSAGES[locale].guided.m3.lineup;
-  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [workspace, displayWorkspace] = useState<WorkspaceInfo | null>(null);
+  // Keep the last confirmed identity for comparisons only. Legacy replies remain unversioned for display and writes.
+  const workspaceEpoch = useRef<{ folder: WorkspaceInfo | null }>({ folder: null });
+  const setWorkspace = useCallback((info: WorkspaceInfo, replace = false) => {
+    if (replace || info.generation !== undefined || workspaceEpoch.current.folder?.path !== info.path) workspaceEpoch.current.folder = info;
+    displayWorkspace(info);
+  }, []);
   const sameFolder = (a: WorkspaceInfo | null, b: WorkspaceInfo) => a?.path === b.path && a.generation === b.generation;
   const gitRead = useRef<{ info?: WorkspaceInfo }>({});
   const refreshGit = useCallback(async (epoch = workspaceEpoch.current) => {
@@ -1001,7 +1007,7 @@ function GuidedSetupBody({
     const info = await api.getWorkspaceInfo();
     if (read === gitRead.current && epoch === workspaceEpoch.current && mounted.current) {
       read.info = info;
-      setWorkspace(current => sameFolder(current, info) ? info : current);
+      displayWorkspace(current => sameFolder(current, info) ? info : current);
     }
     return info;
   }, [api]);
@@ -1048,9 +1054,7 @@ function GuidedSetupBody({
   const toolVersion = useRef(0);
   const mounted = useRef(true);
   // An external switch can win before React unmounts the old workbench.
-  const workspaceEpoch = useRef(0);
-  useEffect(() => subscribeWorkspaceChanged(() => { workspaceEpoch.current += 1; scanGeneration.current += 1; }), []);
-  const workspacePath = useRef<string | undefined>(undefined);
+  useEffect(() => subscribeWorkspaceChanged(() => { workspaceEpoch.current = { folder: null }; scanGeneration.current += 1; }), []);
   // The folder and the tool list were both read; until then an explicit retry repeats the whole first load.
   const loaded = useRef(false);
   const loadRound = useRef(0);
@@ -1175,13 +1179,9 @@ function GuidedSetupBody({
     return () => { mounted.current = false; scanGeneration.current += 1; signInRefresh.current = null; };
   }, []);
 
-  useEffect(() => {
-    workspacePath.current = workspace?.path;
-  }, [workspace?.path]);
-
   /** One fresh scan; a failure shows as the step's error. */
   const rescanOrShowError = useCallback((refreshCatalog: boolean) => (
-    scanRegistry(workspacePath.current, true, refreshCatalog).catch((failure: unknown) => {
+    scanRegistry(workspaceEpoch.current.folder?.path, true, refreshCatalog).catch((failure: unknown) => {
       if (mounted.current) setError(localizeGuidedError(failure, latest.current.locale));
       return undefined;
     })
@@ -1264,9 +1264,9 @@ function GuidedSetupBody({
       profiles,
     ]);
     if (!current()) return null;
-    const previousPath = workspacePath.current;
+    const previousPath = epoch.folder?.path;
     loaded.current = true;
-    setWorkspace(info);
+    setWorkspace(info, true);
     // A path typed meanwhile stays for the user to open or reset.
     setPathInput((typed) => typed.trim() === '' || typed === previousPath ? info.path : typed);
     setDrivers(registry.drivers);
@@ -1287,7 +1287,7 @@ function GuidedSetupBody({
       );
     }
     return { workspace: info, drivers: registry.drivers, configuredProviders: providers };
-  }, [api, readConfiguredProviders, readProfiles, readWorkspace, rereadCatalog]);
+  }, [api, readConfiguredProviders, readProfiles, readWorkspace, rereadCatalog, setWorkspace]);
 
   useEffect(() => {
     if (apiMode === null) return;
@@ -1313,31 +1313,28 @@ function GuidedSetupBody({
     if (!guidedSession || !target?.path) return true;
     const { path, generation } = target;
     const patch = { workspace_path: path };
-    const owned = isWorkspaceIdentity(target) && sameWorkspace(target, guidedSession.workspace ?? null);
+    const owned = guidedSession.workspace && matchesFolder(guidedSession.workspace, target);
     if (workspaceHandoff && !owned && guidedSession.workspace && isWorkspaceIdentity(target)) {
       onWorkspaceChanged?.(target);
       return false;
     }
-    if (!owned && generation !== undefined && api.saveGuidedSession) {
-      // The setup form can already show the selected folder while the session owner still belongs to the source.
-      await api.saveGuidedSession(patch, { path, generation });
-      return true;
+    // A separate write to the session's own folder would leave its revision behind.
+    if (!owned && generation !== undefined && api.saveGuidedSession) await api.saveGuidedSession(patch, { path, generation });
+    else {
+      if (!owned || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
+      await guidedSession.flush();
     }
-    // Only the session owner may write its own workspace: a write beside it leaves its revision behind.
-    if (!owned || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
-    await guidedSession.flush();
     return true;
   };
 
-  const applyWorkspace = async (info: WorkspaceInfo, epoch: number) => {
+  const applyWorkspace = async (info: WorkspaceInfo, epoch: typeof workspaceEpoch.current) => {
     const currentSwitch = () => mounted.current && epoch === workspaceEpoch.current;
     if (!currentSwitch()) return;
-    if (workspacePath.current !== info.path || workspace?.generation !== info.generation) clearProjectCache(api);
+    if (epoch.folder?.path !== info.path || workspace?.generation !== info.generation) clearProjectCache(api);
     setWorkspaceSaved(false);
     scanGeneration.current += 1;
     // A retried first load still in flight read the folder this one replaces.
     if (!loaded.current) loadRound.current += 1;
-    workspacePath.current = info.path;
     setWorkspace(info);
     setPathInput(info.path);
     setCustomRoles(null);
@@ -1354,7 +1351,6 @@ function GuidedSetupBody({
       if (!currentSwitch()) return;
       const current = await api.getWorkspaceInfo().catch(() => info);
       if (!currentSwitch()) return;
-      workspacePath.current = current.path;
       setWorkspace(current);
       setPathInput(current.path);
       onWorkspaceChanged?.(current, localizeGuidedError(failure, locale));
@@ -1442,7 +1438,7 @@ function GuidedSetupBody({
       }
       // A concurrent check repeats its probe after the install. A standalone probe only detects missing keys.
       if (shared?.scan.drivers.some(item => item.id === driver.id && item.status === 'ready')) return;
-      const fresh = shared ?? await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
+      const fresh = shared ?? await api.scanCliRegistry(workspaceEpoch.current.folder?.path, true).catch(() => undefined);
       if (!applicable()) return;
       if (fresh?.scan.drivers.find(item => item.id === driver.id)?.keys_needed?.length) return applyScan(fresh, false);
       const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
@@ -1469,7 +1465,7 @@ function GuidedSetupBody({
       signInRefresh.current = null;
     } else if (signInRefresh.current?.state === 'requested') {
       signInRefresh.current.state = 'waiting';
-      await scanRegistry(workspacePath.current, true);
+      await scanRegistry(workspaceEpoch.current.folder?.path, true);
     } else if (signInRefresh.current) {
       signInRefresh.current.state = 'waiting';
     }
@@ -1544,7 +1540,7 @@ function GuidedSetupBody({
     replaceScan(false);
     setDeferredScan(null);
     const data = loaded.current
-      ? { ...readinessInputRef.current, workspace: await readWorkspace(readinessInputRef.current.workspace) }
+      ? { ...readinessInputRef.current, workspace: await readWorkspace(workspaceEpoch.current.folder) }
       : await loadSetup();
     if (!data?.workspace || !current()) return;
     const scanned = await scanRegistry(data.workspace.path, true);
@@ -1553,10 +1549,10 @@ function GuidedSetupBody({
     const info = newer && sameFolder(data.workspace, newer) ? newer : data.workspace;
     setWorkspace(info);
     return { ...data, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
-  }), [loadSetup, readWorkspace, replaceScan, run, scanRegistry]);
+  }), [loadSetup, readWorkspace, replaceScan, run, scanRegistry, setWorkspace]);
   const credentialsSaved = () => {
     toolVersion.current += 1;
-    void scan(workspacePath.current);
+    void scan(workspaceEpoch.current.folder?.path);
   };
   const scan = (repoPath?: string) => {
     if (loaded.current && activeRun.current?.key === 'check') return;
@@ -1573,12 +1569,13 @@ function GuidedSetupBody({
     if (!lineupWithStatus?.ready || cannotContinue || firstUse === 'loading') return;
     setRecommendationError(null);
     const consent = lastBlock.current;
+    const origin = workspaceEpoch.current.folder;
     void run(action, async active => {
       const current = () => active() && consent === lastBlock.current;
       if (!await rememberWorkspace(workspace) || !current()) return;
       if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
-      if (current()) setHandoff({ action, team: lineupWithStatus, workspace, current });
+      if (current()) setHandoff({ action, team: lineupWithStatus, workspace: origin, current });
     });
   };
 
@@ -1586,8 +1583,9 @@ function GuidedSetupBody({
   useEffect(() => {
     if (!handoff || isBusy || handoffPaused?.()) return;
     const owner = latest.current.owner;
-    const owned = handoff.current() && workspace && (sameFolder(handoff.workspace, workspace)
-      || owner && matchesFolder(owner, handoff.workspace) && matchesFolder(owner, workspace));
+    const folder = workspaceEpoch.current.folder;
+    const owned = handoff.current() && folder && matchesFolder(folder, handoff.workspace)
+      && (!owner || sameFolder(handoff.workspace, folder) || matchesFolder(owner, handoff.workspace) && matchesFolder(owner, folder));
     if (owned && (cannotContinue || error) && handoff.action !== 'auto') return;
     setHandoff(undefined);
     if (!owned || cannotContinue || error || (handoff.action === 'auto' && !autoContinue)) return;
