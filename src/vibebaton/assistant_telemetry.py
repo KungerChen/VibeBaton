@@ -60,10 +60,14 @@ class CostTotal:
     source: CostSource | None = None
 
     def add(self, amount: float | None, source: CostSource | None) -> None:
-        if amount is not None:
-            self.amount = (self.amount or 0.0) + amount
-            if self.source is None or source == "api_estimate":
-                self.source = source
+        if amount is None or not math.isfinite(amount):
+            return
+        candidate = (self.amount or 0.0) + amount
+        if not math.isfinite(candidate):
+            return
+        self.amount = candidate
+        if self.source is None or source == "api_estimate":
+            self.source = source
 
 
 @dataclass

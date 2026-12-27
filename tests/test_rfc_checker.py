@@ -721,6 +721,27 @@ class TestVerificationCommandExtraction(unittest.TestCase):
         self.assertEqual(extract_verification_commands(text), ["pytest -q"])
         self.assertTrue(report["safe_for_overnight"])
 
+    def test_extract_boundary_sections_handles_tab_indented_headings(self) -> None:
+        from vibebaton.rfc_checker import extract_boundary_sections
+
+        text = "\n".join((
+            "# RFC",
+            "",
+            "\t## Concurrency & Boundaries",
+            "- Serialize writes under a single lock.",
+            "\t### Lock Ordering",
+            "- Always acquire lock A before lock B.",
+            "",
+            "## Acceptance Criteria",
+            "1. Should not appear in boundary sections.",
+        ))
+        extracted = extract_boundary_sections(text)
+        self.assertIn("Concurrency & Boundaries", extracted)
+        self.assertIn("Lock Ordering", extracted)
+        self.assertIn("Always acquire lock A before lock B.", extracted)
+        self.assertNotIn("Acceptance Criteria", extracted)
+        self.assertNotIn("Should not appear in boundary sections.", extracted)
+
 
 if __name__ == "__main__":
     unittest.main()

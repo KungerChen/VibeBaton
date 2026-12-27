@@ -361,6 +361,92 @@ class TestWindowsTaskbarIconGuard(unittest.TestCase):
         guard.release_icons()
         self.assertEqual(len(backend.destroyed_handles), 4)
 
+    def test_stop_timeout_defers_handle_close_and_icon_release_until_thread_exits(self) -> None:
+        import threading
+
+        entered_wait = threading.Event()
+        release_wait = threading.Event()
+
+        class _BlockingWin32Backend(windows_icon._Win32IconBackend):
+            def __init__(self) -> None:
+                self.windows = [(4242, windows_icon.CHROME_WIDGET_CLASS, "VibeBaton — Multi-Agent Workflow Canvas")]
+                self.loaded_handles: list[int] = []
+                self.destroyed_handles: list[int] = []
+                self.closed_handles: list[int] = []
+                self.signaled_handles: list[int] = []
+                self.unhooked: list[int] = []
+                self._next_handle = 2000
+
+            def list_windows(self) -> list[tuple[int, str, str]]:
+                return list(self.windows)
+
+            def get_window_dpi(self, hwnd: int) -> tuple[int, int | None, int | None]:
+                return (96, 32, 16)
+
+            def load_icon(self, icon_path: Path, size_px: int) -> int | None:
+                self._next_handle += 1
+                self.loaded_handles.append(self._next_handle)
+                return self._next_handle
+
+            def destroy_icon(self, hicon: int) -> None:
+                self.destroyed_handles.append(hicon)
+
+            def get_icon(self, hwnd: int, icon_type: int) -> int:
+                return 0
+
+            def set_icon(self, hwnd: int, icon_type: int, hicon: int) -> bool:
+                return True
+
+            def create_stop_event(self) -> int:
+                return 9001
+
+            def signal_stop_event(self, handle: int) -> None:
+                self.signaled_handles.append(handle)
+
+            def close_handle(self, handle: int) -> None:
+                self.closed_handles.append(handle)
+
+            def make_event_callback(self, callback):
+                return callback
+
+            def set_win_event_hook(self, event_id: int, callback) -> int | None:
+                return 7000 + event_id
+
+            def unhook_win_event(self, hook: int) -> None:
+                self.unhooked.append(hook)
+
+            def wait_and_pump(self, stop_event: int, timeout_ms: int) -> bool:
+                entered_wait.set()
+                release_wait.wait(timeout=5.0)
+                return False
+
+        backend = _BlockingWin32Backend()
+        guard = windows_icon.WindowsTaskbarIconGuard(
+            REPO_ROOT / "web" / "public" / "favicon.ico",
+            backend=backend,
+        )
+        guard.start()
+        try:
+            self.assertTrue(entered_wait.wait(timeout=2.0))
+            self.assertEqual(len(backend.loaded_handles), 2)
+
+            # Join times out while worker thread is still blocked in wait_and_pump.
+            guard.stop(timeout=0.01)
+            self.assertIsNotNone(guard._thread)
+            self.assertTrue(guard._thread.is_alive())
+            self.assertEqual(backend.signaled_handles, [9001])
+            self.assertEqual(backend.closed_handles, [])
+            self.assertEqual(backend.destroyed_handles, [])
+        finally:
+            release_wait.set()
+
+        # Once the worker exits, its finally block releases icons, unhooks, and closes the handle once.
+        guard.stop(timeout=2.0)
+        self.assertIsNone(guard._thread)
+        self.assertEqual(backend.closed_handles, [9001])
+        self.assertEqual(sorted(backend.destroyed_handles), sorted(backend.loaded_handles))
+        self.assertEqual(len(backend.unhooked), 2)
+
     def test_cmd_ui_starts_and_stops_icon_guard_only_in_app_mode(self) -> None:
         class _FakeGuard:
             def __init__(self) -> None:

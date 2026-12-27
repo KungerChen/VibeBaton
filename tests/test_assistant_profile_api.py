@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -15,7 +16,7 @@ from unittest.mock import patch
 
 from tests.assistant_memory_fixtures import make_local_assistant_dir, make_tracked_baton_git_repo
 from vibebaton import assistant_config, web_server
-from vibebaton.assistant_profile import DEFAULT_PROFILE
+from vibebaton.assistant_profile import DEFAULT_PROFILE, _comparable_path, profile_path_available
 
 
 class AssistantProfileApiTests(unittest.TestCase):
@@ -254,6 +255,31 @@ class AssistantProfileApiTests(unittest.TestCase):
                 )
                 self.assertEqual((status, payload["code"]), (400, "VALIDATION"))
         self.assertFalse(self.profile.exists())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows extended-length paths are Windows-specific")
+    def test_profile_path_available_rejects_windows_extended_length_paths(self) -> None:
+        usage = self.local / "assistant_usage.jsonl"
+
+        def extended(path: Path) -> str:
+            resolved = str(path.resolve())
+            if resolved.startswith("\\\\?\\"):
+                return resolved
+            if resolved.startswith("\\\\"):
+                return "\\\\?\\UNC\\" + resolved[2:]
+            return "\\\\?\\" + resolved
+
+        for blocked in (self.repo / "assistant_profile.json", self.config, self.credentials, usage):
+            with self.subTest(blocked=blocked):
+                self.assertFalse(profile_path_available(
+                    extended(blocked), self.config, self.credentials, usage, self.repo,
+                ))
+        self.assertTrue(profile_path_available(
+            extended(self.profile), self.config, self.credentials, usage, self.repo,
+        ))
+        self.assertEqual(
+            _comparable_path(Path(r"\\?\UNC\Server\Share\Repo\assistant_profile.json")),
+            _comparable_path(Path(r"\\server\share\repo\assistant_profile.json")),
+        )
 
 
 if __name__ == "__main__":
