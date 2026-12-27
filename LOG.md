@@ -9060,3 +9060,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`b631ca8c`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,487/4,487 passed**、`vite build` 8.77s 0 警告。
   - Python 双平台独立全量（`4a246074`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,317 passed / 0 failed / 7 skipped**，耗时 **93.8s**，回执 `4a2460743be0-ad40c7b42b5e`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-194800-opt-wave41-cli-boundaries-fe-drawers
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@53ea46b9`，代码提交 `f7a7060a`..`0a63300f`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **CLI 错误边界与非 UTF-8 控制台加固（`0a63300f`）**：`src/vibebaton/cli.py`（1,489 行，守住 1,500 行红线）补齐 7 处防御：提取 `_load_store_or_report` 捕获 `(OSError, ValueError, KeyError, sqlite3.Error)` 覆盖 `doctor`/`daemon`/`status`/`resolve`/`report`/`export-case` 并在 `cmd_run` 补 `KeyError`；`cmd_resolve` 显式拦截不存在运行与 `READY_FOR_FINAL_GATE` 返回退出码 1（同时保留 `record_human_decision` 精确路径批准的 `ValueError` 契约）；`cmd_doctor --role` 捕获未知角色 `KeyError`；`run_notify_test` 显式 `--config` 缺失不再静默回落默认配置且拦截损坏配置；`cmd_ui` 校验端口 `0..65535` 并捕获 `(ValueError, OSError, OverflowError)`；`cmd_init`/`cmd_report`/`cmd_export_case`/`cmd_sandbox` 补齐路径写入 `OSError` 退出码 1；抽取 `_reconfigure_stdio()` 在 `main()`（非 `mcp`）及 `cmd_status`/`cmd_report`/`_print_open_decisions` 统一生效。新增 `tests/test_cli_error_boundaries.py`（21 条用例）。
+  - **前端引导抽屉与弹窗异步隔离（`f7a7060a`）**：`RecoveryDialog.tsx` 在 `client` 置空时递增 `sequence` 并清空旧 `plan`/`notice`，刷新按钮在执行中禁用；`ContextDrawer.tsx:useOverviewEvents` 在全量 `getRun` 失败时回落至窗口内事件，避免延期项与计划检查永久卡死；`ContextDrawer.tsx:RunDecisionPanel` 按 `draftKey` 隔离提交态、错误提示与草稿清理；`FailureDiagnosisDialog.tsx` 按 `client` 隔离可选模型列表与当前选中模型。
+- **验证**：
+  - 前端全量（`f7a7060a`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,492/4,492 passed**、`vite build` 8.80s 0 警告。
+  - Python 双平台独立全量（`0a63300f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,327 passed / 0 failed / 7 skipped**，耗时再刷新低至 **91.7s（1 分 31 秒）**，累计较第 18 波提速 **260.1s / -73.9%**；回执 `0a63300ffa02-88bfb7ac8e35`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`cli.py` 1,489 行）。
