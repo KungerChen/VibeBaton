@@ -115,6 +115,23 @@ class StudioStorageTests(unittest.TestCase):
             self.move(target)
         self.assertEqual(list((self.home / ".vibebaton").glob("*.tmp")), [])
 
+    def test_move_data_dir_skips_tmp_and_lock_files_and_makes_unique_backups(self) -> None:
+        (self.home / ".vibebaton" / ".credentials.yaml.lock").write_text("", encoding="utf-8")
+        (self.home / ".vibebaton" / "studio_settings.json.tmp").write_text("{}", encoding="utf-8")
+        target = self.root / "target_clean"
+        self.move(target)
+        self.assertFalse((target / ".credentials.yaml.lock").exists())
+        self.assertFalse((target / "studio_settings.json.tmp").exists())
+        self.assertEqual(list(target.glob("backup-*")), [])
+
+        with patch.object(studio_storage.time, "strftime", return_value="20261227-010203"):
+            self.move(None)
+            self.move(target)
+            self.move(None)
+        backups = sorted((self.home / ".vibebaton").glob("backup-20261227-010203-*"))
+        self.assertEqual(len(backups), 2)
+        self.assertTrue(all((backup / "credentials.json").is_file() for backup in backups))
+
 
 if __name__ == "__main__":
     unittest.main()

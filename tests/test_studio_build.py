@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vibebaton import studio_launcher
-from vibebaton.studio_build import needs_web_build, record_web_build, web_inputs
+from vibebaton.studio_build import needs_web_build, record_web_build, web_inputs, web_packages_match
 
 
 class StudioBuildTests(unittest.TestCase):
@@ -72,3 +72,15 @@ class StudioBuildTests(unittest.TestCase):
         (self.web / "dist/app.js").unlink()
         with self.assertRaises(ValueError):
             record_web_build(self.root, web_inputs(self.root))
+
+    def test_web_inputs_ignores_matching_dirs_and_packages_match_handles_nulls(self):
+        env_dir = self.web / ".env.d"
+        env_dir.mkdir()
+        (env_dir / "local").write_bytes(b"ignored")
+        self.assertFalse(needs_web_build(self.root))
+
+        (self.web / "node_modules").mkdir()
+        for payload in ('{"packages": null}', '{"packages": {"node_modules/a": null}}'):
+            (self.web / "package-lock.json").write_text(payload, encoding="utf-8")
+            (self.web / "node_modules/.package-lock.json").write_text(payload, encoding="utf-8")
+            self.assertFalse(web_packages_match(self.web), payload)
