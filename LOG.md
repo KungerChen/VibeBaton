@@ -9033,3 +9033,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`c45f9549`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,306 passed / 0 failed / 7 skipped**，耗时 **92.7s**，回执 `c45f95498092-61407548626f`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-192500-opt-wave39-fe-storage-hold-web-api-guards
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@96a34877`，代码提交 `44c2792c`..`5b43ad51`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **前端受限存储容错与设置页观察器清理（`44c2792c`）**：`web/src/engine/attentionAlerts.ts` 将 `window.localStorage` 从默认参数表达式移入 `try/catch`，修复隐私/受限存储环境下的挂载期未捕获 `SecurityError`；`web/src/components/settings/SettingsCentre.tsx` 在 `holdInView` 中引入模块级 `stopHold`，在二次跳转或 `SettingsContent` 卸载时取消旧的 `ResizeObserver`/`MutationObserver`/滚动监听与 6 秒定时器，并补齐 `typeof MutationObserver === 'undefined'` 兜底。
+  - **WebServer 写接口工作区、结构与远程权限加固（`5b43ad51`）**：`src/vibebaton/web_server.py`（净增 +6 行）补齐 5 处防护：`_put_guided_session` 对 `workflow`/`team` 做 `isinstance(..., dict)` 校验（`workflow: null` 返回 400 而非 500）；`_put_config_limits` 统一走 `_config_request` 校验并剥离 `expected_workspace`；`_post_brainstorm_confirm` 在 `config_lock` 内通过 `_blueprint_workspace(payload)` 绑定工作区；`_post_cli_registry_scan` 对远程请求传入 `repo_path` 返回 `403 LOCAL_DESKTOP_ONLY`；`_LOCAL_DESKTOP_ONLY_HANDLERS` 补齐 `_put_anthropic_workspace` 与 `_put_studio_settings`。
+- **验证**：
+  - 前端全量（`44c2792c`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,482/4,482 passed**（20.60s）、`vite build` 9.62s 0 警告。
+  - Python 双平台独立全量（`5b43ad51`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 21 Windows，**5,310 passed / 0 failed / 7 skipped**，耗时 **93.3s**，回执 `5b43ad515bd6-3a49c79b8c70`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +6、`engine.py` +0、无超 1,500 行新文件）。
