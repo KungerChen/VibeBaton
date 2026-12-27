@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import os
+import contextlib
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,52 +17,40 @@ from vibebaton.config import BatonConfig, DaemonSettings, PolicySettings
 from vibebaton.engine import OrchestrationEngine
 
 
-def _make_cfg(
-    *,
-    db_path: str = ".baton/state.sqlite",
-    worktree_root: str = ".baton/worktrees",
-) -> BatonConfig:
-    return BatonConfig(
-        daemon=DaemonSettings(db_path=db_path, worktree_root=worktree_root),
-        policies=PolicySettings(),
-        providers={},
-        roles={},
-    )
+def _make_cfg(**daemon: str) -> BatonConfig:
+    return BatonConfig(daemon=DaemonSettings(**daemon), policies=PolicySettings(), providers={}, roles={})
 
 
-def _seed_baton_files(workspace: Path, *, db_path: str = ".baton/state.sqlite", worktree_root: str = ".baton/worktrees") -> None:
-    baton_dir = workspace / ".baton"
-    baton_dir.mkdir(parents=True, exist_ok=True)
-    (baton_dir / "baton.toml").write_text("[daemon]\n", encoding="utf-8")
-    (baton_dir / "00_RFC.md").write_text("# RFC\n", encoding="utf-8")
-    for subdir in ("guided", "logs", "runs", "ui_rfcs", "prompts", "out", "doctor_smoke"):
-        target = baton_dir / subdir / "sample.txt"
+def _seed_baton_files(workspace: Path, cfg: BatonConfig) -> None:
+    runtime_dirs = ("guided", "logs", "runs", "ui_rfcs", "prompts", "out", "doctor_smoke")
+    for name in (
+        ".baton/baton.toml",
+        ".baton/00_RFC.md",
+        *(f".baton/{subdir}/sample.txt" for subdir in runtime_dirs),
+        *(f"{cfg.daemon.db_path}{suffix}" for suffix in ("", "-wal", "-shm")),
+        f"{cfg.daemon.worktree_root}/run1/t1/scratch.txt",
+    ):
+        target = workspace / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("runtime\n", encoding="utf-8")
-
-    db_file = Path(db_path)
-    resolved_db = db_file if db_file.is_absolute() else (workspace / db_file)
-    resolved_db.parent.mkdir(parents=True, exist_ok=True)
-    for suffix in ("", "-wal", "-shm"):
-        Path(f"{resolved_db}{suffix}").write_text("db\n", encoding="utf-8")
-
-    wt_dir = Path(worktree_root)
-    resolved_wt = wt_dir if wt_dir.is_absolute() else (workspace / wt_dir)
-    wt_file = resolved_wt / "run1" / "t1" / "scratch.txt"
-    wt_file.parent.mkdir(parents=True, exist_ok=True)
-    wt_file.write_text("wt\n", encoding="utf-8")
+        target.write_text("sample\n", encoding="utf-8")
 
 
 class RuntimeExcludeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
+    def assert_only_project_files(self, repo: Path, prefix: str = "") -> None:
+        status_lines = run_git(repo, "status", "--porcelain", "-uall").stdout.splitlines()
+        self.assertEqual(status_lines, [f"?? {prefix}.baton/00_RFC.md", f"?? {prefix}.baton/baton.toml"])
+
     def test_excludes_runtime_paths_only_and_is_idempotent(self) -> None:
         repo = init_repo_without_identity(self.root / "repo")
         cfg = _make_cfg()
-        _seed_baton_files(repo)
+        _seed_baton_files(repo, cfg)
 
-        self.assertTrue(git_ops.ensure_runtime_excluded(repo, cfg))
+        with mock.patch.object(git_ops.subprocess, "run", wraps=subprocess.run) as run:
+            self.assertTrue(git_ops.ensure_runtime_excluded(repo, cfg))
+        self.assertEqual(run.call_count, 1)
 
         exclude_file = repo / ".git" / "info" / "exclude"
         first_content = exclude_file.read_text(encoding="utf-8")
@@ -69,8 +58,7 @@ class RuntimeExcludeTests(unittest.TestCase):
         self.assertIn(".baton/state.sqlite*", first_content)
         self.assertIn(".baton/worktrees/", first_content)
 
-        status_lines = run_git(repo, "status", "--porcelain", "-uall").stdout.splitlines()
-        self.assertEqual(status_lines, ["?? .baton/00_RFC.md", "?? .baton/baton.toml"])
+        self.assert_only_project_files(repo)
 
         # Repeat call is idempotent and leaves the file byte-for-byte unchanged.
         self.assertTrue(git_ops.ensure_runtime_excluded(repo, cfg))
@@ -101,14 +89,13 @@ class RuntimeExcludeTests(unittest.TestCase):
 
         self.assertTrue((linked_wt / ".git").is_file())
         cfg = _make_cfg()
-        _seed_baton_files(linked_wt)
+        _seed_baton_files(linked_wt, cfg)
 
         self.assertTrue(git_ops.ensure_runtime_excluded(linked_wt, cfg))
         common_exclude = repo / ".git" / "info" / "exclude"
         self.assertIn(".baton/runs/", common_exclude.read_text(encoding="utf-8"))
 
-        status_lines = run_git(linked_wt, "status", "--porcelain", "-uall").stdout.splitlines()
-        self.assertEqual(status_lines, ["?? .baton/00_RFC.md", "?? .baton/baton.toml"])
+        self.assert_only_project_files(linked_wt)
 
     def test_subdirectory_workspace_prefixes_patterns_and_ignores_process_cwd(self) -> None:
         repo = init_repo_without_identity(
@@ -116,14 +103,10 @@ class RuntimeExcludeTests(unittest.TestCase):
             files={"packages/app/README.md": "# App\n"},
         )
         subdir = repo / "packages" / "app"
-        unrelated_cwd = self.root / "unrelated-cwd"
-        unrelated_cwd.mkdir()
-        prev_cwd = os.getcwd()
-        self.addCleanup(os.chdir, prev_cwd)
-        os.chdir(unrelated_cwd)
+        self.enterContext(contextlib.chdir(self.root))
 
         cfg = _make_cfg()
-        _seed_baton_files(subdir)
+        _seed_baton_files(subdir, cfg)
         self.assertTrue(git_ops.ensure_runtime_excluded(subdir, cfg))
 
         exclude_text = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
@@ -131,16 +114,12 @@ class RuntimeExcludeTests(unittest.TestCase):
         self.assertIn("packages/app/.baton/state.sqlite*", exclude_text)
         self.assertIn("packages/app/.baton/worktrees/", exclude_text)
 
-        status_lines = run_git(repo, "status", "--porcelain", "-uall").stdout.splitlines()
-        self.assertEqual(
-            status_lines,
-            ["?? packages/app/.baton/00_RFC.md", "?? packages/app/.baton/baton.toml"],
-        )
+        self.assert_only_project_files(repo, "packages/app/")
 
     def test_custom_db_path_and_worktree_root_change_patterns(self) -> None:
         repo = init_repo_without_identity(self.root / "custom-cfg")
         cfg = _make_cfg(db_path=".baton/custom/my_state.db", worktree_root="tmp/wt")
-        _seed_baton_files(repo, db_path=".baton/custom/my_state.db", worktree_root="tmp/wt")
+        _seed_baton_files(repo, cfg)
 
         self.assertTrue(git_ops.ensure_runtime_excluded(repo, cfg))
         exclude_text = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
@@ -148,8 +127,7 @@ class RuntimeExcludeTests(unittest.TestCase):
         self.assertIn("tmp/wt/", exclude_text)
         self.assertNotIn(".baton/state.sqlite*", exclude_text)
 
-        status_lines = run_git(repo, "status", "--porcelain", "-uall").stdout.splitlines()
-        self.assertEqual(status_lines, ["?? .baton/00_RFC.md", "?? .baton/baton.toml"])
+        self.assert_only_project_files(repo)
 
     def test_unwritable_exclude_file_and_non_git_dir_return_false(self) -> None:
         non_git = self.root / "plain"
@@ -165,6 +143,16 @@ class RuntimeExcludeTests(unittest.TestCase):
         repo_git_err = init_repo_without_identity(self.root / "git-err")
         with mock.patch.object(git_ops, "_run_git", side_effect=git_ops.GitError("boom")):
             self.assertFalse(git_ops.ensure_runtime_excluded(repo_git_err, _make_cfg()))
+
+        # Git metadata directories and incomplete answers never cause a write.
+        exclude_file = repo_git_err / ".git" / "info" / "exclude"
+        before = exclude_file.read_bytes()
+        self.assertFalse(git_ops.ensure_runtime_excluded(repo_git_err / ".git", _make_cfg()))
+        for stdout in ("", "true\n", "true\n\n\n", "true\n.git/info/exclude\n", "false\n.git/info/exclude\n\n"):
+            answer = subprocess.CompletedProcess([], 0, stdout, "")
+            with self.subTest(stdout=stdout), mock.patch.object(git_ops, "_run_git", return_value=answer):
+                self.assertFalse(git_ops.ensure_runtime_excluded(repo_git_err, _make_cfg()))
+        self.assertEqual(exclude_file.read_bytes(), before)
 
 
 class StudioRuntimeExcludeIntegrationTests(WebServerTestCase):
