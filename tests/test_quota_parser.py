@@ -20,6 +20,7 @@ from vibebaton.config import ProviderConfig
 from vibebaton.db import StateStore
 from vibebaton.http_provider import run_http_provider
 from vibebaton.quota_parser import (
+    _walk_dicts,
     clear_passive_quota_snapshots,
     get_passive_quota_snapshot,
     parse_claude_quota_windows,
@@ -29,6 +30,7 @@ from vibebaton.quota_parser import (
     parse_passive_quota_windows,
     parse_quota_signal,
     record_passive_quota_windows,
+    service_diagnostics,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "quota_parser"
@@ -298,6 +300,26 @@ class QuotaParserTests(unittest.TestCase):
         self.assertEqual(openai_billing.quota_kind, "billing_exhausted")
         self.assertIsNone(openai_billing.reset_at)
         self.assertFalse(openai_billing.reliable_reset)
+
+    def test_deeply_nested_json_does_not_raise_recursion_error(self) -> None:
+        ordered_tree = {"id": "root", "a": [{"id": "a1"}, {"id": "a2"}], "b": {"id": "b1"}}
+        self.assertEqual([node["id"] for node in _walk_dicts(ordered_tree)], ["root", "a1", "a2", "b1"])
+
+        deep: dict[str, object] = {"leaf": "ok"}
+        for _ in range(1500):
+            deep = {"nested": deep}
+
+        walked = list(_walk_dicts(deep))
+        self.assertEqual(len(walked), 1501)
+        self.assertEqual(walked[-1], {"leaf": "ok"})
+
+        diag = service_diagnostics(deep)
+        self.assertIsInstance(diag, list)
+        self.assertTrue(diag)
+
+        deep_json_str = '{"a":' * 1500 + '1' + '}' * 1500
+        info = parse_quota_signal("codex_sub", stdout=deep_json_str, now=1797650000.0)
+        self.assertEqual(info.quota_kind, "window_cooldown")
 
 
 def _w(window: str, remaining_percent: float, reset_at: int | None) -> dict[str, object]:

@@ -792,7 +792,8 @@ class LiveModelDiscoveryTests(unittest.TestCase):
         def fake_opener(request: object, timeout: float = 0.0) -> _Resp:
             del timeout
             url = getattr(request, "full_url", "")
-            headers = {k.lower(): v for k, v in getattr(request, "headers", {}).items()}
+            self.assertEqual(getattr(request, "headers", {}), {})
+            headers = {k.lower(): v for k, v in request.header_items()}  # type: ignore[attr-defined]
             if "api.openai.com" in url:
                 self.assertEqual(headers.get("authorization"), "Bearer sk-openai")
                 return _Resp({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-4o-transcribe"}, {"id": "gpt-3.5-turbo-instruct"}]})
@@ -805,7 +806,8 @@ class LiveModelDiscoveryTests(unittest.TestCase):
                     {"name": "models/gemini-4.5-pro", "supportedGenerationMethods": ["generateContent"]},
                     {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
                 ]})
-            raise OSError("deepseek temporarily down")
+            import http.client
+            raise http.client.BadStatusLine("HTTP/1.1")
 
         discovered = model_catalog.probe_vendor_api_models(
             env={

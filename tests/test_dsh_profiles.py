@@ -379,6 +379,69 @@ class DshProfilesUnitTests(unittest.TestCase):
         self.assertTrue(ready_hint.installed)
         self.assertIsNone(ready_hint.api_key_env)
 
+    def test_overlay_escapes_backslash_quote_model_id_in_js_literal(self) -> None:
+        evil_id = r"foo\');process.exit(1);//"
+        prov = dsh_profiles.DshLocalProvider(
+            dsh_provider_id="custom",
+            vibe_provider_id="dsh_custom",
+            display_name="Custom",
+            api_key_env="CUSTOM_API_KEY",
+            models=(dsh_profiles.DshLocalModel(id=evil_id, name="Evil"),),
+            source_profile="desktop",
+            raw_provider_yaml="",
+        )
+        patch_path = dsh_profiles.ensure_dsh_overlay_patch(prov, cache_dir=self.overlay_dir)
+        text = patch_path.read_text(encoding="utf-8")
+        self.assertIn(
+            'model: !!js (process.env.VIBEBATON_MODEL || "foo\\\\\');process.exit(1);//").split(\'@\')[0]',
+            text,
+        )
+        self.assertEqual([p.name for p in self.overlay_dir.iterdir()], ["dsh_custom.patch.yml"])
+
+    def test_extract_provider_fields_strips_nested_apikey_and_auth_headers(self) -> None:
+        patch_text = """\
+- id: llm-pi-ai
+  config:
+    providers:
+      secret-chan:
+        displayName: Secret Channel
+        apiKeyEnv: SECRET_API_KEY
+        options:
+          apiKey: sk-nested-camel
+          api_key: sk-nested-snake
+          timeout: 30
+        headers:
+          Authorization: Bearer top-secret-token
+          X-API-Key: sk-header-secret
+          x-goog-api-key: AIza-secret
+          x-safe-header: keep-me
+        models:
+          - id: m1
+            name: Model One
+"""
+        providers = dsh_profiles.parse_dsh_cordis_patch(patch_text, source_profile="desktop")
+        self.assertEqual(len(providers), 1)
+        raw = providers[0].raw_provider_yaml
+        for secret in ("sk-nested-camel", "sk-nested-snake", "top-secret-token", "sk-header-secret", "AIza-secret"):
+            self.assertNotIn(secret, raw)
+        self.assertIn("apiKeyEnv: SECRET_API_KEY", raw)
+        self.assertIn("timeout: 30", raw)
+        self.assertIn("x-safe-header: keep-me", raw)
+
+    def test_discovery_cache_is_bounded_lru(self) -> None:
+        with dsh_profiles._DISCOVERY_LOCK:
+            dsh_profiles._DISCOVERY_CACHE.clear()
+        total = dsh_profiles._DISCOVERY_CACHE_MAX + 5
+        for idx in range(total):
+            home = self.root / f"lru-home-{idx}"
+            (home / "profiles").mkdir(parents=True)
+            dsh_profiles.discover_dsh_providers(home)
+        with dsh_profiles._DISCOVERY_LOCK:
+            self.assertEqual(len(dsh_profiles._DISCOVERY_CACHE), dsh_profiles._DISCOVERY_CACHE_MAX)
+            cached_homes = [key[0] for key in dsh_profiles._DISCOVERY_CACHE]
+        self.assertNotIn(str(self.root / "lru-home-0"), cached_homes)
+        self.assertIn(str(self.root / f"lru-home-{total - 1}"), cached_homes)
+
 
 if __name__ == "__main__":
     unittest.main()

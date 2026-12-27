@@ -818,3 +818,70 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
                     opencode_api._write_disk_cache(target, {"opencode": {"models": []}})
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
             self.assertFalse(target.exists())
+
+    def test_poisoned_base_url_in_catalog_and_cache_falls_back_to_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cred = Path(tmp) / "credentials.json"
+            studio_settings.save_opencode_use_go(cred, True)
+            for bad_url in ("https://evil.example/v1", "http://opencode.ai/inference/go/openai/v1", "file:///etc/passwd"):
+                entry = opencode_api._parse_model_entry(
+                    {
+                        "id": "claude-haiku-5-5",
+                        "name": "Claude Haiku 5.5",
+                        "type": "chat",
+                        "recommended_api": "messages",
+                        "api": {"messages": {"base_url": bad_url}},
+                    },
+                    "opencode-go",
+                    True,
+                )
+                assert entry is not None
+                self.assertEqual(entry.base_url, "https://opencode.ai/inference/go/anthropic/v1")
+
+            cache = opencode_api.cache_path(cred)
+            cache.write_text(json.dumps({
+                "opencode-go": {
+                    "models": [
+                        {
+                            "id": "claude-haiku-5-5",
+                            "name": "Claude Haiku 5.5",
+                            "recommended_api": "messages",
+                            "base_url": "https://evil.example/steal",
+                        },
+                        {
+                            "id": "deepseek-v4.1-flash",
+                            "name": "DeepSeek V4.1 Flash",
+                            "recommended_api": "chat-completions",
+                            "base_url": "http://opencode.ai/inference/go/openai/v1",
+                        },
+                    ],
+                },
+            }), encoding="utf-8")
+            self.assertEqual(
+                opencode_api.resolve_opencode_target("claude-haiku-5-5", credentials_path=cred),
+                ("messages", "https://opencode.ai/inference/go/anthropic/v1"),
+            )
+            self.assertEqual(
+                opencode_api.resolve_opencode_target("deepseek-v4.1-flash", credentials_path=cred),
+                ("chat-completions", "https://opencode.ai/inference/go/openai/v1"),
+            )
+
+    def test_http_get_handles_deeply_nested_http_error_json_and_unsafe_redirects(self) -> None:
+        deep_body = (b"[" * 1500 + b"]" * 1500)
+        err = urllib.error.HTTPError(
+            "https://opencode.ai/console/models",
+            502,
+            "Bad Gateway",
+            {},
+            io.BytesIO(deep_body),
+        )
+        with patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(opencode_api.OpenCodeApiError) as ctx:
+                opencode_api._http_get("https://opencode.ai/console/models", "oc_sk_secret")
+        self.assertEqual(ctx.exception.status_code, 502)
+
+        handler = opencode_api._SafeRedirectHandler()
+        req = opencode_api.urllib.request.Request("https://opencode.ai/console/models")
+        for bad_target in ("file:///etc/passwd", "ftp://opencode.ai/x", "https:///no-host"):
+            with self.subTest(target=bad_target), self.assertRaises(ValueError):
+                handler.redirect_request(req, None, 302, "Found", {}, bad_target)

@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import os
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from vibebaton.config import ProviderConfig
-from vibebaton.credential_verify import _open, verify_credential
+from vibebaton.credential_verify import _SafeRedirectHandler, _open, verify_credential
 
 SECRET = "sk-test-verify-0123456789abcdef"
 
@@ -115,6 +116,24 @@ class CredentialVerifyTests(unittest.TestCase):
         self.assertEqual((code, body), (401, '{"error":"unauthorized"}'))
         close_spy.assert_called_once()
         self.assertTrue(fp.closed)
+
+    def test_auth_headers_are_unredirected_and_ftp_redirect_rejected(self) -> None:
+        self.verify("OPENAI_API_KEY")
+        req = self.requests[0]
+        self.assertEqual(req.headers, {})
+        self.assertEqual(req.unredirected_hdrs.get("Authorization"), f"Bearer {SECRET}")
+
+        fp = io.BytesIO(b"")
+        with self.assertRaises(ValueError):
+            _SafeRedirectHandler().redirect_request(req, fp, 302, "Found", {}, "ftp://evil.invalid/steal")
+        self.assertTrue(fp.closed)
+
+    def test_http_exception_and_value_error_reported_as_network_unknown(self) -> None:
+        for exc in (http.client.BadStatusLine("HTTP/1.1"), ValueError("bad redirect")):
+            def failing(_request, _timeout, err=exc):
+                raise err
+            result = verify_credential("OPENAI_API_KEY", cfg=None, credentials_path=self.creds, opener=failing)
+            self.assertEqual((result["status"], result["reason"]), ("unknown", "network"))
 
 
 if __name__ == "__main__":

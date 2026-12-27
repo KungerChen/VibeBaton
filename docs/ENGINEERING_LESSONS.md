@@ -96,6 +96,10 @@
 - 改用 `await asyncio.wait({finished}, timeout=wait_sec)`（`wait_sec` 取 `0.1` 与剩余硬超时/停滞超时的最小值），子进程结束即刻唤醒，同时保留超时与停滞检查语义（`bb0582a0`）。
 - 同步核对依赖轮询点的取消竞态测试：例如 Windows 清理测试 `test_gate_process_cleanup.py` 原先打桩 `asyncio.sleep` 卡住监控循环，切到 `asyncio.wait` 后须同步改为打桩 `asyncio.wait`，否则取消窗口不再被拦截（`9f32ad0d`）。
 
+<!-- lesson: ENG-016 | asyncio.gather(return_exceptions=True) 须显式重抛非 Exception 的 BaseException | asyncio.gather return_exceptions BaseException CancelledError KeyboardInterrupt panel | src/vibebaton/panel.py, tests/test_panel.py | ENG-015 -->
+- 在 `asyncio.gather(..., return_exceptions=True)` 收集多专家并发结果时，若只对特定业务异常重抛、其余 `BaseException` 一律转成失败结果对象，会把 `asyncio.CancelledError`、`KeyboardInterrupt`、`SystemExit` 等控制流异常静默吞掉，破坏取消传播与优雅停机。
+- 遍历 `gather` 返回值时必须显式检查 `isinstance(item, BaseException) and not isinstance(item, Exception)` 并立即重抛，只把普通 `Exception` 收敛为单成员失败结果（`panel.py` `run_panel_phase`，`6e57c1d2`）。
+
 ### 3. 计划期体检（Plan Lint）与任务白名单护栏
 <!-- lesson: ENG-007 | 任务白名单与门禁范围 | PlanLint allowed_paths 叶子任务 | src/vibebaton/plan_lint.py -->
 - **白名单与门禁匹配（`20261204-214500-p10-run-allowed-paths-retry`、`20261206-043000-test-speedup`）**：任务白名单必须覆盖对应门禁要跑的回归测试文件；规划规则禁止叶子任务验收直接跑耗时全量回归（全量留给里程碑/终审门禁）。
@@ -330,6 +334,10 @@
 <!-- lesson: TEST-015 | 断言不要直接比较假页面的元素 | vitest 断言 toBe 元素 卡住 超时 内存 reactDom | web/src/testSupport/reactDom.ts -->
 - **`expect(元素).toBe(另一个元素)` 失败时会打印整棵假页面**，进程卡住直到超时或内存耗尽，看上去像用例没有结果。改成 `expect(a === b).toBe(true)`，或者比较下标和文字。
 
+<!-- lesson: TEST-016 | 轻量 DOM 替身 TestElement.matches 须兼容现代伪类 | TestElement matches focus-visible 伪类 reactDom DOM 替身 | web/src/testSupport/reactDom.ts | TEST-015 -->
+- 前端单测使用的轻量 DOM 替身 `TestElement.matches` 若仅硬编码支持 `:disabled`，当焦点管理或无障碍代码调用 `el.matches(':focus-visible')` 时，会在测试环境一律返回 `false`，导致真实浏览器能命中的分支在单测中被静默跳过或行为失真。
+- 在 `TestElement.matches` 的伪类分支中显式兼容 `:focus-visible` 等组件依赖的现代伪类，确保轻量 DOM 替身与真实浏览器的选择器语义保持一致（`web/src/testSupport/reactDom.ts`，`5f0f7019`）。
+
 ---
 
 ## 五、Studio 前端架构、并发竞态与 UX 规范
@@ -419,6 +427,14 @@
 - **工作树预设恢复/清理删除 `dst = wt_root / rel` 前，仅检查 `dst` 本身是否为链接远远不够**：若 `rel.parts[:-1]` 中任一父目录已被替换为指向外部宿主的 symlink 或 Windows junction，`os.path.lexists(dst)` 与后续删除操作会穿透该父链接，误删宿主目录中的外部文件。
 - **规则**：删除任何相对路径目标前，必须自顶向下逐级校验 `rel.parts[:-1]` 的每个父目录组件，发现首个符号链接或目录联接立即停止并拒绝穿透删除。
 
+<!-- lesson: SAFE-005 | 读路径与工作树校验须逐级拦截中间符号链接与目录联接 | symlink junction reparse read_chat presets brainstorm worktree 越界读取 | src/vibebaton/diagnosis.py, src/vibebaton/presets.py, src/vibebaton/brainstorm.py, src/vibebaton/assistant_tools_run.py, tests/test_failure_diagnosis.py, tests/test_presets.py, tests/test_brainstorm_hardening.py, tests/test_assistant_tools_live_worktree.py | SAFE-004 -->
+- 读路径与工作树边界校验不能只判断最终文件存在或仅检查末尾节点的 `is_symlink()`：若中间父目录（如 `.baton`、`.baton/worktrees`、`run_dir/diagnosis`、预设子目录或仓库根目录下的 `README.md`）被替换为符号链接或 Windows 目录联接（junction / `st_reparse_tag`），读取或工作树定位就会穿透逃逸到预期根目录之外，同时未限制读取字节上限还可能被大文件拖垮内存。
+- 凡涉及受限目录读取与工作树定位，均须逐级校验未解析的中间目录与目标本身是否为 symlink / junction / reparse point，核验 `resolve()` 结果未偏离根目录，并设硬性字节上限：`diagnosis.read_chat` 拦截 `diagnosis` / `diag_dir` / `chat.jsonl` 链接并限 4 MiB（`c227c079`）；`presets._validate_preset_in_directory` 逐段检查未解析中间组件并限 2 MiB（`bd3896b6`）；`brainstorm.project_context` 通过 `_is_safe_repo_file` 拦截 `README` 符号链接逃逸并限制上下文与清单读取字节（`b2ca40f4`）；`assistant_tools_run._validated_task_worktree` 同时校验 `.baton` 与 `.baton/worktrees` 及其 `resolve()` 归属（`4a5089a6`）。
+
+<!-- lesson: SAFE-006 | 助手记忆与画像全写入口密文拦截对齐及提示词注入纵深防御 | SECRET_DETECTED patch_memory put_profile _has_suspected_secret 提示词 脱敏 纵深防御 | src/vibebaton/web_assistant_memory.py, src/vibebaton/web_assistant_profile.py, src/vibebaton/assistant.py, tests/test_assistant_memory_api.py, tests/test_assistant_memory_injection.py, tests/test_assistant_profile_api.py | SAFE-001 DATA-004 -->
+- 仅在创建入口拦截疑似密钥而遗漏编辑或画像更新入口，会导致调用方通过 `PATCH` / `PUT` 绕过密文检查把密钥写入本地记忆或助手画像；即使所有写入口都拦截，磁盘上的 `memory.json` 或画像文件仍可能被外部手工改写后直接拼入系统提示词发往上游模型。
+- 必须对齐全量写入口并在拼装提示词前叠加二次脱敏形成纵深防御：`web_assistant_memory.patch_memory` 与 `web_assistant_profile.put_profile` 统一调用 `_has_suspected_secret` 拒绝含疑似密钥的内容（返回 `400 SECRET_DETECTED`）；`assistant.answer` 在将 `memory_section` 与 `persona_section` 注入系统提示词前，再经 `case_export._literal_secret_patterns` 与 `case_export._replace_secrets` 做最后一道脱敏防线（`b295f5de`）。
+
 ### 3. 容错与原子写入
 <!-- lesson: DATA-001 | 外部记忆文件损坏后的降级 | 持久化 损坏 memory | src/vibebaton/assistant_memory.py -->
 - 外部状态文件（如 `memory` 文件损坏 `20261207-160000-post-p15-fixes`）损坏时降级跳过而非中断主流程；
@@ -455,6 +471,10 @@
 <!-- lesson: DATA-010 | 超长失败日志诊断须读文件尾部且定长文本读取须防截断多字节 UTF-8 误判 | diagnosis tail _read_bounded strict UTF-8 截断 多字节 上限 _MAX_REPO_TEXT_BYTES | src/vibebaton/diagnosis.py, src/vibebaton/evidence.py, src/vibebaton/assistant_tools_repo.py, tests/test_failure_diagnosis.py, tests/test_evidence.py, tests/test_assistant_tools_repo.py | WIN-019 ENG-008 -->
 - 失败任务输出日志超过字节上限时，诊断提取（`diagnosis._last_outputs`）若默认从文件头截断再切末尾字符，读到的仍是头部日志而非真正包含报错与回溯栈的尾部，必须显式传入 `tail=True` 读取文件尾部（`90a56efc`）。
 - 定长文本读取在字节边界可能切在多字节 UTF-8 字符中间：`evidence._read_bounded(..., strict=True)` 须在严格 UTF-8 解码前先判定 `strict and truncated`（或在严格解码前剥离不完整的多字节 UTF-8 尾字节），避免被截断的合法大文件因 `UnicodeError` 误返 `None`；同时仓库文本搜索与分页读取（`assistant_tools_repo.py`）须先按 `_MAX_REPO_TEXT_BYTES` 拦截超大文件，防止无界内存加载（`9aa4b796`）。
+
+<!-- lesson: DATA-011 | 不可信 JSON 解析与递归遍历须防 RecursionError 击穿 | RecursionError json.loads 深层嵌套 不可信 JSON 容错 | src/vibebaton/mcp_server.py, src/vibebaton/assistant_memory.py, src/vibebaton/quota_parser.py, src/vibebaton/opencode_api.py, tests/test_mcp_server.py, tests/test_assistant_memory_store.py | DATA-007 -->
+- Python 标准库 `json.loads` 在解析极深嵌套 JSON（如千层 `[` / `{`）时会抛出 `RecursionError`，而 `RecursionError` 不是 `ValueError` 或 `json.JSONDecodeError` 的子类；仅捕获 `ValueError` / `JSONDecodeError` 的解析与递归遍历入口会被恶意或损坏输入直接击穿，引发进程崩溃或未捕获异常。
+- 凡解析来自外部协议、标准输入、上游响应、CLI 输出或本地可编辑文件的 JSON，均须将 `RecursionError` 与 `ValueError` / `JSONDecodeError` 一并捕获并按非法输入安全降级：`mcp_server.py` 的图校验与 JSON-RPC 读循环、`assistant_memory.py` 的 `memory.json` 与 JSONL 读取、`quota_parser.py` 的限额输出解析及 `opencode_api.py` 的响应与缓存解码均已显式兜底 `RecursionError`（`92197c2d`、`b295f5de`）。
 
 ---
 

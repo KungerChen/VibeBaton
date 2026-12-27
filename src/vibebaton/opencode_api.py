@@ -52,6 +52,15 @@ OPENCODE_HTTP_PROVIDER = ProviderConfig(
 
 _CACHE_LOCK = threading.Lock()
 _MEMORY_CACHE: dict[tuple[str, bool], tuple[float, dict[str, object]]] = {}
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("OpenCode API redirected to an unsupported URL scheme.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class OpenCodeApiError(RuntimeError):
@@ -97,13 +106,14 @@ class OpenCodeModel:
             if isinstance(raw_go, Mapping)
             else {}
         )
+        raw_base_url = str(data.get("base_url") or "").strip()
         return cls(
             id=str(data.get("id") or ""),
             name=str(data.get("name") or data.get("id") or ""),
             canonical_id=str(data.get("canonical_id") or ""),
             provider_bucket=str(data.get("provider_bucket") or "opencode"),
             recommended_api=str(data.get("recommended_api") or "chat-completions"),
-            base_url=str(data.get("base_url") or ""),
+            base_url=raw_base_url if _is_valid_opencode_base_url(raw_base_url) else "",
             efforts=efforts,
             context_window=_opt_int(data.get("context_window")),
             max_output=_opt_int(data.get("max_output")),
@@ -131,6 +141,16 @@ def is_opencode_url(base_url: str) -> bool:
     except ValueError:
         return False
     return host == OPENCODE_HOST or host.endswith(f".{OPENCODE_HOST}")
+
+
+def _is_valid_opencode_base_url(base_url: str) -> bool:
+    cleaned = base_url.strip()
+    if not cleaned or not is_opencode_url(cleaned):
+        return False
+    try:
+        return urllib.parse.urlsplit(cleaned).scheme == "https"
+    except ValueError:
+        return False
 
 
 def is_opencode_go_url(base_url: str) -> bool:
@@ -205,8 +225,13 @@ def _http_get(
     request = urllib.request.Request(url, method="GET")
     for name, value in headers.items():
         request.add_unredirected_header(name, value)
+    open_fn = (
+        urllib.request.build_opener(_SafeRedirectHandler()).open
+        if urllib.request.urlopen is _STDLIB_URLOPEN
+        else urllib.request.urlopen
+    )
     try:
-        with urllib.request.urlopen(request, timeout=timeout_sec) as response:
+        with open_fn(request, timeout=timeout_sec) as response:
             raw = response.read(_MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
         with exc:
@@ -215,7 +240,7 @@ def _http_get(
         msg = _sanitize(body.strip() or f"HTTP {exc.code}", api_key)
         try:
             parsed = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             parsed = None
         if isinstance(parsed, dict) and isinstance(err := parsed.get("error"), dict):
             code = str(err.get("code") or "")
@@ -276,7 +301,7 @@ def _parse_model_entry(item: Mapping[str, object], bucket: str, use_go: bool) ->
     base_url = ""
     if isinstance(proto_entry, Mapping) and isinstance(proto_entry.get("base_url"), str):
         base_url = proto_entry["base_url"].strip()
-    if not base_url:
+    if not _is_valid_opencode_base_url(base_url):
         base_url = _default_base_url(protocol, use_go)
 
     caps = item.get("capabilities")
@@ -508,15 +533,15 @@ def fetch_models(
             "cached_at": now,
             "models": [m.to_dict() for m in sibling_models],
         }
-    disk_doc = _read_disk_cache(path)
-    disk_doc[bucket] = result_payload
-    if sibling_payload is not None:
-        disk_doc[sibling_bucket] = sibling_payload
-    try:
-        _write_disk_cache(path, disk_doc)
-    except OSError:
-        pass
     with _CACHE_LOCK:
+        disk_doc = _read_disk_cache(path)
+        disk_doc[bucket] = result_payload
+        if sibling_payload is not None:
+            disk_doc[sibling_bucket] = sibling_payload
+        try:
+            _write_disk_cache(path, disk_doc)
+        except OSError:
+            pass
         _MEMORY_CACHE[key] = (now, result_payload)
         if sibling_payload is not None:
             _MEMORY_CACHE[(str(path), sibling_use_go)] = (now, sibling_payload)
@@ -542,7 +567,10 @@ def resolve_opencode_target(
     bare_model = model.partition("@")[0].strip()
     for entry in load_cached_models(use_go=use_go, credentials_path=credentials_path):
         if entry.id == bare_model:
-            return entry.recommended_api, entry.base_url
+            resolved_url = entry.base_url.strip()
+            if not _is_valid_opencode_base_url(resolved_url):
+                resolved_url = _default_base_url(entry.recommended_api, use_go)
+            return entry.recommended_api, resolved_url
 
     lower = bare_model.lower()
     if lower.startswith(("claude-", "qwen")):

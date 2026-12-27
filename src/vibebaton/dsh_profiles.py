@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import json
 import os
 import re
+import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from ._atomic_fs import atomic_replace, suppress_unlink
 
 if TYPE_CHECKING:
     from .config import ProviderConfig
@@ -43,10 +48,17 @@ _BUILTIN_DSH_PATCH_BASENAME = "dsh-headless-opencode-go.patch.yml"
 _BUILTIN_DSH_DEEPSEEK_PATCH_BASENAME = "dsh-headless-deepseek.patch.yml"
 
 _DISCOVERY_LOCK = threading.Lock()
-_DISCOVERY_CACHE: dict[
+_DISCOVERY_CACHE_MAX = 32
+_DISCOVERY_CACHE: OrderedDict[
     tuple[str, str, bool, tuple[tuple[str, int, int], ...]],
     list[DshLocalProvider],
-] = {}
+] = OrderedDict()
+
+_SECRET_KEY_RE = re.compile(r"^['\"]?(?:apiKey|api_key)['\"]?\s*:", re.IGNORECASE)
+_HEADERS_KEY_RE = re.compile(r"^['\"]?headers['\"]?\s*:\s*(?:#.*)?$")
+_AUTH_HEADER_KEY_RE = re.compile(
+    r"^['\"]?(?:authorization|x-api-key|x-goog-api-key)['\"]?\s*:", re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -318,6 +330,7 @@ def _extract_provider_fields(
 
     sanitized_lines: list[str] = []
     skip_until_indent: int | None = None
+    headers_indent: int | None = None
     idx = 0
     while idx < len(body_lines):
         raw = body_lines[idx]
@@ -333,12 +346,19 @@ def _extract_provider_fields(
                 idx += 1
                 continue
             skip_until_indent = None
+        if headers_indent is not None and indent <= headers_indent:
+            headers_indent = None
 
-        # Strip any literal apiKey entries so overlays remain strictly zero-secret.
-        if indent == base_indent and re.match(r"^['\"]?apiKey['\"]?\s*:", stripped):
+        # Strip any literal apiKey/api_key (at any indent) and auth headers so overlays stay zero-secret.
+        if _SECRET_KEY_RE.match(stripped) or (
+            headers_indent is not None and indent > headers_indent and _AUTH_HEADER_KEY_RE.match(stripped)
+        ):
             skip_until_indent = indent
             idx += 1
             continue
+
+        if _HEADERS_KEY_RE.match(stripped):
+            headers_indent = indent
 
         if indent == base_indent:
             dn_match = re.match(r"^displayName\s*:\s*(.+?)\s*$", stripped)
@@ -511,6 +531,7 @@ def discover_dsh_providers(dsh_home: Path | None = None) -> list[DshLocalProvide
     with _DISCOVERY_LOCK:
         cached = _DISCOVERY_CACHE.get(cache_key)
         if cached is not None:
+            _DISCOVERY_CACHE.move_to_end(cache_key)
             return list(cached)
 
     records = read_dsh_credential_records(dsh_home)
@@ -556,6 +577,9 @@ def discover_dsh_providers(dsh_home: Path | None = None) -> list[DshLocalProvide
 
     with _DISCOVERY_LOCK:
         _DISCOVERY_CACHE[cache_key] = list(final)
+        _DISCOVERY_CACHE.move_to_end(cache_key)
+        while len(_DISCOVERY_CACHE) > _DISCOVERY_CACHE_MAX:
+            _DISCOVERY_CACHE.popitem(last=False)
     return final
 
 
@@ -597,7 +621,7 @@ def ensure_dsh_overlay_patch(
     target_dir.mkdir(parents=True, exist_ok=True)
     patch_path = target_dir / f"{provider.vibe_provider_id}.patch.yml"
 
-    first_model = provider.models[0].id.replace("'", "\\'")
+    first_model_literal = json.dumps(provider.models[0].id)
     lines = [
         f"# Auto-generated zero-secret VibeBaton overlay for DeepSeek Harness ({provider.display_name}).",
         "# Re-enables local DSH credential lookup (`~/.dsh/.credentials.yaml`).",
@@ -629,7 +653,7 @@ def ensure_dsh_overlay_patch(
         "- id: agent-default-model",
         "  config:",
         f"    provider: {provider.dsh_provider_id}",
-        f"    model: !!js (process.env.VIBEBATON_MODEL || '{first_model}').split('@')[0]",
+        f"    model: !!js (process.env.VIBEBATON_MODEL || {first_model_literal}).split('@')[0]",
         "    reasoningEffort: !!js (process.env.VIBEBATON_MODEL || '').split('@')[1] || undefined",
         "",
     ])
@@ -639,7 +663,22 @@ def ensure_dsh_overlay_patch(
     except OSError:
         existing = None
     if existing != content:
-        patch_path.write_text(content, encoding="utf-8")
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=target_dir,
+                prefix=f".{provider.vibe_provider_id}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(content)
+                tmp.flush()
+            atomic_replace(tmp_path, patch_path)
+        finally:
+            suppress_unlink(tmp_path)
     return patch_path
 
 

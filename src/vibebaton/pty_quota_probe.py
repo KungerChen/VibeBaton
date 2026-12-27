@@ -286,11 +286,13 @@ class _ConPtySession:
         self._closed = True
         if self._process and self._k32.WaitForSingleObject(wintypes.HANDLE(self._process), 0) != 0:
             self._k32.TerminateProcess(wintypes.HANDLE(self._process), 1)
-        if self._pc:
-            self._k32.ClosePseudoConsole(wintypes.HANDLE(self._pc))
-        for handle in (self._in_write, self._out_read, self._process):
+        for handle in (self._in_write, self._out_read):
             if handle:
                 self._k32.CloseHandle(wintypes.HANDLE(handle))
+        if self._pc:
+            self._k32.ClosePseudoConsole(wintypes.HANDLE(self._pc))
+        if self._process:
+            self._k32.CloseHandle(wintypes.HANDLE(self._process))
 
 
 class _PosixPtySession:
@@ -460,19 +462,19 @@ def _open_windows_conpty(executable: str, args: tuple[str, ...], cwd: str) -> _C
     pc_created = False
 
     def close_handles() -> None:
-        if process_created:
-            if process_info.hThread:
-                k32.CloseHandle(wintypes.HANDLE(process_info.hThread))
-            if process_info.hProcess:
-                k32.CloseHandle(wintypes.HANDLE(process_info.hProcess))
-        if pc_created:
-            k32.ClosePseudoConsole(hPC)
         for flag, handle in (
             (pipe_in_read, in_read), (pipe_in_write, in_write),
             (pipe_out_read, out_read), (pipe_out_write, out_write),
         ):
             if flag and handle:
                 k32.CloseHandle(handle)
+        if pc_created and hPC:
+            k32.ClosePseudoConsole(hPC)
+        if process_created:
+            if process_info.hThread:
+                k32.CloseHandle(wintypes.HANDLE(process_info.hThread))
+            if process_info.hProcess:
+                k32.CloseHandle(wintypes.HANDLE(process_info.hProcess))
 
     try:
         if not k32.CreatePipe(ctypes.byref(in_read), ctypes.byref(in_write), None, 0):
