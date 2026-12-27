@@ -964,6 +964,10 @@ _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
 _RELAY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP")
+_LOCAL_DESKTOP_ONLY_ERROR = {
+    "error": "This action is restricted to the local desktop Studio.",
+    "code": "LOCAL_DESKTOP_ONLY",
+}
 _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_put_notification_settings",
     "_post_run_recovery",
@@ -4353,13 +4357,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     continue
                 if handler_name in _LOCAL_DESKTOP_ONLY_HANDLERS and not self._is_trusted_local_request():
                     self._discard_request_body()
-                    self._send_json(
-                        403,
-                        {
-                            "error": "This action is restricted to the local desktop Studio.",
-                            "code": "LOCAL_DESKTOP_ONLY",
-                        },
-                    )
+                    self._send_json(403, _LOCAL_DESKTOP_ONLY_ERROR)
                     return
                 # Exempt routes are decided before any session lookup.
                 if (
@@ -5582,6 +5580,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         seen.add(sig)
         self._send_json(200, result)
 
+    def _send_lineup_update(self, path: Path, result: Mapping[str, Any]) -> None:
+        with _LINEUP_PROFILES_LOCK:
+            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
+            if isinstance(shown_map, dict):
+                shown_map.pop(path.resolve(), None)
+        self._send_json(200, result)
+
     def _post_lineup_profile(self) -> None:
         payload = self._read_json_body()
         name = _text_field(payload, "name")
@@ -5603,11 +5608,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Lineup profiles could not be saved"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        self._send_lineup_update(path, result)
 
     def _post_lineup_last_used(self) -> None:
         payload = self._read_json_body()
@@ -5639,11 +5640,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Last-used lineup could not be saved"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        self._send_lineup_update(path, result)
 
     def _delete_lineup_profile(self, profile_id: str) -> None:
         path = _lineup_profiles_path(self.server.credentials_path)
@@ -5664,11 +5661,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if result is None:
             self._send_json(404, {"error": f"Unknown lineup profile: {profile_id}"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        self._send_lineup_update(path, result)
 
     def _post_rfc_check(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
@@ -5716,13 +5709,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         repo_path = None
         if "repo_path" in body:
             if not self._is_trusted_local_request():
-                self._send_json(403, {"error": "This action is restricted to the local desktop Studio.", "code": "LOCAL_DESKTOP_ONLY"})
+                self._send_json(403, _LOCAL_DESKTOP_ONLY_ERROR)
                 return
             repo_path = Path(_text_field(body, "repo_path")).expanduser().resolve()
             if not repo_path.is_dir():
                 raise _BadRequest("repo_path must be an existing directory")
+        expected = _expected_workspace(body)
         force = body.get("force") is True
         with self.server.config_lock:
+            self._check_run_workspace(expected)
+            if expected and repo_path is not None and str(repo_path) != expected[0]:
+                raise _LineageError("WORKSPACE_CHANGED", "repo_path does not match the selected workspace")
             _, prepared = _post_cli_registry_scan_locked(self.server, repo_path or self.server.repo_path, force)
         status_code, payload = _run_cli_registry_scan(prepared)
         if force and status_code == 200 and os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") != "1":
@@ -5730,6 +5727,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 cache_path=_model_catalog_cache_path(self.server.credentials_path),
                 **_catalog_probe_kwargs(self.server, include_vendor=False),
             )
+        if expected:
+            with self.server.config_lock:
+                self._check_run_workspace(expected)
         self._send_json(status_code, payload)
 
     @staticmethod

@@ -237,6 +237,38 @@ class TestCliRegistryApi(GuidedApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, load_cli_registry())
 
+    def test_scan_workspace_binding(self) -> None:
+        url = "/api/cli-registry/scan"
+        _, identity = self._get("/api/workspace/info?identity=1")
+        bound = {"expected_workspace": identity}
+        other = self.credentials_path.parent.resolve()
+
+        def switch(prepared):
+            with self.server.config_lock:
+                self.server.repo_path = target
+                self.server.workspace_generation += 1
+            return 200, {"old": True}
+
+        with unittest.mock.patch.object(web_server, "_run_cli_registry_scan", return_value=(200, {})) as scan:
+            self.assertEqual(self._post(url, {**bound, "repo_path": identity["path"]}), (200, {}))
+            self.assertEqual(self._post(url, {"repo_path": str(other)}), (200, {}))
+            self.assertEqual(scan.call_args.args[0].repo_path, other)
+            scan.reset_mock()
+            self.assert_error(self._post(url, {"expected_workspace": None}), 400)
+            current = Path(identity["path"])
+            for active, request in ((current, {**bound, "repo_path": str(other)}), (other, bound)):
+                with unittest.mock.patch.object(self.server, "repo_path", active):
+                    status, body = self._post(url, request)
+                self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"))
+            scan.assert_not_called()
+            scan.side_effect = switch
+            for target in (current, other):
+                _, identity = self._get("/api/workspace/info?identity=1")
+                status, body = self._post(url, {"expected_workspace": identity})
+                scan.assert_called_once()
+                scan.reset_mock()
+                self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"))
+
     def test_scan_returns_scan_and_lineup(self) -> None:
         display_names = {"dsh_fixture": "DeepSeek Harness · Fixture provider"}
         with (

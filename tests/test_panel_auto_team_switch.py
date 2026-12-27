@@ -287,6 +287,9 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
         ):
             with self.subTest(method=method):
                 handler = MagicMock()
+                handler._send_lineup_update = web_server._CanvasRequestHandler._send_lineup_update.__get__(handler)
+                store = directory / "lineup_profiles.json"
+                handler.server._shown_lineup_corrections = {store.resolve(): {(1, 1, ())}}
                 handler.server.credentials_path = directory / "credentials.json"
                 handler.server.repo_path = directory
                 handler._catalog_models.return_value = _CATALOG_MODELS
@@ -294,11 +297,12 @@ class PanelAutoTeamSwitchTests(unittest.TestCase):
                     "name": "My Panel", "roles": {"planner": "claude_sub"}, "panelists": _SAVED_PANELISTS,
                 }
                 getattr(web_server._CanvasRequestHandler, method)(handler)
+                handler._send_json.assert_called_once()
+                self.assertNotIn(store.resolve(), handler.server._shown_lineup_corrections)
                 status, response = handler._send_json.call_args.args
                 self.assertEqual(status, 200)
                 self.assertEqual(response[entry_key]["panelists"][0]["model"], "claude-opus-5-5@medium")
-                self.assertEqual(web_server._correct_lineup_store(directory / "lineup_profiles.json", _CATALOG_MODELS)
-                                 ["corrections"], [])
+                self.assertEqual(web_server._correct_lineup_store(store, _CATALOG_MODELS)["corrections"], [])
 
 
 if __name__ == "__main__":

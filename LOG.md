@@ -9440,3 +9440,8 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 25 run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6 的越界声明尝试单独保存在 25-declaration-rejected-attempt.patch。正式交接 91e48686 → 408ed7e9 修复旧预设读取与新保存竞争，恢复事件 83。5b9239c2 同树，前端 4,598 项、Python 5,363 项通过另跳过 7 项，报告 408ed7e92ff1-0841642d18ee43b78e741bfa63b0bd5b。open-preset25-p25after 的 10 组读写屏障通过。57 run-20261227-010416-445719e2cfac427599f07af03de5cbf7 的 28c9aac8 与 78d13513 同树，前端 4,624 项、Python 5,394 项通过另跳过 7 项。entry-duo-p57-cert.json 复测两个窗口，旧代次写入遭拒，手动恢复不丢草稿。25、57 尚未进 ready。
 - 36 run-20261227-003740-2fab6de35602488a9858126b649b1044 的两个评审问题分别为本机环境变量泄入测试、无关页面测试被改动。a8e27047 已处理第一项，Windows 占位值单例通过并还原；正式交接 06b5fb97 将 landingRender.test.ts 精确恢复至 fa52aa6d，交回报 handoff_unattributed，该里程碑未通过，未改变其权限和记录。在 1b44d082 上另立 58 run-20261227-012849-30a450c420504b6285ecc21a47000c10，仅允许 6 个相关 Python 文件，必须保留新版服务器逻辑并重跑原门禁。首次执行中断的工作树中服务器差异异常，必须核对新执行的完整差异。
 - 46 run-20261227-004731-50c42d85d70e4ee2aebf3dd7acbfa7c0 的 3ed45aec 与 0b959269 同树，前端 4,589 项、Python 5,391 项通过另跳过 7 项。assist46-p46a-summary.json 实测助手核对身份中位 146.5 → 9 ms，重连 212 → 10 ms，另发现混入空参数以及同一次导航重复请求，先单独处理。27、28、56、58 仍在独立自举，56 和 58 的执行者受限后按现有回退继续。21、29 已自测待用户验收，后续需完成打开入口整合和实机复核。未推送，未将工作流的待终审标为用户签收。
+
+## 20261227-035104-m1-lineup-response
+
+- 03:51 PST，baton/c5ce6e/ms-m1 门禁修复。4c6015fb 上 tests/test_panel_auto_team_switch.py 的两个保存分支均因 MagicMock 拦截 _send_lineup_update，读取响应时报 AttributeError。测试改为绑定真实方法，增加单次响应和清除对应缓存的断言。生产代码未改，回退可对照该提交的测试文件。
+- WSL2 预检拒绝访问，模块执行器无法写公共 Git 回执目录。Windows 定向 unittest 的 test_lineup_post_handlers_save_normalized_specialists 修复前两处报错，修复后两分支通过。相对 4b163b8a 生产和合计均净增 0。已自测，待引擎全量门禁及用户验收。

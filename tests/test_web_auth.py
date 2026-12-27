@@ -238,6 +238,13 @@ class RemoteAuthManagerTests(unittest.TestCase):
 class WebServerRemoteAuthTests(GuidedApiTestCase):
     """End-to-end HTTP and SSE enforcement for remote auth and desktop privilege boundaries."""
 
+    TUNNEL = {
+        "X-Forwarded-For": "203.0.113.10",
+        "X-Forwarded-Proto": "https",
+        "Host": "studio.example.com",
+        "Origin": "https://studio.example.com",
+    }
+
     def _raw_http(
         self,
         method: str,
@@ -574,21 +581,17 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
     def _pair_remote_phone(self) -> tuple[dict[str, str], dict[str, str]]:
         _, headers, _ = self._raw_http("PUT", "/api/remote-auth/config", body={"enabled": True})
         desktop = {"Cookie": headers["set-cookie"].split(";", 1)[0]}
-        tunnel = {
-            "X-Forwarded-For": "203.0.113.10",
-            "X-Forwarded-Proto": "https",
-            "Host": "studio.example.com",
-            "Origin": "https://studio.example.com",
-        }
+        return desktop, self._login_phone(desktop)
+
+    def _login_phone(self, desktop: dict[str, str]) -> dict[str, str]:
         _, _, pair = self._raw_http(
             "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}, headers=desktop,
         )
         status, login_headers, _ = self._raw_http(
-            "POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=tunnel,
+            "POST", "/api/remote-auth/login", body={"code": pair["pairing_code"]}, headers=self.TUNNEL,
         )
         self.assertEqual(status, 200)
-        phone = {**tunnel, "Cookie": login_headers["set-cookie"].split(";", 1)[0]}
-        return desktop, phone
+        return {**self.TUNNEL, "Cookie": login_headers["set-cookie"].split(";", 1)[0]}
 
     def test_paired_device_cannot_modify_opencode_settings(self) -> None:
         self.enterContext(patch.dict(os.environ, {}, clear=False))
@@ -683,20 +686,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
             self.assertEqual(stream.read(), b"")
 
         # 2) Turning remote access off closes an open SSE stream connected via local reverse proxy.
-        tunnel = {
-            "X-Forwarded-For": "203.0.113.10",
-            "X-Forwarded-Proto": "https",
-            "Host": "studio.example.com",
-            "Origin": "https://studio.example.com",
-        }
-        _, _, pair2 = self._raw_http(
-            "POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"}, headers=desktop,
-        )
-        st_l2, hdrs_l2, _ = self._raw_http(
-            "POST", "/api/remote-auth/login", body={"code": pair2["pairing_code"]}, headers=tunnel,
-        )
-        self.assertEqual(st_l2, 200)
-        phone2 = {**tunnel, "Cookie": hdrs_l2["set-cookie"].split(";", 1)[0]}
+        phone2 = self._login_phone(desktop)
         with urlopen(Request(self.base + "/api/runs/stream", headers=phone2), timeout=6) as stream:
             self.assertEqual(stream.readline(), b"event: snapshot\n")
             while stream.readline().strip():
@@ -800,12 +790,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
                 "POST",
                 "/api/remote-auth/login",
                 body={"code": "AAAA-BBBB-CCCC"},
-                headers={
-                    "X-Forwarded-For": f"198.51.100.{idx + 1}, 203.0.113.10",
-                    "X-Forwarded-Proto": "https",
-                    "Host": "studio.example.com",
-                    "Origin": "https://studio.example.com",
-                },
+                headers={**self.TUNNEL, "X-Forwarded-For": f"198.51.100.{idx + 1}, 203.0.113.10"},
             )
             statuses.append(st)
         self.assertEqual(statuses, [401, 401, 429])
@@ -815,61 +800,40 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
             "POST",
             "/api/remote-auth/login",
             body={"code": "AAAA-BBBB-CCCC"},
-            headers={
-                "X-Forwarded-For": "203.0.113.99",
-                "X-Forwarded-Proto": "https",
-                "Host": "studio.example.com",
-                "Origin": "https://studio.example.com",
-            },
+            headers={**self.TUNNEL, "X-Forwarded-For": "203.0.113.99"},
         )
         self.assertEqual(st_other, 401)
 
     def test_paired_device_cannot_probe_cli_scan_path_or_modify_host_settings(self) -> None:
         desktop, phone = self._pair_remote_phone()
 
-        st_scan_path, _, body_scan_path = self._raw_http(
-            "POST", "/api/cli-registry/scan", body={"repo_path": str(self.repo)}, headers=phone,
+        scan = "/api/cli-registry/scan"
+        settings = (
+            ("/api/anthropic-workspace", {"workspace_id": "wrkspc_01AbCdEfGhJkLmNp"}),
+            ("/api/studio-settings", {"show_console_on_launch": True}),
         )
-        self.assertEqual(st_scan_path, 403, body_scan_path)
-        self.assertEqual(body_scan_path.get("code"), "LOCAL_DESKTOP_ONLY")
+        for payload in ({"repo_path": str(self.repo)}, {"repo_path": str(self.repo), "expected_workspace": None}):
+            self._assert_desktop_only("POST", scan, payload, phone)
 
         with patch.object(web_server, "_run_cli_registry_scan", return_value=(200, {"clis": []})):
-            st_scan_active, _, body_scan_active = self._raw_http(
-                "POST", "/api/cli-registry/scan", body={}, headers=phone,
-            )
-        self.assertEqual(st_scan_active, 200, body_scan_active)
+            status, _, body = self._raw_http("POST", scan, body={}, headers=phone)
+        self.assertEqual(status, 200, body)
 
-        st_anth, _, body_anth = self._raw_http(
-            "PUT", "/api/anthropic-workspace", body={"workspace_id": "wrkspc_01AbCdEfGhJkLmNp"}, headers=phone,
-        )
-        self.assertEqual(st_anth, 403, body_anth)
-        self.assertEqual(body_anth.get("code"), "LOCAL_DESKTOP_ONLY")
+        for path, payload in settings:
+            self._assert_desktop_only("PUT", path, payload, phone)
+        for path, payload in settings:
+            status, _, body = self._raw_http("PUT", path, body=payload, headers=desktop)
+            self.assertEqual(status, 200, body)
 
-        st_settings, _, body_settings = self._raw_http(
-            "PUT", "/api/studio-settings", body={"show_console_on_launch": True}, headers=phone,
-        )
-        self.assertEqual(st_settings, 403, body_settings)
-        self.assertEqual(body_settings.get("code"), "LOCAL_DESKTOP_ONLY")
-
-        st_anth_ok, _, _ = self._raw_http(
-            "PUT", "/api/anthropic-workspace", body={"workspace_id": "wrkspc_01AbCdEfGhJkLmNp"}, headers=desktop,
-        )
-        self.assertEqual(st_anth_ok, 200)
-        st_settings_ok, _, _ = self._raw_http(
-            "PUT", "/api/studio-settings", body={"show_console_on_launch": True}, headers=desktop,
-        )
-        self.assertEqual(st_settings_ok, 200)
+    def _assert_desktop_only(self, method: str, path: str, payload: dict, phone: dict) -> None:
+        status, _, body = self._raw_http(method, path, body=payload, headers=phone)
+        self.assertEqual(status, 403, body)
+        self.assertEqual(body.get("code"), "LOCAL_DESKTOP_ONLY")
 
     def test_expected_workspace_query_checked_after_remote_auth_and_desktop_only_guards(self) -> None:
         _desktop, phone = self._pair_remote_phone()
-        tunnel_unauth = {
-            "X-Forwarded-For": "203.0.113.10",
-            "X-Forwarded-Proto": "https",
-            "Host": "studio.example.com",
-            "Origin": "https://studio.example.com",
-        }
         st_unauth, _, body_unauth = self._raw_http(
-            "GET", "/api/runs?expected_workspace=invalid", headers=tunnel_unauth,
+            "GET", "/api/runs?expected_workspace=invalid", headers=self.TUNNEL,
         )
         self.assertEqual(st_unauth, 401, body_unauth)
         self.assertEqual(body_unauth.get("code"), "AUTH_REQUIRED")
