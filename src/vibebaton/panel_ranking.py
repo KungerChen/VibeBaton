@@ -18,6 +18,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .model_catalog import (
     DAILY_SYNC_INTERVAL_SEC,
     DEFAULT_SYNC_TIMEOUT_SEC,
@@ -142,9 +143,9 @@ def _write_cache(path: Path, cache: dict[str, Any]) -> None:
             handle.write(json.dumps(cache, ensure_ascii=False))
         if path.is_symlink():
             raise OSError(f"Refusing to write the panel ranking cache through a symlink: {path}")
-        os.replace(tmp_name, path)
+        atomic_replace(tmp_name, path)
     except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
+        suppress_unlink(tmp_name)
         raise
 
 

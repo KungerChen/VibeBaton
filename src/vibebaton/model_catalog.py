@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .model_speed import SPEED_SEPARATOR, with_speed
 from .studio_settings import (
     DEFAULT_CLI_SCAN_CACHE_MINUTES,
@@ -1175,9 +1176,9 @@ def _write_catalog_cache(path: Path, cache: _CatalogCache) -> None:
     try:
         with open(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(cache, indent=2) + "\n")
-        os.replace(tmp_name, path)
+        atomic_replace(tmp_name, path)
     except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
+        suppress_unlink(tmp_name)
         raise
 
 

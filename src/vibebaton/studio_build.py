@@ -8,6 +8,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from ._atomic_fs import atomic_replace, suppress_unlink
+
 _STAMP = ".studio-build"
 
 
@@ -87,6 +89,6 @@ def record_web_build(root: Path, inputs: str) -> None:
     try:
         with tmp:
             tmp.write(f"{inputs}:{bundle}".encode("ascii"))
-        Path(tmp.name).replace(root / "web/dist" / _STAMP)
+        atomic_replace(tmp.name, root / "web/dist" / _STAMP)
     finally:
-        Path(tmp.name).unlink(missing_ok=True)
+        suppress_unlink(tmp.name)

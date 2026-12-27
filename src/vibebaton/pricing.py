@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal, Protocol, TypedDict, cast
 
 from . import studio_storage
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .model_speed import split_speed
 
 
@@ -297,10 +298,10 @@ def _write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
         with stream:
             json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
             stream.write("\n")
-        os.replace(temporary, path)
+        atomic_replace(temporary, path)
         _invalidate_pricing_cache(path)
     finally:
-        temporary.unlink(missing_ok=True)
+        suppress_unlink(temporary)
 
 
 def load_custom_pricing(path: _PricingPath) -> dict[str, dict[str, float]]:

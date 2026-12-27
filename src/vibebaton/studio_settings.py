@@ -12,6 +12,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ._atomic_fs import atomic_replace, suppress_unlink
+
 DEFAULT_CLI_SCAN_CACHE_MINUTES = 10
 MAX_CLI_SCAN_CACHE_MINUTES = 1440
 DEFAULT_SHOW_CONSOLE_ON_LAUNCH = False
@@ -66,13 +68,9 @@ def _write(credentials_path: Path, document: dict[str, object]) -> None:
         ) as handle:
             temporary = Path(handle.name)
             json.dump(document, handle)
-        os.replace(temporary, path)
+        atomic_replace(temporary, path)
     except BaseException:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        suppress_unlink(temporary)
         raise
 
 

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .workflow_recommend import WorkflowLineup, WorkflowMode
 
 SESSION_VERSION = 1
@@ -239,10 +240,9 @@ def save_session(repo_path: str | Path, session: GuidedSession) -> None:
                 raise ValueError("Guided session exceeds 2 MiB. Shorten the draft or conversation before saving.")
             os.fsync(stream.fileno())
         path = _validated_session_path(repo_path)
-        os.replace(temp_path, path)
+        atomic_replace(temp_path, path)
     finally:
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
+        suppress_unlink(temp_path)
 
 
 def reset_session(repo_path: str | Path) -> GuidedSession:

@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
 
+from ._atomic_fs import atomic_replace, suppress_unlink
 from .config import BatonConfig, FallbackTarget, ProviderConfig
 from .evidence import acceptance_criteria
 from .regression_lock import FULL_COMMAND, has_regression_runner
@@ -1458,9 +1459,9 @@ def confirm_blueprint(
             handle.write(text)
         if target.is_symlink() or os.path.normcase(str(target.resolve())) != os.path.normcase(str(target)):
             raise ValueError("The RFC target path must not be a symlink.")
-        os.replace(tmp_name, target)
+        atomic_replace(tmp_name, target)
     except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
+        suppress_unlink(tmp_name)
         raise
     readiness = check_rfc_readiness(text)
     return {
