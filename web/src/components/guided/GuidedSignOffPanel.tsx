@@ -1,7 +1,7 @@
 import { gateResult } from './gateReceipt';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import {
   ApiError,
@@ -468,7 +468,6 @@ export function useGuidedSignOffView({
   const [lastApproval, setLastApproval] = useState<{
     runId: string; kind: 'failed' | 'interrupted'; startedAt: number | null;
   } | null>(null);
-  const [nowSec, setNowSec] = useState(() => Date.now() / 1000);
   const trackedRun = tracked?.runId === runId ? tracked : null;
   const [completed, setCompleted] = useState<{ runId: string; result: FinalizeResult } | null>(null);
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
@@ -504,9 +503,9 @@ export function useGuidedSignOffView({
   const evidenceState = receivedEvidence?.loader === evidenceLoader ? receivedEvidence : null;
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
   // The snapshot only retains recent events. Full evidence lists task changes in first-seen order.
-  const summary = evidence?.file_tasks ? {
+  const summary = useMemo(() => (evidence?.file_tasks ? {
     ...liveSummary, changedFiles: [...new Set([...Object.keys(evidence.file_tasks), ...liveSummary.changedFiles])],
-  } : liveSummary;
+  } : liveSummary), [evidence?.file_tasks, liveSummary]);
   const digest = summarizeSignOff(summary, locale);
   const [receiptRevision, setReceiptRevision] = useState(0);
   const handleEvidenceLoaded = useCallback((value: RunEvidenceResponse) => {
@@ -673,14 +672,14 @@ export function useGuidedSignOffView({
   const translationState = translationLoader && translationsBySource.get(translationLoader)?.get(translationKey);
   const translations = translationState?.map;
   const translating = translationState?.status === 'loading';
-  const signOffOutcome = buildSignOffOutcome({
+  const signOffOutcome = useMemo(() => buildSignOffOutcome({
     summary, evidence, runStatus: lineageSummary.status, style: expressionStyle, locale, translations,
-  });
-  const untranslated = [...new Set([
+  }), [summary, evidence, lineageSummary.status, expressionStyle, locale, translations]);
+  const untranslated = useMemo(() => [...new Set([
     ...signOffOutcome.untranslated,
     ...(evidence?.criteria ?? []).map(criterion => criterion.text.trim())
       .filter(text => needsTranslation(text, locale) && !translations?.has(text)),
-  ])];
+  ])], [signOffOutcome.untranslated, evidence?.criteria, locale, translations]);
   const untranslatedKey = untranslated.join('\u0000');
   const requestedTranslations = useRef(new WeakMap<TranslationLoader, Set<string>>());
   useEffect(() => {
@@ -712,7 +711,10 @@ export function useGuidedSignOffView({
   // Plain-language explanations of the criteria come from the same model, once per run and language.
   type PlainRequest = { key: string; texts: string; loader: TranslationLoader };
   const [plainState, setPlainState] = useState<(TranslatedTexts & PlainRequest) | null>(null);
-  const criterionTexts = [...new Set((evidence?.criteria ?? []).map(criterion => criterion.text.trim()).filter(Boolean))];
+  const criterionTexts = useMemo(
+    () => [...new Set((evidence?.criteria ?? []).map(criterion => criterion.text.trim()).filter(Boolean))],
+    [evidence?.criteria],
+  );
   const criterionTextsKey = criterionTexts.join('\u0000');
   const requestedPlain = useRef<PlainRequest | null>(null);
   useEffect(() => {
@@ -923,14 +925,6 @@ export function useGuidedSignOffView({
 
   // A status change pushed by the server while the approval runs is worth an immediate read.
   useEffect(() => { pollNow.current?.(); }, [runStatus]);
-
-  const gating = trackedRun?.phase === 'gating' && trackedRun.gate !== null;
-  useEffect(() => {
-    if (!gating) return undefined;
-    setNowSec(Date.now() / 1000);
-    const timer = setInterval(() => setNowSec(Date.now() / 1000), 1000);
-    return () => clearInterval(timer);
-  }, [gating]);
 
   async function loadRfc(id: string) {
     if (!rfcLoader || requestedRfcs.current.has(id)) return;
@@ -1468,7 +1462,7 @@ export function useGuidedSignOffView({
                 </p>
               ) : null}
               {trackedRun.phase === 'gating' && trackedRun.gate ? (
-                <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale} nowSec={nowSec}
+                <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale}
                   loadLog={gateLogLoader} />
               ) : null}
               <p className="guided-sign-off__report-state">{m3.signOff.background.keepWorktree}</p>
