@@ -1,4 +1,4 @@
-import { useId, type ChangeEvent } from 'react';
+import { useEffect, useState, useId, type ChangeEvent } from 'react';
 import type { L0ModelOption, ModelCatalogResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { cooldownProviderSet } from '../../lib/providerQuota';
@@ -10,8 +10,6 @@ import type { QuotaRowInput } from './QuotaStatus';
 import './L0ModelSwitcher.css';
 
 export interface L0ModelSwitcherOption extends L0ModelOption {
-  /** The API lists ready models; a caller may pass a known-unready entry with `ready: false`. */
-  ready?: boolean;
   /** Plain text explaining why the model is not selectable. */
   reason?: string | null;
 }
@@ -23,6 +21,8 @@ export interface L0ModelSwitcherProps {
   selected: string | null;
   autoSelected: string | null;
   loading: boolean;
+  retryRound?: symbol;
+  readFailed?: boolean;
   error?: string | null;
   catalog?: Pick<ModelCatalogResponse, 'models' | 'efforts'>;
   /** Names the choice where it is not the architect model. */
@@ -40,26 +40,20 @@ function splitL0Spec(spec: string): { provider: string; model: string; effort: s
 }
 
 /** A presentational leaf: its parent loads the models and persists the selection. */
-export function L0ModelSwitcher({
-  models,
-  selected: selectedSpec,
-  autoSelected,
-  loading,
-  error,
-  catalog,
-  label,
-  onChange,
-  onRetry,
-  quotas,
-  nowSec,
-}: L0ModelSwitcherProps) {
+export function L0ModelSwitcher(props: L0ModelSwitcherProps) {
+  const { models, selected: selectedSpec, autoSelected, loading, catalog, label, onChange, quotas, nowSec } = props;
+  const { retryRound, readFailed, onRetry } = props;
+  const [slowRound, setSlowRound] = useState<symbol>();
+  useEffect(() => {
+    if (!loading || !retryRound) return;
+    const timer = setTimeout(() => setSlowRound(retryRound), 4000);
+    return () => clearTimeout(timer);
+  }, [loading, retryRound]);
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3.l0Model;
   const labelId = useId();
   const selectId = useId();
-  const effortId = useId();
-  const currentId = useId();
-  const detail = error?.trim() ?? '';
+  const detail = props.error?.trim() ?? '';
   const parsedSelected = selectedSpec !== null ? splitL0Spec(selectedSpec) : null;
   const current = models.find((model) => model.spec === selectedSpec) ?? (parsedSelected?.provider
     ? models.find((model) => model.provider === parsedSelected.provider && model.model === parsedSelected.model)
@@ -99,22 +93,20 @@ export function L0ModelSwitcher({
   // Reversed, so the first entry of a repeated model and provider wins.
   const entries = new Map([...catalog?.models ?? []].reverse().flatMap((entry) =>
     entry.providers.map((provider) => [`${provider}\0${entry.id}`, entry] as const)));
-  const modelOptions: ModelPickerOption[] = models.map((model) => {
-    const ready = model.ready !== false;
-    const recommended = ready && model.spec === autoSelected;
-    const entry = entries.get(`${model.provider}\0${model.model}`);
-    const [baseEffort, speed] = model.effort.split(SPEED_SEPARATOR, 2);
+  const modelOptions: ModelPickerOption[] = models.map(({ spec, label, provider, model, effort, ready, reason }) => {
+    const entry = entries.get(`${provider}\0${model}`);
+    const [baseEffort, speed] = effort.split(SPEED_SEPARATOR, 2);
     return {
-      id: model.spec,
-      label: model.label,
-      provider: model.provider,
-      model: model.model,
+      id: spec,
+      label,
+      provider,
+      model,
       effort: baseEffort || undefined,
       speed: speed || undefined,
-      contextWindow: entry?.provider_context_windows?.[model.provider] ?? entry?.context_window,
+      contextWindow: entry?.provider_context_windows?.[provider] ?? entry?.context_window,
       provider_context_windows: entry?.provider_context_windows,
-      badge: recommended ? copy.recommended : undefined,
-      disabledReason: ready ? null : model.reason?.trim() || copy.toolNotReady,
+      badge: ready !== false && spec === autoSelected ? copy.recommended : undefined,
+      disabledReason: ready !== false ? null : reason?.trim() || copy.toolNotReady,
     };
   });
   if (selectedSpec !== null && parsedSelected && !current && !loading && !detail) {
@@ -164,7 +156,6 @@ export function L0ModelSwitcher({
       />
       {efforts.length > 0 ? (
         <Select
-          id={effortId}
           className="l0-model-switcher__effort w-auto"
           aria-label={messages.guided.m3.lineup.effort}
           value={selectedEffort}
@@ -187,15 +178,15 @@ export function L0ModelSwitcher({
       {noEffort ? (
         <span className="l0-model-switcher__status">{messages.guided.setup.effortUnsupported}</span>
       ) : null}
-      <span id={currentId} className="l0-model-switcher__current">
+      <span className="l0-model-switcher__current">
         {copy.selected}: <strong>{currentLabel}</strong>
       </span>
       {loading ? (
         <span className="l0-model-switcher__status" role="status">{copy.loading}</span>
       ) : null}
-      {!loading && detail ? (
+      {detail || readFailed || (loading && retryRound && slowRound === retryRound) ? (
         <span className="l0-model-switcher__error">
-          <span role="alert">{copy.failed} {detail}</span>
+          {detail && <span role="alert">{copy.failed} {detail}</span>}
           <Button size="xs" variant="ghost" onClick={onRetry}>{copy.retry}</Button>
         </span>
       ) : null}

@@ -1,3 +1,4 @@
+import { formatProviderDisplay } from '../i18n/presets';
 import { act, createElement, StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vitest';
@@ -29,51 +30,9 @@ import {
   DEFAULT_START_RUN_TIMEOUT_MS,
   extractLoginCode,
   isProviderStillNotReadyError,
-  type ApiErrorDetails,
-  type ApprovalPolicySnapshot,
-  type BrainstormTurnResult,
-  type BriefingResponse,
-  type CliDriver,
-  type CliInstallRequest,
-  type CliInstallResult,
-  type CliLoginResult,
-  type CliRegistry,
-  type CliRegistryScanResponse,
-  type CrossReviewPlanChangedResponse,
-  type CrossReviewSnapshot,
-  type FinalizeResult,
-  type GateReceipt,
-  type GuidedSession,
-  type WorkflowRecommendation,
-  type InboxResponse,
-  type InboxItem,
-  type InitGitResult,
-  type OpenDecision,
-  type RelayTimelineResponse,
-  type RolesConfigResponse,
-  type RolesConfigUpdateResult,
-  type ResolveRunRequest,
-  type ResolveRunTaskResult,
-  type RfcCheckHintsResult,
-  type RfcFormatRequest,
-  type RfcFormatResult,
-  type RunArtifactResponse,
-  type RunEvidenceResponse,
-  type RunHandoffsResponse,
-  type RunSnapshot,
-  type RunTaskDetail,
-  type UpdateRunApprovalPolicyResult,
-  type WorkspaceInfo,
-} from './client';
-import type { BlockedScope, LiveOutputChunk } from './client';
-import {
   RepairPlanChangedError,
-  type GuidedLaunchRunRequest,
-  type RepairPlanChangedResponse,
-  type RepairPreviewRequest,
-  type RepairSnapshot,
-  type RoleCallPurpose,
 } from './client';
+import type * as Api from './client';
 import {
   EXPECTED_LEGACY_CALLS,
   EXPECTED_V1_CALLS,
@@ -98,6 +57,19 @@ async function localClient(...responses: unknown[]) {
   await client.init();
   return { client, fetchImpl };
 }
+
+test('blueprint reads forward cancellation and ignore stale provider names', async () => {
+  const names = (label: string) => ({ provider_display_names: { retry_test: label } });
+  const { client, fetchImpl } = await localClient({}, names('new'), names('old'));
+  const controller = new AbortController();
+  await client.getL0Models(controller.signal);
+  await client.getModelCatalog();
+  const late = client.getModelCatalog(controller.signal);
+  controller.abort();
+  await late;
+  for (const index of [1, 3]) expect(fetchImpl.mock.calls[index][1]?.signal).toBe(controller.signal);
+  expect(formatProviderDisplay('retry_test')).toBe('new');
+});
 
 function demoClient() {
   const fetchImpl = vi.fn<typeof fetch>();
@@ -429,19 +401,19 @@ test('probes the configured local server and loads its presets', async () => {
 });
 
 test('M3 session, model and brainstorm routes preserve their typed wire contracts', async () => {
-  const session: GuidedSession = {
+  const session: Api.GuidedSession = {
     schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo',
     brainstorm: { messages: [], checklist: [], latest_rfc_draft: '# draft', selected_l0_model: null, has_online_draft: true },
     workflow: { mode: null, lineup: { roles: {}, model_overrides: {} }, preset: null, panel_enabled: false, launch_request_id: null },
     active_run_id: null, open_human_gate: null, open_drawer: null,
   };
-  const recommendation: WorkflowRecommendation = {
+  const recommendation: Api.WorkflowRecommendation = {
     mode: 'overnight', preset: 'solo_coder_3tier', lineup: { roles: {}, model_overrides: {} },
     size: 'medium', reason_code: 'medium_relay', explanation_key: 'workflow.medium_relay', fallback: false,
     size_changed: null, explanation_codes: ['medium_relay'], substitutions: [],
   };
   const models = { models: [{ provider: 'codex_sub', model: 'test', effort: 'high', spec: 'codex_sub:test@high', label: 'Test' }], auto_selected: 'codex_sub:test@high' };
-  const turn: BrainstormTurnResult = {
+  const turn: Api.BrainstormTurnResult = {
     reply: 'Retry', rfc_markdown: '# draft', blueprint: { title: 'Draft', summary: '', deliverables: [], touched_areas: [], verification_plan: [], readiness_score: 80, ready_to_launch: true },
     provider_used: null, offline: false, guide: { question: '', options: [], checklist: [], size: 'medium' },
     error: 'timeout', retryable: true, responding_model: null, requested_model: 'codex_sub:test@high', recommendation,
@@ -502,7 +474,7 @@ test('M3 keyed launch reuses the request ID and exposes nullable replay daemon P
   }
 });
 
-const crossReviewSnapshot: CrossReviewSnapshot = {
+const crossReviewSnapshot: Api.CrossReviewSnapshot = {
   seats: [
     { id: 'ux_copy', provider: 'claude_sub', model: 'claude-opus-5-5', effort: 'high' },
     { id: 'source_truth', provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'max' },
@@ -552,7 +524,7 @@ test.each([
       planned_calls: 7,
     },
   },
-] satisfies CrossReviewPlanChangedResponse[])('maps the $code 409 to a typed cross-review error', async (conflict) => {
+] satisfies Api.CrossReviewPlanChangedResponse[])('maps the $code 409 to a typed cross-review error', async (conflict) => {
   const { client, fetchImpl } = await localClient(Response.json(conflict, { status: 409 }));
 
   const result = client.startGuidedRun({
@@ -585,8 +557,8 @@ test.each(['revert_revision', 'abandon_all', 'undo'] as const)('M3 rollback send
 
 test('M3 run reads expose lineage and preserve launch preflight recovery details', async () => {
   expectTypeOf<ReturnType<BatonApiClient['listRuns']>>().toEqualTypeOf<Promise<RunListItem[]>>();
-  expectTypeOf<ReturnType<BatonApiClient['getRun']>>().toEqualTypeOf<Promise<RunSnapshot>>();
-  expectTypeOf<ReturnType<BatonApiClient['getLatestRun']>>().toEqualTypeOf<Promise<RunSnapshot>>();
+  expectTypeOf<ReturnType<BatonApiClient['getRun']>>().toEqualTypeOf<Promise<Api.RunSnapshot>>();
+  expectTypeOf<ReturnType<BatonApiClient['getLatestRun']>>().toEqualTypeOf<Promise<Api.RunSnapshot>>();
   const lineage = { parent_run_id: 'parent', base_ref: 'main', start_sha: 'aaa', result_sha: 'bbb', launch_request_id: 'key' };
   const run = { id: 'r', status: 'SUPERSEDED', mode: 'overnight', created_at: 1, updated_at: 2, finished_at: 2, elapsed_sec: 1, passed_tasks: 0, total_tasks: 1, passed_milestones: 0, total_milestones: 1, ...lineage };
   const snapshot = { run, milestones: [], tasks: [], events: [], quotas: [] };
@@ -612,8 +584,8 @@ test('M3 lineage operations preserve success variants and structured failures', 
   const gate = { command: 'npm test', passed: false, exit_code: 1, stdout: '', stderr: 'failed', duration_sec: 1 };
   const revision = { ok: true, run_id: run, action: 'revise', status: 'SUPERSEDED', backup_tag: null, base_branch: 'main', base_head: 'abc', revisions_path: 'revisions.md', revision_run_id: 'child', revision_status: 'PENDING', daemon_pid: 7 };
   const rollback = { ok: true, run_id: run, mode: 'revert_revision', status: 'PAUSED', restored_to: 'abc', base_branch: 'main', base_head: 'def' };
-  const inherited: ApprovalPolicySnapshot = { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard', version: 2 };
-  const explicit: ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 1 };
+  const inherited: Api.ApprovalPolicySnapshot = { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard', version: 2 };
+  const explicit: Api.ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 1 };
   const revisionWithPolicy = { ...revision, approval_policy: explicit };
   const stopped = { ok: true, run_id: run, status: 'SUPERSEDED', failed_tasks: [{ id: 'T1' }], last_errors: { T1: 'failed' }, current_sha: 'abc', run_summary: 'Stopped', approval_policy: inherited };
   const { client, fetchImpl } = await localClient(
@@ -804,14 +776,14 @@ test('reads the roles and model catalog and saves the budget profile over HTTP',
 test('reads and saves the project approval policy through config roles', async () => {
   const initial = {
     policies: { approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' } },
-  } satisfies RolesConfigUpdateResult;
+  } satisfies Api.RolesConfigUpdateResult;
   const saved = {
     policies: { approval_policy: { gates: ['task_scope_amendment', 'final_merge'], preset: 'custom' } },
-  } satisfies RolesConfigUpdateResult;
+  } satisfies Api.RolesConfigUpdateResult;
   const finalOnly = {
     policies: { approval_policy: { gates: ['final_merge'], preset: 'final_gate_only' } },
-  } satisfies RolesConfigUpdateResult;
-  const config: RolesConfigResponse = {
+  } satisfies Api.RolesConfigUpdateResult;
+  const config: Api.RolesConfigResponse = {
     config_path: '.baton/baton.toml', providers: {}, roles: {}, budget_profile: 'balanced', model_catalog: [], ...initial,
   };
   const { client, fetchImpl } = await localClient(config, saved, finalOnly);
@@ -1034,7 +1006,7 @@ test('uses the server to check RFC markdown and to recommend a team for it', asy
   };
   const recommendation = { mode: 'overnight', preset: null, lineup: null, size: 'small', reason_code: 'small_eco',
     explanation_key: 'workflow.small_eco', fallback: false, size_changed: null, explanation_codes: ['size_estimated'],
-    substitutions: [], flow: 'lean', flow_reason: 'small_rfc_has_verification' } satisfies WorkflowRecommendation;
+    substitutions: [], flow: 'lean', flow_reason: 'small_rfc_has_verification' } satisfies Api.WorkflowRecommendation;
   const { client, fetchImpl } = await localClient(readiness, { recommendation, readiness });
 
   await expect(client.checkRfc(rfcMarkdown)).resolves.toEqual(readiness);
@@ -1046,7 +1018,7 @@ test('uses the server to check RFC markdown and to recommend a team for it', asy
 });
 
 test('fetches RFC check hints with their sources from the active workspace', async () => {
-  const result: RfcCheckHintsResult = {
+  const result: Api.RfcCheckHintsResult = {
     commands: [{ command: 'npm run test', source: 'package.json: vitest run' }],
   };
   const { client, fetchImpl } = await localClient(result);
@@ -1063,10 +1035,10 @@ test('returns empty RFC check hints in demo mode without fetching', async () => 
 });
 
 test('formatRfc posts the selected spec and exact markdown with the cancellation signal', async () => {
-  const req: RfcFormatRequest = {
+  const req: Api.RfcFormatRequest = {
     markdown: '# 草稿\r\n约束  \r\n', model_spec: 'codex_sub:gpt-6.2-sol@high', locale: 'zh',
   };
-  const result: RfcFormatResult = {
+  const result: Api.RfcFormatResult = {
     rfc_markdown: '## Goals\r\n原约束  \r\n',
     readiness: { score: 30, safe_for_overnight: false, missing_sections: ['acceptance'], warnings: [], detected_commands: [] },
     responding_model: 'codex_sub:gpt-6.2-sol@high',
@@ -1083,7 +1055,7 @@ test('formatRfc posts the selected spec and exact markdown with the cancellation
 });
 
 test('formatRfc surfaces a model rejection from the server without retrying', async () => {
-  const req: RfcFormatRequest = { markdown: '# Draft', model_spec: 'codex_sub:gpt-6.2-sol@high', locale: 'en' };
+  const req: Api.RfcFormatRequest = { markdown: '# Draft', model_spec: 'codex_sub:gpt-6.2-sol@high', locale: 'en' };
   const { client, fetchImpl } = await localClient(
     Response.json({ code: 'model_not_ready', error: 'Model is unavailable' }, { status: 400 }),
   );
@@ -1244,24 +1216,24 @@ test('loads run data and submits run commands to the local server', async () => 
 
 test('uses the versioned run policy and preserves the server state on a resolve conflict', async () => {
   expectTypeOf<ReturnType<BatonApiClient['updateRunApprovalPolicy']>>()
-    .toEqualTypeOf<Promise<UpdateRunApprovalPolicyResult>>();
+    .toEqualTypeOf<Promise<Api.UpdateRunApprovalPolicyResult>>();
   const runId = 'r/1';
-  const waiting: OpenDecision = {
+  const waiting: Api.OpenDecision = {
     decision_id: 'decision-1', decision_kind: 'milestone_amendment', milestone_id: 'M1', task_id: null, candidate_sha: 'abc',
   };
-  const policy: ApprovalPolicySnapshot = { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard', version: 1 };
-  const snapshot: RunSnapshot = {
+  const policy: Api.ApprovalPolicySnapshot = { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard', version: 1 };
+  const snapshot: Api.RunSnapshot = {
     run: { id: runId, status: 'WAITING_HUMAN' }, milestones: [], tasks: [], events: [], quotas: [],
     open_decisions: [waiting], approval_policy: policy,
   };
-  const next: ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 2 };
-  const updated: UpdateRunApprovalPolicyResult = {
+  const next: Api.ApprovalPolicySnapshot = { gates: ['final_merge'], preset: 'final_gate_only', version: 2 };
+  const updated: Api.UpdateRunApprovalPolicyResult = {
     ...next, open_decisions: [waiting], newly_exempt_decision_ids: [waiting.decision_id],
   };
   const conflict = {
     code: 'RUN_STATE_CONFLICT', error: 'Approval policy version has changed', run_status: 'WAITING_HUMAN',
     policy_version: next.version, approval_policy: next, open_decisions: [waiting],
-  } satisfies ApiErrorDetails;
+  } satisfies Api.ApiErrorDetails;
   const resolved = { run_id: runId, decision: 'approve', daemon_pid: 42 };
   const { client, fetchImpl } = await localClient(
     snapshot,
@@ -1270,18 +1242,18 @@ test('uses the versioned run policy and preserves the server state on a resolve 
     resolved,
   );
   const policyUpdate = { gates: next.gates, expected_policy_version: policy.version, idempotency_key: 'policy-change' };
-  const approve: ResolveRunRequest = {
+  const approve: Api.ResolveRunRequest = {
     decision: 'approve', decision_id: waiting.decision_id, expected_policy_version: policy.version,
     idempotency_key: 'approve-once', auto_approve_same_kind: true, note: 'Reviewed',
   };
-  const apply: ResolveRunRequest = {
+  const apply: Api.ResolveRunRequest = {
     decision: 'approve', decision_id: waiting.decision_id, expected_policy_version: next.version,
     idempotency_key: 'apply-policy', source: 'policy_apply',
   };
 
   const run = await client.getRun(runId);
-  expectTypeOf(run.approval_policy).toEqualTypeOf<ApprovalPolicySnapshot | null | undefined>();
-  expectTypeOf(run.open_decisions).toEqualTypeOf<OpenDecision[] | undefined>();
+  expectTypeOf(run.approval_policy).toEqualTypeOf<Api.ApprovalPolicySnapshot | null | undefined>();
+  expectTypeOf(run.open_decisions).toEqualTypeOf<Api.OpenDecision[] | undefined>();
   expect(run).toEqual(snapshot);
   await expect(client.updateRunApprovalPolicy(runId, policyUpdate)).resolves.toEqual(updated);
   await expect(client.resolveRun(runId, approve)).rejects.toMatchObject({
@@ -1297,7 +1269,7 @@ test('uses the versioned run policy and preserves the server state on a resolve 
 });
 
 test('keeps auth-expired decision detail and recognizes the still-not-ready resolve refusal', async () => {
-  const waiting: OpenDecision = {
+  const waiting: Api.OpenDecision = {
     decision_id: 'decision-auth', decision_kind: 'general', milestone_id: 'M1', task_id: 'M1-T1', candidate_sha: null,
     reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
   };
@@ -1305,7 +1277,7 @@ test('keeps auth-expired decision detail and recognizes the still-not-ready reso
   const refusal = {
     error: 'Still not signed in', code: 'PROVIDER_STILL_NOT_READY', provider: 'claude_sub',
     reason: 'not_authenticated', login_cmd: 'claude auth login', api_key_env: null,
-  } satisfies ApiErrorDetails;
+  } satisfies Api.ApiErrorDetails;
   const { client } = await localClient(
     { approval_policy: null, open_decisions: [waiting] },
     Response.json(refusal, { status: 409 }),
@@ -1482,15 +1454,15 @@ test('requestChanges waits past 60 seconds and returns the revision warnings', a
 test('calls every Guided Studio endpoint with typed payloads', async () => {
   const runId = 'run #7';
   const encodedRun = 'run%20%237';
-  const driver: CliDriver = {
+  const driver: Api.CliDriver = {
     id: 'claude', name: 'Claude Code', tier: 'official', binary: 'claude',
     summary_en: 'Coding CLI.', summary_zh: 'Coding CLI zh.', prereq: ['node'],
     install_cmd: ['npm', 'install', '-g', '@anthropic-ai/claude-code'], login_cmd: ['claude', 'auth', 'login'],
     official_url: 'https://example.test', command_template: ['claude', '-p'], version_cmd: ['claude', '--version'],
     provider_ids: ['claude_sub'], env_keys: ['ANTHROPIC_API_KEY'], auth_check_cmd: null,
   };
-  const registry: CliRegistry = { schema_version: 1, drivers: [driver], tags: [] };
-  const scan: CliRegistryScanResponse = {
+  const registry: Api.CliRegistry = { schema_version: 1, drivers: [driver], tags: [] };
+  const scan: Api.CliRegistryScanResponse = {
     scan: {
       drivers: [{
         id: 'claude', status: 'ready', binary_path: '/usr/bin/claude', version: '2.0.0',
@@ -1501,15 +1473,15 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
     },
     lineup: { ready: true, roles: { planner: 'claude_sub' }, source: 'cli', notes_en: 'OK', notes_zh: 'OK zh' },
   };
-  const installed: CliInstallResult = {
+  const installed: Api.CliInstallResult = {
     id: 'codex', ok: true, command: ['npm', 'install', '-g', '@openai/codex'], returncode: 0, output: '',
   };
-  const login: CliLoginResult = {
+  const login: Api.CliLoginResult = {
     id: 'codex', launched: true, command: ['codex', 'login'], message_en: 'Opened.', message_zh: 'Opened zh.',
   };
-  const workspace: WorkspaceInfo = { path: '/repo', is_git_repo: false, branch: null, has_commits: false, has_rfc: false };
-  const initialized: InitGitResult = { ...workspace, is_git_repo: true, branch: 'main', has_commits: true, created: true };
-  const turn: BrainstormTurnResult = {
+  const workspace: Api.WorkspaceInfo = { path: '/repo', is_git_repo: false, branch: null, has_commits: false, has_rfc: false };
+  const initialized: Api.InitGitResult = { ...workspace, is_git_repo: true, branch: 'main', has_commits: true, created: true };
+  const turn: Api.BrainstormTurnResult = {
     reply: 'Understood.',
     rfc_markdown: '# Todo app\n',
     blueprint: {
@@ -1521,17 +1493,17 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
     guide: { question: '', options: [], checklist: [] },
     error: null,
   };
-  const detail: RunTaskDetail = {
+  const detail: Api.RunTaskDetail = {
     run_id: runId, task_id: 'M1/T1', milestone_id: 'M1', title: 'Add API', tier: 'routine', status: 'PASSED',
     summary: 'Passed.', attempts: 1, test_status: 'passed', provider: 'claude_sub', model: 'sonnet',
     elapsed_sec: 12.5, cost_usd: 0.04, changed_files: ['app.py'], review_verdict: 'PASS',
   };
-  const resolved: ResolveRunTaskResult = { ok: true, run_id: runId, task_id: 'M1-T2', status: 'RUNNING' };
-  const finalized: FinalizeResult = {
+  const resolved: Api.ResolveRunTaskResult = { ok: true, run_id: runId, task_id: 'M1-T2', status: 'RUNNING' };
+  const finalized: Api.FinalizeResult = {
     ok: true, run_id: runId, action: 'approve', status: 'COMPLETED', backup_tag: 'baton-backup/run',
     base_branch: 'main', base_head: 'abc123', merged_commit: 'abc123', changed_files: ['app.py'],
   };
-  const revised: FinalizeResult = {
+  const revised: Api.FinalizeResult = {
     ok: true, run_id: runId, action: 'revise', status: 'PAUSED', backup_tag: null,
     base_branch: 'main', base_head: 'abc123', revisions_path: '/repo/.baton/runs/x/revisions.md',
   };
@@ -1577,11 +1549,11 @@ test('reads the handoffs, an artifact and the evidence of a run with encoded pat
   const runId = 'run #7';
   const encodedRun = 'run%20%237';
   const artifactKey = 'M1/T1:worker #2?x';
-  const receipt: GateReceipt = {
+  const receipt: Api.GateReceipt = {
     event_id: 12, scope: 'task', target_id: 'T1', command: 'npm test', exit_code: 0, passed: true,
     duration_sec: 1.5, output_tail: 'ok', created_at: 100,
   };
-  const handoffs: RunHandoffsResponse = {
+  const handoffs: Api.RunHandoffsResponse = {
     run_id: runId,
     handoffs: [{
       id: 'planner>task:T1', from: { kind: 'planner', id: null }, to: { kind: 'task', id: 'T1' },
@@ -1594,10 +1566,10 @@ test('reads the handoffs, an artifact and the evidence of a run with encoded pat
       takeover: { status: null, holder: null }, blocked_reason: null,
     }],
   };
-  const artifact: RunArtifactResponse = {
+  const artifact: Api.RunArtifactResponse = {
     run_id: runId, artifact_key: artifactKey, prompt: { text: 'Do it', truncated: false, bytes: 5 }, output: null,
   };
-  const evidence: RunEvidenceResponse = {
+  const evidence: Api.RunEvidenceResponse = {
     run_id: runId, rfc_available: true,
     criteria: [{ index: 1, text: 'Run `npm test`.', state: 'receipt', result: 'passed', receipts: [receipt], files: [] }],
     run_level_receipts: [],
@@ -1617,11 +1589,11 @@ test('reads the handoffs, an artifact and the evidence of a run with encoded pat
 
 test('keeps a gate environment error on its receipt and in the evidence summary', async () => {
   const runId = 'run-environment';
-  const receipt: GateReceipt = {
+  const receipt: Api.GateReceipt = {
     event_id: 14, scope: 'task', target_id: 'T1', command: 'npm test', exit_code: 127, passed: false,
     duration_sec: 0.1, output_tail: '', created_at: 200, environment_error: 'FileNotFoundError: missing shell',
   };
-  const evidence: RunEvidenceResponse = {
+  const evidence: Api.RunEvidenceResponse = {
     run_id: runId, rfc_available: true, run_level_receipts: [],
     criteria: [{ index: 1, text: 'The check runs.', state: 'receipt', result: 'environment_error', receipts: [receipt], files: [] }],
     summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1, environment_error: 1 },
@@ -1649,12 +1621,12 @@ test('the run evidence reads surface a missing artifact and stay unavailable in 
 
 test('reads the inbox and relay timeline from their local GET endpoints', async () => {
   const runId = 'run #7/child';
-  const inbox: InboxResponse = { window: 20, items: [{
+  const inbox: Api.InboxResponse = { window: 20, items: [{
     id: `${runId}|waiting_human|M1|T1`, run_id: runId, kind: 'waiting_human', severity: 'warning',
     title: 'Human decision required', message: 'Review the blocked task.', created_at: 101,
     target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
   }] };
-  const timeline: RelayTimelineResponse = {
+  const timeline: Api.RelayTimelineResponse = {
     run_id: runId, calls: 1, range: { start: 100, end: 100 },
     lanes: [{ model: 'gpt-6.2-sol@max', bars: [{
       event_id: 10, artifact_key: 'k1', model: 'gpt-6.2-sol@max', role: 'critical_executor',
@@ -1672,13 +1644,13 @@ test('reads the inbox and relay timeline from their local GET endpoints', async 
 });
 
 test('reads auth details for every inbox scope from the inbox response', async () => {
-  const waiting = (runId: string, taskId: string | null, milestoneId: string | null): InboxItem => ({
+  const waiting = (runId: string, taskId: string | null, milestoneId: string | null): Api.InboxItem => ({
     id: `${runId}|waiting_human|${milestoneId ?? ''}|${taskId ?? ''}`, run_id: runId, kind: 'waiting_human',
     severity: 'warning', title: 'Human decision required', message: 'Sign in again.', created_at: 101,
     target: { stage: 'build', milestone_id: milestoneId, task_id: taskId },
   });
   const detail = { reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null };
-  const inbox: InboxResponse = { window: 20, items: [
+  const inbox: Api.InboxResponse = { window: 20, items: [
     { ...waiting('run-task', 'T1', 'M1'), ...detail },
     { ...waiting('run-milestone', null, 'M2'), ...detail },
     { ...waiting('run-level', null, null), ...detail },
@@ -1692,13 +1664,13 @@ test('reads auth details for every inbox scope from the inbox response', async (
 
 test('reads auth details for waiting items from the briefing response', async () => {
   const runId = 'run-auth';
-  const item: InboxItem = {
+  const item: Api.InboxItem = {
     id: `${runId}|waiting_human|M1|T1`, run_id: runId, kind: 'waiting_human', severity: 'warning',
     title: 'Human decision required', message: 'Claude Code login has expired.', created_at: 101,
     target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
     reason: 'auth_expired', provider: 'claude_sub', login_cmd: 'claude auth login', api_key_env: null,
   };
-  const briefing: BriefingResponse = {
+  const briefing: Api.BriefingResponse = {
     window: 20, cursor: { event_id: 1, at: 100 }, has_attention: true,
     runs: [{
       run_id: runId, status: 'WAITING_HUMAN', since: { event_id: 1, at: 100 }, event_count: 1,
@@ -1744,7 +1716,7 @@ test('installCli sends only the chosen cliId with confirmed: true, even if extra
   const { client, fetchImpl } = await localClient({ id: 'gemini', ok: true, command: ['npm'], returncode: 0, output: '' });
 
   const extra = { cliId: 'gemini', confirmed: true, install_cmd: ['curl', 'https://example.test'] };
-  await client.installCli(extra as CliInstallRequest);
+  await client.installCli(extra as Api.CliInstallRequest);
   const body: unknown = JSON.parse(String(fetchImpl.mock.calls[1][1]?.body));
   expect(body).toStrictEqual({ id: 'gemini', confirmed: true });
 });
@@ -1753,7 +1725,7 @@ test('installCli sends only the prerequisite id with confirmed: true for a prere
   const { client, fetchImpl } = await localClient({ id: 'node', ok: true, command: ['winget'], returncode: 0, output: '' });
 
   const extra = { prereq: 'node', confirmed: true, install_cmd: ['curl', 'https://example.test'] };
-  await client.installCli(extra as CliInstallRequest);
+  await client.installCli(extra as Api.CliInstallRequest);
   expect(fetchImpl.mock.calls[1][0]).toBe('/api/cli-registry/install');
   const body: unknown = JSON.parse(String(fetchImpl.mock.calls[1][1]?.body));
   expect(body).toStrictEqual({ prereq: 'node', confirmed: true });
@@ -1826,7 +1798,7 @@ test('晨报已读兼容旧请求，离开上报仅在有工作区身份时发�
 });
 
 test('finalizeRun forwards stash_dirty only when true and restoreWorkspaceStash posts stash_sha', async () => {
-  const okFinalize: FinalizeResult = {
+  const okFinalize: Api.FinalizeResult = {
     ok: true, run_id: 'run-1', action: 'approve', status: 'COMPLETED', backup_tag: null,
     base_branch: 'main', base_head: 'abc123', merged_commit: 'abc123', changed_files: [],
   };
@@ -1963,7 +1935,7 @@ test('the start request carries pause_after_plan as given', async () => {
 
 test('getRunLiveOutput asks by target or by call, with the offset and raw only when wanted', async () => {
   const runId = 'run #7/child';
-  const chunk: LiveOutputChunk = {
+  const chunk: Api.LiveOutputChunk = {
     call: { id: 412, artifact_key: 'M1-T1_exec_1', role: 'critical_executor', model: 'gpt-6.2-sol@high',
       task_id: 'M1-T1', milestone_id: 'M1', started_at: 1797050000 },
     running: true, available: true, offset: 18233, text: '> npm test\n', eof: true, reset: false, capped: false,
@@ -1992,10 +1964,10 @@ test('getRunLiveOutput answers that no call has started without fetching in demo
 });
 
 test('the run snapshot and inbox items may carry blocked counts, and older servers may omit them', () => {
-  const blocked: BlockedScope = { in_milestone: 3, later_milestones: 2, later_tasks: 7 };
-  expectTypeOf<RunSnapshot['decision_blocking']>().toEqualTypeOf<Record<string, BlockedScope> | undefined>();
-  expectTypeOf<InboxItem['blocked']>().toEqualTypeOf<BlockedScope | undefined>();
-  const snapshot: RunSnapshot = { run: null, milestones: [], tasks: [], events: [], quotas: [], decision_blocking: { d1: blocked } };
+  const blocked: Api.BlockedScope = { in_milestone: 3, later_milestones: 2, later_tasks: 7 };
+  expectTypeOf<Api.RunSnapshot['decision_blocking']>().toEqualTypeOf<Record<string, Api.BlockedScope> | undefined>();
+  expectTypeOf<Api.InboxItem['blocked']>().toEqualTypeOf<Api.BlockedScope | undefined>();
+  const snapshot: Api.RunSnapshot = { run: null, milestones: [], tasks: [], events: [], quotas: [], decision_blocking: { d1: blocked } };
   expect(snapshot.decision_blocking?.d1).toEqual(blocked);
 });
 
@@ -2051,11 +2023,11 @@ test('updateStudioSettings and restartStudio call the host studio endpoints', as
 
 // Phase 32 M7: read-only repair preview, launch confirmation and the golden repair events.
 
-const repairTarget = (role: string, effort: RepairSnapshot['plans'][string]['slots'][number]['highest_effort']) => ({
+const repairTarget = (role: string, effort: Api.RepairSnapshot['plans'][string]['slots'][number]['highest_effort']) => ({
   role, provider: 'claude_sub', model: 'claude-haiku-5-5', effort, speed: '',
 });
 
-const repairSnapshot: RepairSnapshot = {
+const repairSnapshot: Api.RepairSnapshot = {
   version: 1,
   workspace: { path: 'D:/repo', generation: 3 },
   allow_repair_effort_step_up: true,
@@ -2115,7 +2087,7 @@ test('previewRepair posts the lineup, scenes and switch to the workspace-bound r
       copy_bulk: { review: [], execute: [] },
     },
     allow_repair_effort_step_up: true,
-  } satisfies RepairPreviewRequest;
+  } satisfies Api.RepairPreviewRequest;
 
   await expect(client.previewRepair(body)).resolves.toEqual({ repair_snapshot: repairSnapshot });
   const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
@@ -2142,21 +2114,21 @@ test('a guided launch carries the confirmed snapshot unchanged with its switch',
   const payload = {
     launch_request_id: 'launch-1', rfc_markdown: '# RFC', lineup,
     allow_repair_effort_step_up: true, repair_snapshot: repairSnapshot,
-  } satisfies GuidedLaunchRunRequest & { launch_request_id: string };
+  } satisfies Api.GuidedLaunchRunRequest & { launch_request_id: string };
   await expect(client.startGuidedRun(payload)).resolves.toEqual(started);
   expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
     ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
   });
   // A launch without a lineup has no confirmation entry and cannot claim a repair authorization.
-  expectTypeOf<{ launch_request_id: string; role_providers: Record<string, string>; repair_snapshot: RepairSnapshot }>()
-    .not.toMatchTypeOf<GuidedLaunchRunRequest>();
+  expectTypeOf<{ launch_request_id: string; role_providers: Record<string, string>; repair_snapshot: Api.RepairSnapshot }>()
+    .not.toMatchTypeOf<Api.GuidedLaunchRunRequest>();
   expectTypeOf<{ launch_request_id: string; model_overrides: Record<string, string>; allow_repair_effort_step_up: true }>()
-    .not.toMatchTypeOf<GuidedLaunchRunRequest>();
+    .not.toMatchTypeOf<Api.GuidedLaunchRunRequest>();
 });
 
 test('maps REPAIR_PLAN_CHANGED to a typed error that carries the new preview', async () => {
   const changed = { ...repairSnapshot, plans: {} };
-  const conflict = { code: 'REPAIR_PLAN_CHANGED', error: 'Confirm the repair plan again', repair_snapshot: changed } satisfies RepairPlanChangedResponse;
+  const conflict = { code: 'REPAIR_PLAN_CHANGED', error: 'Confirm the repair plan again', repair_snapshot: changed } satisfies Api.RepairPlanChangedResponse;
   const { client } = await localClient(Response.json(conflict, { status: 409 }));
 
   const result = client.startGuidedRun({ launch_request_id: 'launch-1', lineup, repair_snapshot: repairSnapshot });
@@ -2195,16 +2167,16 @@ test('an exact path approval echoes the digest of the request the user reviewed'
         { issue_id: 'B001', path: 'ui/[slug].tsx', operation: 'rename', reason: 'Move the page' },
       ],
     },
-  } satisfies OpenDecision;
+  } satisfies Api.OpenDecision;
   const body = {
     decision: 'approve', decision_id: decision.decision_id, expected_policy_version: 2, idempotency_key: 'k-1',
     repair_paths_digest: decision.repair_paths_digest,
-  } satisfies ResolveRunRequest;
+  } satisfies Api.ResolveRunRequest;
   await expect(client.resolveRun('r1', body)).resolves.toEqual(resolved);
   expect(fetchImpl.mock.calls[1]).toEqual(['/api/runs/r1/resolve', jsonRequest('POST', body)]);
 });
 
-const CALL_PURPOSES: readonly RoleCallPurpose[] = [
+const CALL_PURPOSES: readonly Api.RoleCallPurpose[] = [
   'task_execute', 'task_repair', 'task_review', 'task_scope_review', 'milestone_repair', 'milestone_review', 'merge_conflict',
 ];
 

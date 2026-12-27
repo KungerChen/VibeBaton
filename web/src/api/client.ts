@@ -3164,8 +3164,8 @@ export class BatonApiClient {
     return session;
   }
 
-  getL0Models(): Promise<L0ModelsResult> {
-    return this.requestJson('/api/guided/l0-models');
+  getL0Models(signal?: AbortSignal): Promise<L0ModelsResult> {
+    return this.requestJson('/api/guided/l0-models', undefined, signal);
   }
 
   /** `keepTeam`: the page shows a team for this blueprint already, which stays while Settings and its tools are the same. */
@@ -3199,9 +3199,9 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  async getModelCatalog(): Promise<ModelCatalogResponse> {
-    const res = await this.requestJson<ModelCatalogResponse>('/api/models/catalog');
-    registerProviderDisplayNames(res.provider_display_names);
+  async getModelCatalog(signal?: AbortSignal): Promise<ModelCatalogResponse> {
+    const res = await this.requestJson<ModelCatalogResponse>('/api/models/catalog', undefined, signal);
+    if (!signal?.aborted) registerProviderDisplayNames(res.provider_display_names);
     return res;
   }
 

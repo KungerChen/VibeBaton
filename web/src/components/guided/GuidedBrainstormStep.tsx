@@ -2,7 +2,7 @@ import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { flushSync } from 'react-dom';
-import { memo, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { memo, useReducer, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -16,7 +16,6 @@ import {
   type GuidedSession,
   type L0ModelsResult,
   type LaunchNotReadyEntry,
-  type ModelCatalogResponse,
   type PanelSpecialist,
   type ProjectSize,
   type ProposeBindingsResponse,
@@ -436,8 +435,6 @@ function defaultServices(): GuidedBrainstormServices {
   return sharedClient!;
 }
 
-type Catalog = Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers' | 'efforts'>;
-
 /** What a Guided launch sends besides its request ID; the confirmation is rendered from this same object. */
 export interface LaunchRequest {
   subscription_only?: boolean;
@@ -757,6 +754,28 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
   return <GuidedBrainstormBody {...props} guidedSession={guidedSession} />;
 }
 
+function useModelRead<T>(read: (signal: AbortSignal) => Promise<T>, initial: T, locale?: Locale) {
+  const pending = useRef<AbortController | null>(null);
+  const [attempt, refresh] = useReducer((n: number) => n + 1, 0);
+  const [state, setState] = useState<{ value: T; error?: string | null }>({ value: initial });
+  const replace = useCallback((value: T) => {
+    pending.current?.abort();
+    setState({ value, error: null });
+  }, []);
+  useEffect(() => {
+    const request = new AbortController();
+    pending.current = request;
+    setState(current => current.error === undefined ? current : { value: current.value });
+    void read(request.signal).then(value => {
+      if (!request.signal.aborted) setState({ value, error: null });
+    }, failure => {
+      if (!request.signal.aborted) setState(({ value }) => ({ value, error: locale ? localizeGuidedError(failure, locale) : '' }));
+    });
+    return () => request.abort();
+  }, [read, attempt, locale]);
+  return { ...state, replace, refresh, attempt };
+}
+
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange, formatRetention,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
@@ -806,12 +825,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [launchNotReady, setLaunchNotReady] = useState<readonly LaunchNotReadyEntry[]>([]);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [modelChoice, setModelChoice] = useState<string | null>(null);
-  const [models, setModels] = useState<L0ModelsResult>({ models: [], auto_selected: null });
-  const [modelsLoading, setModelsLoading] = useState(true);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [modelsAttempt, setModelsAttempt] = useState(0);
-  const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [catalog, setCatalog] = useState<Catalog>(BUILTIN_MODEL_CATALOG);
   const currentVersions = { defaultsVersion: incomingDefaults, providersVersion: incomingProviders, modelLocale: locale };
   const lastModelVersions = useRef({ ...currentVersions, deferRefresh: false });
   // A hidden editor can render once more after saving the reply and just before unmount.
@@ -870,7 +883,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const appliedCarriedDraftTokenRef = useRef<string | null>(null);
   const lastLocalCarry = useRef<string | null>(null);
   const [labLineupApplied, setLabLineupApplied] = useState<{ kept: string[] } | null>(null);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const initializedSelection = useRef(false);
   const [sessionRestored, setSessionRestored] = useState(false);
   const busy = busyAction !== null;
@@ -886,23 +898,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     : checkLaunch && !launchAttempt ? m3.launch.requestChanged : null;
   const sessionReady = sessionMatches && !workspaceSwitchPending && !launchConflict;
 
-  useEffect(() => {
-    let active = true;
-    setModelsLoading(true);
-    setModelError(null);
-    void services.getL0Models().then((result) => { if (active) setModels(result); })
-      .catch((failure: unknown) => { if (active) setModelError(localizeGuidedError(failure, modelLocale)); })
-      .finally(() => { if (active) setModelsLoading(false); });
-    return () => { active = false; };
-  }, [services, modelLocale, modelsAttempt]);
-
-  useEffect(() => {
-    let active = true;
-    setCatalogLoaded(false);
-    void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {})
-      .finally(() => { if (active) setCatalogLoaded(true); });
-    return () => { active = false; };
-  }, [services, catalogAttempt]);
+  const { value: models, error: modelError, refresh: refreshList, attempt: modelsAttempt } = useModelRead<L0ModelsResult>(
+    useCallback(signal => services.getL0Models(signal), [services]), { models: [], auto_selected: null }, modelLocale);
+  const { value: catalog, replace: setCatalog, error: catalogError, refresh: refreshCatalog, attempt: catalogAttempt } =
+    useModelRead<typeof BUILTIN_MODEL_CATALOG>(useCallback(signal => services.getModelCatalog(signal), [services]), BUILTIN_MODEL_CATALOG);
+  const modelsLoading = modelError === undefined;
+  const catalogLoaded = catalogError !== undefined;
+  const retryRound = useMemo(() => Symbol(), [services, modelsAttempt, catalogAttempt, modelLocale]);
 
   useEffect(() => {
     const previous = lastModelVersions.current;
@@ -911,8 +913,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       && (providersVersion ?? 0) === (previous.providersVersion ?? 0)) return;
     lastAutoModelRefresh.current = Date.now();
     // The model list already reloads when its error language changes.
-    if (previous.modelLocale === modelLocale) setModelsAttempt((n) => n + 1);
-    setCatalogAttempt((n) => n + 1);
+    if (previous.modelLocale === modelLocale) refreshList();
+    refreshCatalog();
   }, [defaultsVersion, providersVersion, modelLocale, deferRefresh]);
 
   useEffect(() => {
@@ -922,8 +924,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       const now = Date.now();
       if (now - lastAutoModelRefresh.current < 60_000) return;
       lastAutoModelRefresh.current = now;
-      setModelsAttempt((n) => n + 1);
-      setCatalogAttempt((n) => n + 1);
+      refreshList();
+      refreshCatalog();
     };
     window.addEventListener?.('focus', refreshModels);
     if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', refreshModels);
@@ -1555,7 +1557,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       void flushSession().catch(() => {});
     }
   }, [controlsDisabled, hasSession, saveSession, flushSession]);
-  const retryModels = useCallback(() => setModelsAttempt((value) => value + 1), []);
+  const retryModels = useCallback(() => {
+    if (modelError !== null) refreshList();
+    if (catalogError !== null) refreshCatalog();
+  }, [modelError, catalogError, refreshList, refreshCatalog]);
   // The picker's clock moves only when the set of cooling channels changes.
   const nowSec = Math.floor(Date.now() / 1000);
   const cooling = [...cooldownProviderSet(quotas, nowSec)].join('\0');
@@ -1902,6 +1907,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
               <fieldset className="guided-brainstorm__model-controls" disabled={controlsDisabled}>
                 <MemoModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
                   loading={modelsLoading || !catalogLoaded} error={modelError} catalog={catalog} quotas={quotas}
+                  retryRound={retryRound} readFailed={catalogError != null || modelError != null}
                   nowSec={quotaNowSec} onChange={changeModel} onRetry={retryModels} />
               </fieldset>
               {started ? (
