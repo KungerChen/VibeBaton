@@ -1414,13 +1414,14 @@ function paletteMessages(locale: Locale) {
   const separator = text(': ', '：');
   return {
     open: text('Command palette', '命令面板'),
-    placeholder: text('Search places, runs, switches or terms', '搜索页面、运行、开关或术语'),
+    placeholder: text('Search places, tasks, runs, switches or terms', '搜索页面、任务、运行、开关或术语'),
     results: text('Results', '结果'),
     empty: text('Nothing matches.', '没有匹配项。'),
     groups: {
       inbox: text('Waiting for you', '待处理'),
       navigation: text('Go to', '前往'),
       switches: text('Switches', '开关'),
+      tasks: text('Tasks in this run', '本次运行的任务'),
       runs: text('Recent runs', '最近运行'),
       terms: text('Glossary terms', '术语'),
       settings: text('Settings', '设置项'),

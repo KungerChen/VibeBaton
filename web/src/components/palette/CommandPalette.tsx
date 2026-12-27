@@ -3,7 +3,7 @@ import { useGlossary } from '../../data/useGlossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { clickedBackdrop } from '../../lib/overlay';
 import { optionId, paletteMatches, PaletteResults, selectionIndex, usePaletteDialog } from './PaletteLauncher';
-import type { PaletteCommand } from './registry';
+import type { PaletteCommand, PaletteTasks } from './registry';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -12,23 +12,27 @@ export interface CommandPaletteProps {
   exclusive?: boolean;
   locale: Locale;
   commands: readonly PaletteCommand[];
+  tasks?: PaletteTasks | null;
   onOpenTerm?(termId: string): void;
   onClose(): void;
 }
 
-export function CommandPalette({ open, initialQuery = '', initialSelection, exclusive = true, locale, commands, onClose, onOpenTerm }: CommandPaletteProps) {
+export function CommandPalette({ open, initialQuery = '', initialSelection, exclusive = true, locale, commands, tasks, onClose, onOpenTerm }: CommandPaletteProps) {
   const copy = MESSAGES[locale].palette;
   const id = useId();
   const titleId = `${id}-title`;
   const listId = `${id}-results`;
   const [query, setQuery] = useState(initialQuery);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selection, setSelection] = useState<{ index: number; id?: string }>({ index: 0 });
   const glossary = useGlossary(open && Boolean(onOpenTerm));
   const matches = useMemo(
-    () => (open ? paletteMatches({ commands, onOpenTerm, locale, glossaryEntries: glossary.entries }, query) : []),
-    [open, commands, onOpenTerm, locale, glossary.entries, query],
+    () => (open ? paletteMatches({ commands, tasks, onOpenTerm, locale, glossaryEntries: glossary.entries }, query) : []),
+    [open, commands, tasks, onOpenTerm, locale, glossary.entries, query],
   );
-  const activeIndex = Math.min(selectedIndex, matches.length - 1);
+  // Live updates can move or drop rows. Keep the row the user picked, not its position.
+  const heldIndex = matches.findIndex((command) => command.id === selection.id);
+  const activeIndex = heldIndex >= 0 ? heldIndex : Math.min(selection.index, matches.length - 1);
+  const select = (index: number) => setSelection({ index, id: matches[index]?.id });
   const active = matches[activeIndex];
 
   const { dialogRef, inputRef, composingRef, choose } = usePaletteDialog(open, exclusive, onClose);
@@ -38,7 +42,7 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
     setQuery(initialQuery);
     const offset = initialSelection?.offset ?? 0;
     const index = selectionIndex(offset, matches.length);
-    setSelectedIndex(index);
+    select(index);
     if (initialSelection?.confirmedId !== undefined && !consumed.current) {
       consumed.current = true;
       const confirmed = matches.find(({ id }) => id === initialSelection.confirmedId);
@@ -60,7 +64,7 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
       case 'ArrowUp': {
         event.preventDefault();
         const direction = event.key === 'ArrowDown' ? 1 : -1;
-        if (matches.length) setSelectedIndex((activeIndex + direction + matches.length) % matches.length);
+        if (matches.length) select((activeIndex + direction + matches.length) % matches.length);
         break;
       }
       case 'PageDown':
@@ -69,7 +73,7 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
         const list = event.currentTarget.querySelector<HTMLElement>('[role="listbox"]');
         const row = list?.querySelector<HTMLElement>('[role="option"]');
         const page = list && row && row.offsetHeight > 0 ? Math.max(1, Math.floor(list.clientHeight / row.offsetHeight) - 1) : 1;
-        setSelectedIndex(Math.max(0, Math.min(matches.length - 1, activeIndex + (event.key === 'PageDown' ? page : -page))));
+        select(Math.max(0, Math.min(matches.length - 1, activeIndex + (event.key === 'PageDown' ? page : -page))));
         break;
       }
       case 'Enter':
@@ -132,11 +136,11 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
             }}
             onChange={(event) => {
               setQuery(event.currentTarget.value);
-              setSelectedIndex(0);
+              setSelection({ index: 0 });
             }}
           />
         </div>
-        <PaletteResults id={id} locale={locale} matches={matches} active={active} query={query} choose={choose} point={(command) => setSelectedIndex(matches.indexOf(command))} />
+        <PaletteResults id={id} locale={locale} matches={matches} active={active} query={query} choose={choose} point={(command) => select(matches.indexOf(command))} />
       </div>
     </dialog>
   );

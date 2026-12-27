@@ -848,6 +848,9 @@ function AppContent() {
     openBriefing,
     toggleAssistant: assistantStore.toggle,
   }) : [];
+  // Only a run that is on screen, loaded and current offers its tasks.
+  const paletteTasks = mode === 'local' && runReady && runSyncStatus === 'synced' && route.view === 'run'
+    && liveSnapshot?.run?.id === route.runId ? { route, snapshot: liveSnapshot, navigate } : null;
   if (mode === 'local' && authRequired) {
     return (
       <>
@@ -1048,7 +1051,7 @@ function AppContent() {
             onClose={() => setGlossaryState({ open: false })} locale={locale} />
         </Suspense>
       )}
-      {paletteOpen && <PaletteLauncher commands={commands} locale={locale} exclusive={route.view !== 'settings'}
+      {paletteOpen && <PaletteLauncher commands={commands} tasks={paletteTasks} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />}
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}
         liveSnapshot={openingRunLink ? null : liveSnapshot}

@@ -2,14 +2,14 @@ import { GLOSSARY_INDEX, searchGlossary, searchGlossaryBilingual, type GlossaryE
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { decisionLocatorToRoute } from '../../lib/decisionLocator';
 import type { Route, SettingsSection } from '../../lib/hashRoute';
-import type { AttentionCategory, RunListItem } from '../../types/graph';
+import type { AttentionCategory, LiveRunSnapshot, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
 import { assistantShortcutLabel } from '../assistant/shortcut';
-import { stepFromRun } from '../guided/GuidedWorkbench';
+import { landingStageForRun } from '../guided/GuidedWorkbench';
 import { pickSetting, type SettingsEntry } from '../settings/settingsEntry';
 
 export const PALETTE_LIST_CAP = 8;
-export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms'] as const;
+export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'settings', 'switches', 'tasks', 'runs', 'terms'] as const;
 export type PaletteGroup = (typeof PALETTE_GROUP_ORDER)[number];
 
 type PaletteText = Readonly<Record<Locale, string>>;
@@ -68,6 +68,13 @@ export interface PaletteContext {
   settings?: readonly SettingsEntry[];
 }
 
+/** The run on screen, passed only once its snapshot is ready. */
+export interface PaletteTasks {
+  route: RunRoute;
+  snapshot: Pick<LiveRunSnapshot, 'run' | 'tasks'>;
+  navigate(route: RunRoute): void;
+}
+
 export interface PaletteHandlers {
   navigate(route: Extract<Route, { view: 'blueprint' | 'run' | 'lab' }>): void;
   backToWorkbench(): void;
@@ -100,6 +107,10 @@ interface PaletteCommandDef {
 }
 
 const alwaysAvailable = () => true;
+
+function statusText(status: string): PaletteText {
+  return { en: MESSAGES.en.inspector.runStatuses[status] ?? status, zh: MESSAGES.zh.inspector.runStatuses[status] ?? status };
+}
 
 function runNavigation(stage: RunRoute['stage'], keywords: readonly string[]): PaletteCommandDef {
   return {
@@ -243,11 +254,8 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
   for (const run of context.recentRuns ?? []) {
     const stage = run.id === context.shownRun?.runId ? context.shownRun.stage
       : run.id === context.followedRun?.runId ? context.followedRun.stage
-      : stepFromRun(run.status) === 'signoff' ? 'signoff' : 'build';
-    const value = {
-      en: MESSAGES.en.inspector.runStatuses[run.status] ?? run.status,
-      zh: MESSAGES.zh.inspector.runStatuses[run.status] ?? run.status,
-    };
+      : landingStageForRun(run.status) ?? 'build';
+    const value = statusText(run.status);
     commands.push({
       id: `run.${run.id}`,
       group: 'runs',
@@ -259,6 +267,33 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
     });
   }
   return commands;
+}
+
+export function buildTaskCommands(query: string, tasks?: PaletteTasks | null): PaletteCommand[] {
+  if (!tasks || !query.trim()) return [];
+  const { route: { runId, workspaceKey, workspacePath }, snapshot: { run, tasks: rows }, navigate } = tasks;
+  // The run's status decides where a task opens: a paused run can still show a Sign-Off address.
+  const stage = landingStageForRun(run?.status);
+  if (run?.id !== runId || !stage) return [];
+  return rows.flatMap(({ id, title, status }): PaletteCommand[] => {
+    if (typeof id !== 'string' || !id.trim()) return [];
+    const name = typeof title === 'string' ? title.trim() : '';
+    const rawStatus = typeof status === 'string' && status ? status : 'UNKNOWN';
+    const value = statusText(rawStatus);
+    return [{
+      // Names the run too, so a choice made while the panel loads cannot open another run's task.
+      id: `task.${workspaceKey ?? ''}/${runId}/${id}`,
+      group: 'tasks',
+      label: { en: id, zh: id },
+      mono: true,
+      description: name ? { en: name, zh: name } : undefined,
+      value,
+      keywords: [name, rawStatus, value.en, value.zh],
+      run: () => navigate({
+        view: 'run', runId, stage, workspaceKey, workspacePath, location: `run.${stage}.task`, params: { task: id },
+      }),
+    }];
+  });
 }
 
 export function buildTermCommands(
