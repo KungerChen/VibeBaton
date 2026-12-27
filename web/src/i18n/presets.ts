@@ -151,8 +151,8 @@ export function translatePresetText(text: string, locale: Locale): string {
 }
 
 export function translateRole(role: string, locale: Locale): string {
-  if (locale === 'en') return ROLE_LABELS_EN[role] ?? role;
-  return ROLE_LABELS_ZH[role] ?? role;
+  const labels = locale === 'en' ? ROLE_LABELS_EN : ROLE_LABELS_ZH;
+  return Object.hasOwn(labels, role) ? labels[role] : role;
 }
 
 /**
@@ -308,5 +308,5 @@ export function groupProvidersForSelect(providers: readonly string[]): GroupedPr
 
 export function translateHandle(handle: string, locale: Locale): string {
   if (locale === 'en') return handle;
-  return HANDLE_LABELS_ZH[handle] ?? handle;
+  return Object.hasOwn(HANDLE_LABELS_ZH, handle) ? HANDLE_LABELS_ZH[handle] : handle;
 }

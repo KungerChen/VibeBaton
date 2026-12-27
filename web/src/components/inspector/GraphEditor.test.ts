@@ -522,4 +522,19 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
       nodeProcess?.off('unhandledRejection', onUnhandled);
     }
   });
+
+  test('EditableField wraps fields in a div without nested label elements and links label to input via htmlFor/id', () => {
+    const markup = renderToStaticMarkup(createElement(EdgeEditor, {
+      edge: { id: 'e1', source: 'a', target: 'b' },
+      onUpdateEdge: () => {},
+    }));
+    expect(markup).not.toMatch(/<label\b[^>]*>(?:(?!<\/label>)[\s\S])*?<label\b/i);
+    expect(markup).toContain('<div class="right-inspector__field">');
+    const matches = [...markup.matchAll(/<div class="right-inspector__field"><label[^>]*for="([^"]+)"[^>]*>[\s\S]*?<\/label><input[^>]*id="([^"]+)"/g)];
+    expect(matches.length).toBeGreaterThanOrEqual(2);
+    for (const [, htmlFor, inputId] of matches) {
+      expect(htmlFor).toBeTruthy();
+      expect(inputId).toBe(htmlFor);
+    }
+  });
 });

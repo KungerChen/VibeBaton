@@ -474,4 +474,13 @@ describe('i18n guarantees', () => {
     expect(translatePresetText(customTitle, 'en')).toBe(customTitle);
     expect(translatePresetText(customTitle, 'zh')).toBe(customTitle);
   });
+
+  test('translateRole and translateHandle ignore Object.prototype keys', () => {
+    for (const key of ['toString', 'constructor', 'valueOf']) {
+      for (const locale of ['en', 'zh'] as const) {
+        expect(translateRole(key, locale)).toBe(key);
+        expect(translateHandle(key, locale)).toBe(key);
+      }
+    }
+  });
 });

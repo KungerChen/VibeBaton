@@ -299,8 +299,20 @@ function AppContent() {
     }
   }
 
+  const globalShortcutsEnabledRef = useRef(false);
+  globalShortcutsEnabledRef.current = !(mode === 'local' && authRequired) && !isMobileViewport;
+
+  useEffect(() => {
+    if (mode === 'local' && authRequired) {
+      setPaletteOpen(false);
+      setGlossaryState(null);
+      closeTermLensPopover();
+    }
+  }, [mode, authRequired]);
+
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      if (!globalShortcutsEnabledRef.current) return;
       if ((event.target as Element | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.repeat && (event.code === 'KeyT' || event.key?.toLowerCase() === 't')) {
         event.preventDefault();
@@ -318,6 +330,7 @@ function AppContent() {
 
   useEffect(() => {
     function onGlobalShortcut(event: KeyboardEvent) {
+      if (!globalShortcutsEnabledRef.current) return;
       if (isAssistantShortcut(event)) {
         event.preventDefault();
         event.stopPropagation();
@@ -726,10 +739,12 @@ function AppContent() {
   const signOutRemote = useCallback(async () => {
     try {
       await client.logoutRemote();
+    } catch (error) {
+      push(errorMessage(error), 'err');
     } finally {
-      await reloadSession();
+      await reloadSession().catch(() => {});
     }
-  }, [client, reloadSession]);
+  }, [client, push, reloadSession]);
 
   const changeWorkspace = useEffectEvent(() => {
     // A run URL and the run stream belong to the workspace that was active before the switch.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -242,6 +243,90 @@ class TestGitOpsFastPaths(unittest.TestCase):
             snap_det2 = git_ops.writer_snapshot(self.repo)
             self.assertEqual(snap_det2, snap_det1)
             self.assertEqual(len(rev_parse_calls), 1)
+
+    def test_squash_in_isolated_worktree_disables_gpgsign_and_sets_identity(self) -> None:
+        _git(self.repo, "config", "--unset", "user.name")
+        _git(self.repo, "config", "--unset", "user.email")
+        _git(self.repo, "config", "commit.gpgsign", "true")
+        _git(self.repo, "config", "gpg.program", "nonexistent-gpg-binary-vibebaton")
+        env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        with patch.dict(os.environ, env, clear=False):
+            sha = git_ops.squash_in_isolated_worktree(self.repo, self.c1, self.c2, self.tmp / "wt-root", "squash msg")
+        self.assertEqual(_git(self.repo, "log", "-1", "--format=%s", sha), "squash msg")
+        self.assertEqual(_git(self.repo, "show", f"{sha}:a.txt"), "v2")
+
+    def test_create_backup_tag_disables_gpg_signing(self) -> None:
+        _git(self.repo, "config", "tag.gpgSign", "true")
+        _git(self.repo, "config", "gpg.program", "nonexistent-gpg-binary-vibebaton")
+        tag = git_ops.create_backup_tag(self.repo, "run-gpg", "main")
+        self.assertEqual(tag, "baton-backup/run-gpg")
+        self.assertEqual(git_ops.resolve_ref_sha(self.repo, f"refs/tags/{tag}"), self.c2)
+
+    def test_restore_exact_bytes_permission_error_resilience(self) -> None:
+        target = self.repo / "a.txt"
+        target.write_bytes(b"line1\nline2\n")
+        stashed = git_ops.stash_uncommitted_changes(self.repo, "perm-test")
+        assert stashed is not None
+        stash_sha = stashed["stash_sha"]
+
+        # Case 1: read-only target is chmodded writable and restored to exact LF bytes.
+        snap_root = git_ops._stash_snapshot_dir(self.repo, stash_sha)
+        target.write_bytes(b"line1\r\nline2\r\n")
+        os.chmod(target, stat.S_IREAD)
+        try:
+            git_ops._restore_exact_bytes(self.repo, stash_sha)
+            self.assertEqual(target.read_bytes(), b"line1\nline2\n")
+            self.assertFalse(snap_root.exists())
+        finally:
+            if target.exists():
+                os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+
+        # Case 2: persistent PermissionError still allows restore_stashed_changes to drop stash.
+        target.write_bytes(b"v2\n")
+        _git(self.repo, "checkout", "--", "a.txt")
+        snap_root.mkdir(parents=True, exist_ok=True)
+        (snap_root / "a.txt").write_bytes(b"line1\r\nline2\r\n")
+        orig_write_bytes = Path.write_bytes
+
+        def deny_target_write(path_obj: Path, data: bytes) -> int:
+            if path_obj.resolve() == target.resolve():
+                raise PermissionError("AV locked")
+            return orig_write_bytes(path_obj, data)
+
+        with patch.object(Path, "write_bytes", autospec=True, side_effect=deny_target_write):
+            res = git_ops.restore_stashed_changes(self.repo, stash_sha)
+        self.assertTrue(res["ok"])
+        self.assertNotIn("stash_kept", res)
+        self.assertEqual(git_ops._stash_entries(self.repo), [])
+        self.assertFalse(snap_root.exists())
+
+    def test_restore_stashed_changes_accepts_64_char_sha256(self) -> None:
+        with self.assertRaisesRegex(git_ops.GitError, "STASH_NOT_FOUND"):
+            git_ops.restore_stashed_changes(self.repo, "a" * 64)
+        with self.assertRaisesRegex(git_ops.GitError, "Invalid stash identifier"):
+            git_ops.restore_stashed_changes(self.repo, "a" * 65)
+
+    def test_remove_worktree_handles_broken_junction_oserror(self) -> None:
+        wt = self.tmp / "wt_broken_junc"
+        _git(self.repo, "worktree", "add", "-q", "-b", "broken-junc", str(wt), self.c2)
+        broken_shared = wt / "web" / "node_modules"
+        orig_is_link = git_ops._is_link_or_reparse
+        orig_resolve = Path.resolve
+
+        def fake_is_link(p: Path) -> bool:
+            if p == broken_shared:
+                return True
+            return orig_is_link(p)
+
+        def fake_resolve(p: Path, strict: bool = False) -> Path:
+            if p == broken_shared:
+                raise OSError("broken junction")
+            return orig_resolve(p, strict=strict)
+
+        with patch.object(git_ops, "_is_link_or_reparse", side_effect=fake_is_link), \
+             patch.object(Path, "resolve", autospec=True, side_effect=fake_resolve):
+            git_ops.remove_worktree(self.repo, wt, branch_name="broken-junc")
+        self.assertFalse(wt.exists())
 
 
 if __name__ == "__main__":

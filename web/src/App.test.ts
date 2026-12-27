@@ -2,6 +2,7 @@ import { act, createElement, Fragment, StrictMode, useCallback, useState, type R
 import { afterEach, beforeEach, assert, expect, test, vi } from 'vitest';
 import App from './App';
 import { assistantStore } from './components/assistant/assistantStore';
+import { isTermLensOn, setTermLensOn } from './components/term/termStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
 import { GuidedWorkbench } from './components/guided';
 import { SETTINGS_COPY } from './components/settings/copy';
@@ -800,4 +801,73 @@ test('identical 5s inbox-briefing polls skip redundant AppContent re-renders whi
   expect(vi.mocked(GuidedWorkbench).mock.calls.length).toBeGreaterThan(rendersAfterInitial);
   const lastInbox = vi.mocked(HeaderBar).mock.lastCall?.[0]?.inbox as ReactElement<{ items: Array<{ run_id: string }> }> | undefined;
   expect(lastInbox?.props.items.map((item) => item.run_id)).toEqual(['run_changed']);
+});
+
+test('signOutRemote shows an error toast without unhandled rejection when logoutRemote fails', async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  const nodeProcess = (globalThis as {
+    process?: {
+      on(event: 'unhandledRejection', fn: (reason: unknown) => void): void;
+      off(event: 'unhandledRejection', fn: (reason: unknown) => void): void;
+    };
+  }).process;
+  nodeProcess?.on('unhandledRejection', onUnhandled);
+  let healthCalls = 0;
+  try {
+    const { container, texts } = await openToastApp('#/blueprint', (path) => {
+      if (path === '/api/health') {
+        healthCalls += 1;
+        return Response.json({ status: 'ok', remote_auth: { enabled: true, is_remote: true } });
+      }
+      if (path === '/api/remote-auth/logout') {
+        return Response.json({ error: 'logout unavailable' }, { status: 500 });
+      }
+      return undefined;
+    }, { innerWidth: 375 });
+    const signOutBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-signout'))[0];
+    assert(signOutBtn);
+    const healthBefore = healthCalls;
+    await act(async () => {
+      await (propsOf(signOutBtn).onClick as () => Promise<void>)();
+    });
+    expect(unhandled).toEqual([]);
+    expect(texts()).toContain('logout unavailable');
+    expect(healthCalls).toBeGreaterThan(healthBefore);
+  } finally {
+    nodeProcess?.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('global shortcuts are disabled while locked (authRequired)', async () => {
+  setTermLensOn(true);
+  assistantStore.setOpen(false);
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'http://studio.test').pathname;
+    if (path === '/api/health') {
+      return Response.json({ auth_required: true }, { status: 401 });
+    }
+    return fetchLandingApp(path);
+  });
+
+  const { container, win } = await mountApp({ location: { hash: '#/blueprint' } }, { locale: 'en' });
+  await act(async () => { await Promise.resolve(); });
+
+  const makeKeyEvent = (init: Record<string, unknown>) => Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), init);
+  const ctrlK = makeKeyEvent({ key: 'k', code: 'KeyK', ctrlKey: true });
+  const altT = makeKeyEvent({ key: 't', code: 'KeyT', altKey: true });
+  const ctrlSlash = makeKeyEvent({ key: '/', code: 'Slash', ctrlKey: true });
+
+  await act(async () => {
+    win.dispatchEvent(ctrlK);
+    win.dispatchEvent(altT);
+    win.dispatchEvent(ctrlSlash);
+  });
+
+  expect(ctrlK.defaultPrevented).toBe(false);
+  expect(altT.defaultPrevented).toBe(false);
+  expect(ctrlSlash.defaultPrevented).toBe(false);
+  expect(isTermLensOn()).toBe(true);
+  expect(assistantStore.getSnapshot().open).toBe(false);
+  expect(collectElements(container, (el) => el.className.includes('command-palette'))).toEqual([]);
 });

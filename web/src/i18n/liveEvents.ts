@@ -220,6 +220,10 @@ const ENGINE_UNDER_SETTING = {
   zh: '引擎按项目设置执行',
 };
 
+function ownEntry<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(map, key) ? map[key] : undefined;
+}
+
 function payloadText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -289,7 +293,7 @@ function formatFailureEvent(kind: string, locale: Locale, payload: unknown): For
     }
     case 'failure_auto_apply_skipped': {
       const head = FALLBACK_SUMMARY_BY_KIND[kind][locale];
-      const detail = AUTO_APPLY_SKIP_REASONS[reason]?.[locale] ?? reason;
+      const detail = ownEntry(AUTO_APPLY_SKIP_REASONS, reason)?.[locale] ?? reason;
       return { summary: detail ? (en ? `${head}: ${detail}` : `${head}：${detail}`) : head };
     }
     case 'failure_retried': {
@@ -331,7 +335,7 @@ export function translateEventKind(kind: string, locale: Locale): string {
   if (isApprovalPolicyEventKind(kind)) return MESSAGES[locale].approvalPolicy.eventLabels[kind];
   if (isMergeConflictEventKind(kind)) return MESSAGES[locale].inspector.mergeConflictEventKinds[kind];
   if (kind === 'human_attention_required') return MESSAGES[locale].attention.humanAttentionRequired;
-  const entry = EVENT_KIND_LABELS[kind];
+  const entry = ownEntry(EVENT_KIND_LABELS, kind);
   if (entry) return entry[locale];
   return locale === 'en' ? kind.replace(/_/g, ' ') : kind;
 }
@@ -343,7 +347,7 @@ export function translateCallPurpose(purpose: unknown, locale: Locale): string |
 }
 
 export function translateTier(tier: string, locale: Locale): string {
-  const entry = TIER_LABELS[tier.toLowerCase()];
+  const entry = ownEntry(TIER_LABELS, tier.toLowerCase());
   return entry ? entry[locale] : tier;
 }
 
@@ -519,7 +523,7 @@ function safeIssueIds(value: unknown): string[] {
 }
 
 function formatReason(code: string, locale: Locale): string {
-  const entry = REPAIR_REASON_LABELS[code];
+  const entry = ownEntry(REPAIR_REASON_LABELS, code);
   if (entry) return entry[locale];
   return locale === 'en' ? code.replace(/_/g, ' ') : code;
 }
@@ -609,7 +613,7 @@ function formatReviewIssuesUpdated(data: Record<string, unknown>, locale: Locale
   if (!recognized) return null;
   const en = locale === 'en';
   const subject = reviewId ? (en ? `Review ${reviewId}` : `评审 ${reviewId}`) : (en ? 'Review' : '评审');
-  const verdictLabel = REVIEW_VERDICT_LABELS[verdict]?.[locale];
+  const verdictLabel = ownEntry(REVIEW_VERDICT_LABELS, verdict)?.[locale];
   const parts = [verdictLabel ? `${subject} ${verdictLabel}` : subject];
   const groups: [string, LocalizedText][] = [
     ['new_finding', { en: 'new', zh: '新增' }],
@@ -651,7 +655,7 @@ function formatRepairBudget(data: Record<string, unknown>, locale: Locale): stri
 
 function routingResultStatus(status: string, locale: Locale): string {
   if (!status || status === 'ok' || status === 'dispatched') return '';
-  const entry = REPAIR_STATUS_LABELS[status];
+  const entry = ownEntry(REPAIR_STATUS_LABELS, status);
   if (entry) return entry[locale];
   if (/^[a-z][a-z0-9_]{0,63}$/.test(status)) return locale === 'en' ? status.replace(/_/g, ' ') : status;
   return '';
@@ -747,7 +751,7 @@ function formatRepairScopeChecked(data: Record<string, unknown>, locale: Locale)
     || repairsUsed !== null || violation || data.evidence_key !== undefined);
   if (!recognized) return null;
   const en = locale === 'en';
-  const resultLabel = REPAIR_SCOPE_RESULT_LABELS[result]?.[locale]
+  const resultLabel = ownEntry(REPAIR_SCOPE_RESULT_LABELS, result)?.[locale]
     ?? (en ? 'scope check recorded' : '已记录范围核对');
   const parts = [en ? `Repair scope check: ${resultLabel}` : `修复范围核对：${resultLabel}`];
   if (issueIds.length) parts.push(en ? `issues ${issueIds.join(', ')}` : `问题 ${issueIds.join('、')}`);
@@ -762,7 +766,7 @@ function formatRepairScopeChecked(data: Record<string, unknown>, locale: Locale)
   }
   if (repairsUsed !== null) parts.push(en ? `repair rounds used ${repairsUsed}` : `已用修复轮次 ${repairsUsed}`);
   if (data.environment_error === true) parts.push(en ? 'gate environment error' : '门禁环境异常');
-  const violationLabel = REPAIR_VIOLATION_LABELS[violation]?.[locale];
+  const violationLabel = ownEntry(REPAIR_VIOLATION_LABELS, violation)?.[locale];
   if (violationLabel) parts.push(violationLabel);
   return { summary: parts.join(' · ') };
 }
@@ -808,7 +812,7 @@ function formatRoleCallEvent(
   if (kind !== 'role_invoked' && kind !== 'role_completed') return null;
   const data = readEventPayload(payload);
   const purposeKey = payloadText(data.purpose);
-  const purposeLabel = CALL_PURPOSE_LABELS[purposeKey]?.[locale];
+  const purposeLabel = ownEntry(CALL_PURPOSE_LABELS, purposeKey)?.[locale];
   if (!purposeLabel) return null;
   const en = locale === 'en';
   let purpose = purposeLabel;
@@ -972,6 +976,7 @@ export function formatLiveEventMessage(
     const resetClock = resetAt !== null
       ? (() => {
         const dt = new Date(resetAt * 1000);
+        if (!Number.isFinite(dt.getTime())) return null;
         return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
       })()
       : null;
@@ -1003,13 +1008,22 @@ export function formatLiveEventMessage(
     }
     if (typeof data.reset_at === 'number' && Number.isFinite(data.reset_at) && data.reset_at > 0) {
       const dt = new Date(data.reset_at * 1000);
-      const clock = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+      const clock = Number.isFinite(dt.getTime())
+        ? `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`
+        : null;
       const waitSec = typeof data.wait_sec === 'number' && Number.isFinite(data.wait_sec) ? Math.max(0, data.wait_sec) : 0;
       const target = provider || (locale === 'en' ? 'Provider' : '服务商');
+      if (clock) {
+        return {
+          summary: locale === 'en'
+            ? `${target} rate-limited; resets at ${clock} (${formatDurationSec(waitSec, locale, true)})`
+            : `${target} 触发限流，预计 ${clock} 重置（剩余 ${formatDurationSec(waitSec, locale, true)}）`,
+        };
+      }
       return {
         summary: locale === 'en'
-          ? `${target} rate-limited; resets at ${clock} (${formatDurationSec(waitSec, locale, true)})`
-          : `${target} 触发限流，预计 ${clock} 重置（剩余 ${formatDurationSec(waitSec, locale, true)}）`,
+          ? `${target} rate-limited (${formatDurationSec(waitSec, locale, true)})`
+          : `${target} 触发限流（剩余 ${formatDurationSec(waitSec, locale, true)}）`,
       };
     }
   }
@@ -1041,7 +1055,7 @@ export function formatLiveEventMessage(
     return { summary, ...(trimmed && trimmed !== summary ? { rawDetail: trimmed } : {}) };
   }
   if (!trimmed) {
-    const fallback = FALLBACK_SUMMARY_BY_KIND[kind]?.[locale];
+    const fallback = ownEntry(FALLBACK_SUMMARY_BY_KIND, kind)?.[locale];
     return { summary: fallback ?? (locale === 'en' ? 'Event recorded' : '已记录事件') };
   }
 
@@ -1076,7 +1090,7 @@ export function formatLiveEventMessage(
     return {
       summary: locale === 'en'
         ? trimmed
-        : `已创建运行（${MODE_LABELS_ZH[mode] ?? mode}模式）`,
+        : `已创建运行（${ownEntry(MODE_LABELS_ZH, mode) ?? mode}模式）`,
     };
   }
 
@@ -1157,7 +1171,7 @@ export function formatLiveEventMessage(
   match = /^CLI execution failed\s*\(([^)]+)\)(?::\s*([\s\S]*))?$/i.exec(trimmed);
   if (match) {
     const [, reason, detail] = match;
-    const reasonZh = CLI_REASON_ZH[reason] ?? reason;
+    const reasonZh = ownEntry(CLI_REASON_ZH, reason) ?? reason;
     const hasDetail = Boolean(detail && detail.trim());
     return {
       summary: locale === 'en' ? `CLI execution failed (${reason})` : `CLI 执行失败（${reasonZh}）`,
@@ -1189,7 +1203,7 @@ export function formatLiveEventMessage(
   const containsCjk = CJK_REGEX.test(trimmed);
   if (locale === 'en' && containsCjk) {
     return {
-      summary: FALLBACK_SUMMARY_BY_KIND[kind]?.en ?? 'Original non-English note recorded',
+      summary: ownEntry(FALLBACK_SUMMARY_BY_KIND, kind)?.en ?? 'Original non-English note recorded',
       rawDetail: trimmed,
     };
   }
@@ -1200,7 +1214,7 @@ export function formatLiveEventMessage(
       return { summary: displayMessage };
     }
     return {
-      summary: FALLBACK_SUMMARY_BY_KIND[kind]?.zh ?? EVENT_KIND_LABELS[kind]?.zh ?? '已记录系统事件',
+      summary: ownEntry(FALLBACK_SUMMARY_BY_KIND, kind)?.zh ?? ownEntry(EVENT_KIND_LABELS, kind)?.zh ?? '已记录系统事件',
       rawDetail: trimmed,
     };
   }
