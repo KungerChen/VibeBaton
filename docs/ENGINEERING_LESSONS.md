@@ -108,6 +108,12 @@
 - 将 `setuptools` 的自定义 `cmdclass`（如 `BuildPy`）放进 `src/vibebaton/` 会在生产包内引入静态第三方导入（`from setuptools.command.build_py import build_py`），直接触发 `test_stdlib_only.py` 零外部依赖红线；同时打包 `vibebaton._assets` 数据文件时若不显式过滤，容易把仓库根目录的 `conftest.py` 误打进 wheel。
 - 自定义构建钩子必须放在包外的 `scripts/_build.py` 并由 `pyproject.toml` 的 `[tool.setuptools.cmdclass]` 引用，保持 `src/vibebaton/` 严格零第三方静态导入；在 `BuildPy` 中显式排除根目录 `conftest.py` 并完整保留业务数据文件，同时使用 SPDX 字符串 `license = "MIT"` 与 `license-files = ["LICENSE"]` 避免废弃警告（`247d14af`、`c45f9549`）。
 
+<!-- lesson: ENG-018 | 跨模块恢复状态机守卫顺序、决定退出事件与交接清理降级 | web_recovery milestone_recovery STARTED can_return DEFERRED milestone_recovery_conflict _RepairersLimited _ProviderAuthExpired cleanup_takeover_worktrees handoff WAITING_HUMAN | src/vibebaton/web_recovery.py, src/vibebaton/milestone_recovery.py, src/vibebaton/engine.py, src/vibebaton/db.py, tests/test_milestone_recovery.py, tests/test_web_recovery.py | ENG-005 GIT-003 DATA-006 -->
+- 跨模块恢复链路中，状态机守卫顺序或退出事件稍有错配就会导致误分类或恢复冲突：
+  - `web_recovery._plan` 必须先检查 `milestone_recovery.STARTED`，再判断 `handoff.can_return`（`info["can_return"]`），否则 `milestone_recovery._repair` 验后失败的 AI 提交会被误判为已就绪的人工交接；
+  - `milestone_recovery.run_pending` 在 `_RepairersLimited` 或 `_ProviderAuthExpired` 决定出口退出接管时，必须发射 `DEFERRED`（`milestone_recovery_deferred`）事件，否则用户驳回 `unfinished_write` 或批准 `auth_expired` 续跑时会撞上 `milestone_recovery_conflict`；同时 `db._fail_running_milestones()` 须将无待决事项、无 `merge_intent` 且无 `review_wait` 的孤立 `WAITING_HUMAN` 里程碑收口为 `FAILED`；
+  - `engine.py` 在 `return_handoff_run` 之后若 `cleanup_takeover_worktrees` 失败，且最新 `failure_retried` 为 `mode == "handoff"`，应暂停运行并发提醒以保留已提交的人工交接成果，而非把运行标成 `FAILED` 并留下 `PENDING` 里程碑（`49cf68a6`）。
+
 ### 3. 计划期体检（Plan Lint）与任务白名单护栏
 <!-- lesson: ENG-007 | 任务白名单与门禁范围 | PlanLint allowed_paths 叶子任务 | src/vibebaton/plan_lint.py -->
 - **白名单与门禁匹配（`20261204-214500-p10-run-allowed-paths-retry`、`20261206-043000-test-speedup`）**：任务白名单必须覆盖对应门禁要跑的回归测试文件；规划规则禁止叶子任务验收直接跑耗时全量回归（全量留给里程碑/终审门禁）。
@@ -150,6 +156,10 @@
 <!-- lesson: GIT-007 | 无人值守 git commit 与 git tag 须显式禁用 GPG 签名并固定提交身份 | git_ops gpgsign commit.gpgsign tag.gpgSign GPG pinentry user.name user.email 无人值守 挂起 | src/vibebaton/git_ops.py, tests/test_git_ops.py | GIT-001 RFC-002 -->
 - 宿主机器若在全局 `~/.gitconfig` 开启了 `commit.gpgsign=true` 或 `tag.gpgSign=true`，无人值守的压缩合入（`_integrate_commits`）或备份标签创建（`create_backup_tag`）会触发 GPG 签名或弹出 `pinentry` 密码框，在无头环境中直接失败或无限挂起；未配置 `user.name`/`user.email` 的仓库也会让 `git commit` 报错。
 - 凡无人值守执行的 `git commit` 与 `git tag`，均须显式传入 `-c commit.gpgsign=false`（并固定 `-c user.name=VibeBaton -c user.email=vibebaton@localhost`）或 `-c tag.gpgSign=false`（标签名前加 `--` 分隔），确保完全不依赖宿主全局签名与身份配置（`c65a6bd5`）。
+
+<!-- lesson: GIT-008 | 生产修复提交与封存候选路径的零风险 Git 子进程去重（守住跨变更 TOCTOU 边界） | git_ops TOCTOU write-tree _repair_dirty switch_before_index merge-base rev-list rev-parse check_sealed_candidate _verified_source _read_verified_head_tree_fast _review_workspace 去重 性能 | src/vibebaton/git_ops.py, src/vibebaton/engine_review.py, src/vibebaton/engine_repair.py, src/vibebaton/evidence.py, src/vibebaton/repair_material.py, tests/test_git_ops.py | GIT-006 TEST-008 -->
+- 跨变更边界必须完整保留所有 TOCTOU 守卫——包括修复提交前后的 `write-tree` / `_repair_dirty` 核验，以及空命令路径的 `switch_before_index` 校验，严禁为提速省略跨写入窗口的状态复核。
+- 在不可变 SHA 或零写入跨度内，可零风险削减冗余 Git 子进程：消除自反 `merge-base`/`rev-list`/`diff(T, T)`，将提交后校验合并为单次 `rev-parse HEAD^{commit} HEAD^ HEAD^{tree}` 并缓存已验证提交/祖先，复用 `_verified_source` 的 64 位十六进制签出摘要，对已核验存在的候选目录跳过重复 `check_sealed_candidate`，并为 `_review_workspace` 使用纯 Python 快速路径 `_read_verified_head_tree_fast`（Waves 53–54 累计削减约 10,700 次 Git 调用，单次修复提交子进程数下降 54%：`a7aabaf1`、`e6b61825`）。
 
 ### 6. 命令行调外部模型做只读评审
 <!-- lesson: CLI-001 | 旧版 Codex 过滤可用模型 | model_not_in_accessible_catalog 缓存 升级 tar -->
@@ -252,6 +262,10 @@
 - 比较持久化的工作区路径与当前 `str(self.repo_path)` 时绝不能用裸字符串 `!=`：Windows 盘符大小写差异、`\` 与 `/` 混用及 `\\?\` 扩展路径前缀都会导致裸比较误判为不同工作区，进而静默撤销全部修复授权与升档权限（`engine_repair.py:_launch_repair_authorization`）；所有工作区路径等价判定必须统一经由 `_same_workspace_path(...)` 归一化（`a4265bd8`）。
 - CLI 针对 Windows 非 UTF-8 控制台的 `sys.stdout`/`sys.stderr` `reconfigure(errors="replace")`（`_reconfigure_stdio()`）不能仅写在 `main()` 中：单测与脚本常直接调用 `cmd_status`、`cmd_report`、`_print_open_decisions` 等子命令函数，必须在这些独立入口也确保可调用生效，避免直调路径在 GBK/CP936 控制台下抛出 `UnicodeEncodeError`（`0a63300f`）。
 
+<!-- lesson: WIN-023 | Windows 禁止裸名可执行文件 CWD 劫持并统一经 SystemRoot 或无当前目录 PATH 解析 | NeedCurrentDirectoryForExePathW CWD 劫持 git taskkill powershell explorer wsl.exe _which_without_curdir resolve_git_executable windows_system_binary SystemRoot System32 --prefix .cmd | src/vibebaton/git_ops.py, src/vibebaton/cli_runner.py, src/vibebaton/studio_launcher.py, scripts/wsl_trial.py, tests/test_win_cwd_hijack_hardening.py | WIN-003 WIN-021 SAFE-003 -->
+- Windows 上默认 `NeedCurrentDirectoryForExePathW == True`：向子进程或 `shutil.which()` 传入裸名（`"git"`、`"taskkill"`、`"powershell.exe"`、`"explorer"`、`"wsl.exe"`），或在 `resolve_cli_binary()` 返回 `None` 时回退到裸名，都会先于 `System32`/`PATH` 搜索 `os.getcwd()`；当守护进程以 `cwd=repo_path` 运行时，不可信仓库根目录下的同名 `git.exe`/`taskkill.exe` 即可劫持执行。
+- **规则**：Git 统一经 `git_ops.resolve_git_executable()`（Windows 下走 `_which_without_curdir("git")`），CLI 与门禁工具在 Windows 下统一走 `_which_without_curdir` 并在返回 `None` 时立即抛出 `FileNotFoundError`、禁止回退裸名；系统二进制（`taskkill.exe`、`powershell.exe`、`explorer.exe`、`wsl.exe`）一律经 `cli_runner.windows_system_binary()` 从 `SystemRoot\System32` 解析；调用 `.cmd` 包装器（如 `studio_launcher._run_web_build`）时改传 `cwd=str(web_dir)` 而非 `--prefix`（避免路径含 `&` 元字符风险），并补齐 `stdin=DEVNULL` 与显式超时（`f3dd37ff`、`740c2ef2`）。
+
 ---
 
 ## 四、测试体系、门禁性能与环境隔离
@@ -291,6 +305,10 @@
 - **反例证伪（`20261209-184500-gate-bytecode-experiment`）**：曾怀疑禁用字节码缓存（`-B`）拖慢门禁，实验对比后证伪（不是主因），果断不改；
 <!-- lesson: TEST-008 | 度量并减少重复的 Git 和门禁命令 | 性能 提速 metrics-dir | src/vibebaton/git_ops.py, scripts/run_tests_parallel.py -->
 - **真正有效的提速（`20261211-103532-gate-speedup`、`20261209-174000-final-gate-dedupe`）**：通过 `--metrics-dir` 度量 Git 调用次数与耗时分布，砍掉冗余 Git 子进程（每处少起一个进程）、消除终审门禁重复命令、将旧仓库目录查询减量，才真正拿到稳定提速。
+
+<!-- lesson: TEST-018 | 高并发回归测试防抖与进程内 Git 模板目录缓存 | 并发 抖动 flake poll_interval thread.join copytree 模板缓存 git_init lineage_fixtures test_assistant_telemetry | tests/test_assistant_telemetry.py, tests/test_cli_error_boundaries.py, tests/test_credentials.py, tests/lineage_fixtures.py, tests/test_repair_scope.py, tests/test_repair_milestones.py, tests/test_milestone_recovery.py | TEST-001 TEST-008 TEST-017 -->
+- 在 20 路高并发 CPU 争用下，过短的线程同步等待（如 `test_assistant_telemetry.py` 原 `0.15s`）会引发两位数抖动率（48 轮中失败 8 次 / 16.7%）；应改为充裕的 `2.0s` 等待（正常路径零额外耗时），并为测试用 HTTP 服务器统一传入 `poll_interval=0.01` 与 `thread.join(timeout=5)`，兼顾收敛速度与回收确定性。
+- 面向高频创建临时 Git 仓库的测试夹具（`lineage_fixtures.py`、`test_repair_scope.py`、`test_repair_milestones.py`、`test_milestone_recovery.py`），可在进程内缓存已初始化的 `.git` 模板目录并通过 `shutil.copytree` 克隆，在保持 100% 真实 Git 覆盖的前提下消除数千次重复 `git init`/`commit` 子进程开销（Wave 52 15 个定向模块减少 7,189 次 Git 调用，`21982fd5`）。
 
 ### 4. 拆分模块时保持测试替换生效
 <!-- lesson: TEST-009 | 拆分模块后测试替换失效 | patch patch.object mock 拆分 搬迁 重构 mixin 循环导入 转出 体量 | src/vibebaton/engine.py, src/vibebaton/engine_repair.py, src/vibebaton/engine_review.py, src/vibebaton/review_repair.py, src/vibebaton/evidence.py, src/vibebaton/repair_material.py | TEST-005 -->
@@ -357,6 +375,10 @@
 <!-- lesson: TEST-016 | 轻量 DOM 替身 TestElement.matches 须兼容现代伪类 | TestElement matches focus-visible 伪类 reactDom DOM 替身 | web/src/testSupport/reactDom.ts | TEST-015 -->
 - 前端单测使用的轻量 DOM 替身 `TestElement.matches` 若仅硬编码支持 `:disabled`，当焦点管理或无障碍代码调用 `el.matches(':focus-visible')` 时，会在测试环境一律返回 `false`，导致真实浏览器能命中的分支在单测中被静默跳过或行为失真。
 - 在 `TestElement.matches` 的伪类分支中显式兼容 `:focus-visible` 等组件依赖的现代伪类，确保轻量 DOM 替身与真实浏览器的选择器语义保持一致（`web/src/testSupport/reactDom.ts`，`5f0f7019`）。
+
+<!-- lesson: TEST-017 | 高核数 Windows 下限制 Vitest 进程池上限并避免双平台并发参数泄漏与清理掩错 | Vitest poolOptions maxForks maxThreads MaxListenersExceededWarning STATIC_OVERLAP_MODULES run_tests_parallel run_wsl_regression BrokenPipeError ProcessLookupError killpg | web/vitest.config.cts, scripts/run_tests_parallel.py, scripts/run_wsl_regression.py, scripts/wsl_trial.py, scripts/wsl_trial_guest.py | TEST-011 TEST-015 -->
+- 在高核数 Windows 宿主上，Vitest `test.projects` 中仅含 2 个测试文件的 `forks` 项目若不显式设上限，会按宿主 CPU 核心数拉起约 27 个空转 Node 子进程并触发 `MaxListenersExceededWarning`；须在 `web/vitest.config.cts` 顶层同时限定 `poolOptions.threads.maxThreads` 与 `poolOptions.forks.maxForks`（如 `FORKS_TESTS.length`），消除空转进程与告警（`24ca3c33`）。
+- 双平台 Python 回归脚本中，`run_tests_parallel.parse_options()` 须区分显式传入与默认 `-j`/`--heavy-jobs`，避免将 Windows 默认的 `-j 8 --heavy-jobs 4` 误传给 WSL2；同时将静态已知的 Windows 专属/必跳过模块纳入 `STATIC_OVERLAP_MODULES` 与 WSL2 单批并发重叠执行，并在 `wsl_trial.py` 写包捕获 `BrokenPipeError`/`OSError` 与 `wsl_trial_guest.py` 的 `os.killpg()` 捕获 `ProcessLookupError`，防止早期退出或清理竞态掩盖 `guest.err` 诊断或丢弃已通过结果（`536ee636`、`24ca3c33`）。
 
 ---
 
@@ -467,6 +489,10 @@
 - HTTP 分发器（`web_server.py:_dispatch`）中的通用查询参数解析（如 `_expected_workspace_query`）必须放在路由匹配、`_LOCAL_DESKTOP_ONLY_HANDLERS` 与 `_remote_auth_required` 鉴权守卫**之后**执行；若前置到鉴权前，未认证或无权访问的远端请求会先拿到 `400` 而非 `401`/`403`，既破坏鉴权语义也会暴露参数校验行为。
 - 除 `GET /api/runs/stream` 外，所有 SSE 流式端点（包括 `POST /api/assistant/chat` 的 `emit()`）都必须在发送每一帧前调用 `_stream_access_revoked()` 复核远端会话与访问开关；一旦被吊销，须立即终止上游模型生成并关闭流连接，禁止已建流在吊销后继续吐出令牌（`9ab4e8de`）。
 
+<!-- lesson: SAFE-009 | 远端鉴权吊销须全标签即时锁屏且配对码签发与兑换须在锁内复核开关 | RemoteAuthManager subscribeAuthLost reloadSession RemoteLoginView AUTH_REQUIRED PLAINTEXT_LAN_DISABLED storage 跨标签 锁屏 TOCTOU create_pairing_code exchange_pairing_code RemoteAuthDisabledError | src/vibebaton/web_auth.py, src/vibebaton/web_server.py, web/src/api/client.ts, web/src/App.tsx, tests/test_web_auth.py | SAFE-002 SAFE-003 SAFE-008 -->
+- 远端会话被服务端吊销、远程访问被关闭或同设备另一标签页登出后，已打开的前端标签页若不统一监听失权信号，会继续停留在旧工作台界面而非即时锁屏：须在 `BatonApiClient` 提供跨 `withRunWorkspace` 共享的 `subscribeAuthLost`，于收到 `401 AUTH_REQUIRED` 或 `403 PLAINTEXT_LAN_DISABLED` 时广播，并由 `App.tsx` 将 `subscribeAuthLost`、`onStreamError` 与 `signOutRemote` 经单飞 `reloadSession` 及 `localStorage` `'storage'` 事件联动，确保同设备全部标签页立即锁回 `RemoteLoginView`（`7d507050`）。
+- 服务端 `RemoteAuthManager` 禁用远程访问与配对码操作之间存在 TOCTOU 竞态：必须在 `self._lock` 内于 `create_pairing_code`（抛出 `RemoteAuthDisabledError` 并由路由映射为 `409 REMOTE_AUTH_DISABLED`）和 `exchange_pairing_code`（直接拒绝兑换）双处复核 `self._enabled`，杜绝禁用瞬间签发或兑换配对码（`b6aff5dd`）。
+
 ### 3. 容错与原子写入
 <!-- lesson: DATA-001 | 外部记忆文件损坏后的降级 | 持久化 损坏 memory | src/vibebaton/assistant_memory.py -->
 - 外部状态文件（如 `memory` 文件损坏 `20261207-160000-post-p15-fixes`）损坏时降级跳过而非中断主流程；
@@ -511,6 +537,12 @@
 <!-- lesson: DATA-012 | SQLite 多值过滤改用 UNION ALL、覆盖部分索引与 _init_schema 只读快路径谓词对齐 | SQLite UNION ALL idx_events_run_kind 覆盖部分索引 idx_events_run_activity MAX(created_at) _init_schema needs_reconcile BEGIN IMMEDIATE merge_intent | src/vibebaton/db.py, tests/test_db_indexes.py | DATA-008 DATA-009 -->
 - **多 `kind` 过滤与最新活动时间查询的索引计划**：`WHERE run_id = ? AND kind IN (...) ORDER BY id` 会令 SQLite 退化为经 `idx_events_run` 扫描该运行全部事件行，改写为按单 `kind` 拆分的 `UNION ALL` 查询（`_query_events_by_kinds`）可稳定命中 `idx_events_run_kind`（实测 ~45.8x 提速）；`MAX(created_at) ... WHERE kind NOT IN (...)` 则需建立覆盖部分索引 `idx_events_run_activity ON events(run_id, created_at, id) WHERE kind NOT IN (...)`（实测 ~239x 提速），并用 `EXPLAIN QUERY PLAN` 单测锁定。
 - **`_init_schema` 只读快路径谓词必须与实际对账条件完全一致**：若 `needs_reconcile` 漏掉对账逻辑中的排除项（如 `merge_intent`）或未按 `self.workspace` 限定 `phase_receipts` 检查范围，会导致每次只读打开都误判需要修复并获取 `BEGIN IMMEDIATE` 写锁，放大并发阻塞；任何对账过滤条件变更都必须同步更新只读快路径谓词（`4a246074`）。
+
+<!-- lesson: DATA-013 | Studio 读热路径单连接批查、解析前廉价列预过滤与预设图 stat 缓存 | N+1 单连接 批查 derive_briefing derive_inbox generate_battle_report _get_runs count_human_interventions _HUMAN_ACTORS json.loads _load_graph mtime_ns 性能 | src/vibebaton/db.py, src/vibebaton/interventions.py, src/vibebaton/report.py, src/vibebaton/presets.py, src/vibebaton/web_server.py | DATA-008 DATA-012 SAFE-005 -->
+- Studio 高频只读接口（`derive_briefing`、`derive_inbox`、`generate_battle_report`、`_get_runs`）逐运行、逐表反复打开 SQLite 连接并对全部事件执行 `json.loads`，在长运行或多运行仓库下会产生显著 N+1 延迟：
+  - 将跨表/多运行聚合查询收敛为单 SQLite 连接批查（`get_briefing_batch_data`、`get_battle_report_data`、`get_runs_list_data`），消除循环内重复建连（实测 `derive_inbox` 4.6x、`derive_briefing` 3.1x、`_get_runs` 3.2x 提速）；
+  - 对事件荷载解析遵循“先用廉价标量列过滤、再排序与 `json.loads`”：`interventions.count_human_interventions` 先过滤 `actor in _HUMAN_ACTORS` 再排序解包（实测 71.6x 提速），`derive_briefing` 跳过非荷载事件的 JSON 反序列化；
+  - 预设图读取（`presets._load_graph`）以 `(path, mtime_ns, size)` 做线程安全缓存并返回深拷贝防调用方污染，同时保留完整的符号链接/重解析点路径校验（`6d50c57f`）。
 
 ---
 

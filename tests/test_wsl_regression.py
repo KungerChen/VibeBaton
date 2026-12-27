@@ -797,4 +797,73 @@ class NoWindowFlagTests(unittest.TestCase):
         capped_large = runner._overlap_windows_options(large)
         self.assertEqual((capped_large.j, capped_large.heavy_jobs, capped_large.no_retry), (5, 2, False))
 
+    def test_run_native_kills_child_on_base_exception(self):
+        out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "native"
+
+        class _InterruptStream:
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                raise KeyboardInterrupt()
+
+        class _InterruptPopen:
+            def __init__(self, *_args, **_kwargs):
+                self.stdout = _InterruptStream()
+                self.killed = False
+                self.waited = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def kill(self):
+                self.killed = True
+
+            def wait(self):
+                self.waited += 1
+                return -9
+
+        fake = _InterruptPopen()
+        with (
+            patch.object(runner.subprocess, "Popen", return_value=fake),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            run_native(SHA, out, {"test_a.py"})
+        self.assertTrue(fake.killed)
+        self.assertGreaterEqual(fake.waited, 1)
+
+    def test_wsl_executable_resolves_system32_on_windows(self):
+        with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+            import wsl_trial
+            import wsl_trial_discovery
+
+        fake_sysroot = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        wsl_exe = fake_sysroot / "System32" / "wsl.exe"
+        wsl_exe.parent.mkdir(parents=True)
+        wsl_exe.write_bytes(b"")
+
+        with (
+            patch.object(wsl_trial.sys, "platform", "win32"),
+            patch.dict(os.environ, {"SystemRoot": str(fake_sysroot)}),
+        ):
+            self.assertEqual(wsl_trial.wsl_executable(), str(wsl_exe))
+            with patch.object(independent.subprocess, "run") as run_mock:
+                independent.check_platforms(True, set())
+            self.assertEqual(run_mock.call_args.args[0][0], str(wsl_exe))
+            with patch.object(
+                wsl_trial_discovery.subprocess, "run", return_value=SimpleNamespace(returncode=0)
+            ) as disc_mock:
+                self.assertTrue(wsl_trial_discovery._wsl_pytest_available())
+            self.assertEqual(disc_mock.call_args.args[0][0], str(wsl_exe))
+
+        wsl_exe.unlink()
+        with (
+            patch.object(wsl_trial.sys, "platform", "win32"),
+            patch.dict(os.environ, {"SystemRoot": str(fake_sysroot)}),
+        ):
+            self.assertEqual(wsl_trial.wsl_executable(), "wsl.exe")
+
 

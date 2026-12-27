@@ -25,6 +25,7 @@ from ._windows_job import _CREATE_SUSPENDED, _WindowsJob, _resume_job_child
 from .cli_runner import (
     MAX_CAPTURE_BYTES,
     POST_KILL_WAIT_SEC,
+    _which_without_curdir,
     subprocess_tree_options,
     terminate_and_reap_process,
 )
@@ -86,7 +87,7 @@ def _is_wsl_bash_stub(path: Path) -> bool:
 def _find_windows_posix_bash() -> str | None:
     """Locate Git for Windows bash.exe, avoiding WSL bash stubs."""
     candidates: list[Path] = []
-    git_path = shutil.which("git")
+    git_path = _which_without_curdir("git")
     if git_path:
         git_root = Path(git_path).resolve().parent.parent
         candidates.extend([git_root / "bin" / "bash.exe", git_root / "usr" / "bin" / "bash.exe"])
@@ -101,7 +102,7 @@ def _find_windows_posix_bash() -> str | None:
     for candidate in candidates:
         if candidate.is_file() and not _is_wsl_bash_stub(candidate):
             return str(candidate)
-    bash_on_path = shutil.which("bash")
+    bash_on_path = _which_without_curdir("bash")
     if bash_on_path:
         resolved = Path(bash_on_path)
         if resolved.is_file() and not _is_wsl_bash_stub(resolved):

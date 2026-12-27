@@ -49,7 +49,9 @@ class StudioBuildTests(unittest.TestCase):
             with (patch.object(studio_launcher, "_which_without_curdir", return_value="npm"),
                   patch.object(studio_launcher.subprocess, "run", return_value=done) as run):
                 studio_launcher._run_web_build(self.root.resolve(), show_console=False, log_file=self.root / "build.log")
-            return [" ".join(call.args[0][3:]) for call in run.call_args_list]
+            for call in run.call_args_list:
+                self.assertEqual(call.kwargs["cwd"], str(self.web.resolve()))
+            return [" ".join(call.args[0][1:]) for call in run.call_args_list]
 
         write("package-lock.json", react="19.0.0")
         self.assertEqual(steps(), ["ci", "run build"])

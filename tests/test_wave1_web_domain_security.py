@@ -161,30 +161,33 @@ class TestOpenLocalPathNeverExecutes(unittest.TestCase):
         return target, startfile, popen
 
     def test_windows_reveals_executable_files_instead_of_starting_them(self) -> None:
+        expected_explorer = web_server.windows_system_binary("explorer")
         for name in ("run.bat", "RUN.CMD", "tool.exe", "app.com", "script.js", "macro.VBS", "page.hta", "link.lnk",
                      "site.url", "setup.msi", "prof.ps1", "keys.reg", "boot.appref-ms"):
             with self.subTest(name=name):
                 target, startfile, popen = self._open(name)
                 startfile.assert_not_called()
-                popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+                popen.assert_called_once_with([expected_explorer, f"/select,{target}"], shell=False)
 
     def test_windows_honours_pathext_entries(self) -> None:
+        expected_explorer = web_server.windows_system_binary("explorer")
         target, startfile, popen = self._open("tool.py", pathext=".COM;.EXE;.PY")
         startfile.assert_not_called()
-        popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+        popen.assert_called_once_with([expected_explorer, f"/select,{target}"], shell=False)
         target, startfile, popen = self._open("tool.py", pathext=".COM;.EXE")
         startfile.assert_called_once_with(str(target))
         popen.assert_not_called()
 
     def test_windows_reveals_archive_help_and_addin_launchers(self) -> None:
         # .pyz runs through py.exe, .chm through hh.exe and .xll loads as an Excel add-in DLL.
+        expected_explorer = web_server.windows_system_binary("explorer")
         for name in ("check.pyz", "check.pyzw", "mod.pyc", "help.chm", "addin.xll", "snap.msc",
                      "x.settingcontent-ms", "lib.library-ms", "q.search-ms", "fix.diagcab", "pkg.appinstaller",
                      "pkg.msix", "pkg.appx"):
             with self.subTest(name=name):
                 target, startfile, popen = self._open(name)
                 startfile.assert_not_called()
-                popen.assert_called_once_with(["explorer", f"/select,{target}"], shell=False)
+                popen.assert_called_once_with([expected_explorer, f"/select,{target}"], shell=False)
 
     def test_windows_still_opens_documents_and_directories(self) -> None:
         for name in ("notes.txt", "diagram.png", "report.html"):
@@ -533,11 +536,13 @@ class TestItem3WebServerCsrfLocksAndErrors(GuidedApiTestCase):
                 _, headers, _ = self._request(Request(self.base + path, method="GET"))
                 self.assertEqual(headers["X-Frame-Options"], "DENY")
                 self.assertEqual(headers["Content-Security-Policy"], "frame-ancestors 'none'")
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         _, headers, _ = self._request(Request(
             self.base + "/api/guided/session/reset", method="OPTIONS",
             headers={"Origin": self.DEV_ORIGIN, "Access-Control-Request-Method": "POST"},
         ))
         self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
 
     def test_explicitly_bound_lan_host_serves_its_own_pages_but_not_other_ports(self) -> None:
         self.server.bound_host = "192.168.1.50"

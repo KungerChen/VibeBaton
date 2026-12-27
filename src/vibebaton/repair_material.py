@@ -160,7 +160,10 @@ class ReviewSample:
     workdir: Path | None = None
     approvals: tuple[str, ...] = ()
 
-    def indexed_artifacts(self, events: list[dict[str, Any]], *, workdir: Path | None = None) -> dict[str, str]:
+    def indexed_artifacts(
+        self, events: list[dict[str, Any]], *, workdir: Path | None = None,
+        _verified_source: str | None = None,
+    ) -> dict[str, str]:
         candidate = self.evidence.candidate
         suite = self.evidence.gate_suite
         if (self.request.candidate != candidate or self.request.evidence != self.evidence.refs
@@ -187,14 +190,16 @@ class ReviewSample:
         gates = tuple(ref for ref in self.evidence.refs if ref.kind == "gate")
         if suite:
             validation = _evidence.ValidationRound(candidate, suite.gate_suite_id, required)
-            index = _evidence.index_gate_suite(validation, events, workdir=root)
+            index = _evidence.index_gate_suite(validation, events, workdir=root, _verified_source=_verified_source)
             if gates != index.refs or index.suite != suite or artifacts.keys() & index.artifacts.keys():
                 raise _evidence.SchemaValidationError("Conflicting gate receipts")
             artifacts.update(index.artifacts)
         elif gates:
             raise _evidence.SchemaValidationError("Unexpected gate receipts")
-        else:
+        elif _verified_source is None:
             _evidence.check_gate_candidate(candidate, root)
+        elif not isinstance(_verified_source, str) or not re.fullmatch(r"[0-9a-f]{64}", _verified_source):
+            raise _evidence.SchemaValidationError("Invalid gate source")
         for ref in self.evidence.refs:
             if ref.kind != "gate":
                 digest = hashlib.sha256(artifacts.get(ref.id, "").encode()).hexdigest()

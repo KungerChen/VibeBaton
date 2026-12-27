@@ -479,6 +479,44 @@ os._exit(0)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("must be positive", result.stderr)
 
+    def test_run_module_kills_child_on_base_exception(self) -> None:
+        root = module_tree(self, {"test_ok": PASS})
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]):
+            import run_tests_parallel as runner
+
+        class _InterruptPopen:
+            def __init__(self, *_args, **_kwargs):
+                self.pid = 12345
+                self.returncode = None
+                self.killed = False
+                self.waited = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def communicate(self):
+                raise KeyboardInterrupt()
+
+            def kill(self):
+                self.killed = True
+
+            def wait(self):
+                self.waited += 1
+                return -9
+
+        fake = _InterruptPopen()
+        with (
+            patch.object(runner.subprocess, "Popen", return_value=fake),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            runner.run_module(root, root / "tests" / "test_ok.py", os.environ.copy(), scratch, False)
+        self.assertTrue(fake.killed)
+        self.assertGreaterEqual(fake.waited, 1)
+
     def ran_marker(self, result: subprocess.CompletedProcess[str]) -> Path:
         root = Path(result.args[result.args.index("--root") + 1])
         return root / "tests" / "later.ran"

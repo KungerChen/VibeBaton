@@ -99,7 +99,7 @@ class TestUsageLedgerConcurrencyAndRotation(unittest.TestCase):
                     return orig_open(path_self, *args, **kwargs)
                 finally:
                     backup_checked.set()
-                    rotation_done.wait(timeout=0.15)
+                    rotation_done.wait(timeout=2.0)
             return orig_open(path_self, *args, **kwargs)
 
         def run_writer() -> None:

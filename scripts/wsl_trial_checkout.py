@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from wsl_trial import DISTRO, NO_WINDOW, git
+from wsl_trial import DISTRO, NO_WINDOW, git, wsl_executable
 
 
 def repository(path):
@@ -99,7 +99,7 @@ def check_platforms(linux, native):
         raise RuntimeError("The Windows web integration test needs npm.cmd")
     if linux:
         subprocess.run([
-            "wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec",
+            wsl_executable(), "--distribution", DISTRO, "--cd", "/", "--exec",
             "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8",
             "/usr/bin/python3", "-I", "-B", "-c",
             "import sys, shutil, subprocess\n"

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 GIT_TIMEOUT_SEC = 30.0
+_GIT_CMD_TIMEOUT_SEC = 300.0
 _FULL_SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _VERIFIED_ANCESTRY_MAX = 8192
 _VERIFIED_ANCESTRY_LOCK = threading.Lock()
@@ -183,11 +184,23 @@ def _no_window_options() -> dict[str, int]:
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
+def resolve_git_executable() -> str:
+    """Return a CWD-safe Git executable path on Windows, or ``"git"`` on POSIX."""
+    if os.name != "nt":
+        return "git"
+    from .cli_runner import _which_without_curdir
+
+    resolved = _which_without_curdir("git")
+    if not resolved:
+        raise FileNotFoundError("git executable not found on PATH")
+    return resolved
+
+
 def probe_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
     """Run Git with a bounded wait and return None if it cannot complete."""
     try:
         return subprocess.run(
-            ["git", "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
+            [resolve_git_executable(), "-C", str(repo), *args], shell=False, stdin=subprocess.DEVNULL, capture_output=True,
             env=_sanitized_git_env(), text=True, encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT_SEC,
             check=False, **_no_window_options(),
         )
@@ -213,17 +226,21 @@ def _run_git_bytes(
     env = _sanitized_git_env()
     if index_file is not None:
         env["GIT_INDEX_FILE"] = str(index_file)
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(repo),
-        env=env,
-        capture_output=True,
-        # On Windows, inheriting a pipe another thread is reading can block Git even for ls-files.
-        stdin=subprocess.DEVNULL if input_bytes is None else None,
-        input=input_bytes,
-        check=False,
-        **_no_window_options(),
-    )
+    try:
+        proc = subprocess.run(
+            [resolve_git_executable(), *args],
+            cwd=str(repo),
+            env=env,
+            capture_output=True,
+            # On Windows, inheriting a pipe another thread is reading can block Git even for ls-files.
+            stdin=subprocess.DEVNULL if input_bytes is None else None,
+            input=input_bytes,
+            timeout=_GIT_CMD_TIMEOUT_SEC,
+            check=False,
+            **_no_window_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git {' '.join(args)} timed out after {_GIT_CMD_TIMEOUT_SEC:g}s") from exc
     if check and proc.returncode != 0:
         detail = (
             proc.stderr.decode("utf-8", errors="replace").strip()
@@ -250,18 +267,22 @@ def _run_git(repo: Path, args: list[str], check: bool = True, *, paths: list[str
             )
         except UnicodeDecodeError as exc:
             raise GitError("Git returned a path that cannot be represented as UTF-8") from exc
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(repo),
-        env=_sanitized_git_env(),
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        **_no_window_options(),
-    )
+    try:
+        proc = subprocess.run(
+            [resolve_git_executable(), *args],
+            cwd=str(repo),
+            env=_sanitized_git_env(),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_GIT_CMD_TIMEOUT_SEC,
+            check=False,
+            **_no_window_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git {' '.join(args)} timed out after {_GIT_CMD_TIMEOUT_SEC:g}s") from exc
     if check and proc.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}")
     return proc
@@ -331,23 +352,21 @@ def _repo_relative_posix(repo_resolved: Path, raw_path: str) -> str | None:
 def ensure_runtime_excluded(repo: Path, cfg: BatonConfig) -> bool:
     """Append VibeBaton runtime exclude patterns to the repository's ``info/exclude``.
 
-    Resolves the exclude file with ``rev-parse --git-path info/exclude`` (resolving relative paths
-    against ``repo``, not the process working directory), creates ``info/`` if absent, prefixes patterns
-    with ``rev-parse --show-prefix``, and excludes only VibeBaton runtime directories plus ``db_path*`` and
-    ``worktree_root/`` from ``cfg``. Never excludes ``.baton/baton.toml`` or ``.baton/00_RFC.md``.
+    One ``rev-parse`` confirms the worktree and names the exclude file (relative paths resolve against
+    ``repo``, not the process working directory) and the pattern prefix. Creates ``info/`` if absent and
+    excludes only VibeBaton runtime directories plus ``db_path*`` and ``worktree_root/`` from ``cfg``, never
+    ``.baton/baton.toml`` or ``.baton/00_RFC.md``.
     Skips patterns already present, precedes newly added lines with
     ``# VibeBaton runtime (added automatically)``, and swallows ``OSError`` / ``GitError`` (returning ``False``).
     """
-    if not is_git_repository(repo):
-        return False
     try:
-        exclude_raw = _run_git(repo, ["rev-parse", "--git-path", "info/exclude"]).stdout.strip()
-        if not exclude_raw:
+        query = ["rev-parse", "--is-inside-work-tree", "--git-path", "info/exclude", "--show-prefix"]
+        # Split before stripping: the repository root's prefix is an empty line.
+        fields = [field.strip() for field in _run_git(repo, query).stdout.split("\n")]
+        if len(fields) != 4 or fields[0] != "true" or not fields[1] or fields[3]:
             return False
-        exclude_candidate = Path(exclude_raw)
-        exclude_path = exclude_candidate if exclude_candidate.is_absolute() else (repo / exclude_candidate)
-
-        prefix = _run_git(repo, ["rev-parse", "--show-prefix"]).stdout.strip().replace("\\", "/").lstrip("/")
+        exclude_path = repo / fields[1]
+        prefix = fields[2].replace("\\", "/").lstrip("/")
         if prefix and not prefix.endswith("/"):
             prefix += "/"
 
@@ -363,11 +382,7 @@ def ensure_runtime_excluded(repo: Path, cfg: BatonConfig) -> bool:
         exclude_path.parent.mkdir(parents=True, exist_ok=True)
         existing_text = exclude_path.read_text(encoding="utf-8", errors="replace") if exclude_path.exists() else ""
         existing_lines = {line.strip() for line in existing_text.splitlines()}
-        missing: list[str] = []
-        for pattern in patterns:
-            if pattern not in existing_lines and pattern not in missing:
-                missing.append(pattern)
-
+        missing = [pattern for pattern in dict.fromkeys(patterns) if pattern not in existing_lines]
         if not missing:
             return True
 
@@ -2392,17 +2407,21 @@ def _check_merge_source(repo: Path, candidate: Candidate, source: str) -> None:
 @functools.lru_cache(maxsize=4096)
 def _check_ref_format(ref: str) -> bool:
     """Validate ``ref`` via ``git check-ref-format`` (pure syntax check, repo-independent)."""
-    proc = subprocess.run(
-        ["git", "check-ref-format", ref],
-        env=_sanitized_git_env(),
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-        **_no_window_options(),
-    )
+    try:
+        proc = subprocess.run(
+            [resolve_git_executable(), "check-ref-format", ref],
+            env=_sanitized_git_env(),
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GIT_TIMEOUT_SEC,
+            check=False,
+            **_no_window_options(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GitError(f"git check-ref-format {ref} timed out after {GIT_TIMEOUT_SEC:g}s") from exc
     return proc.returncode == 0
 
 
@@ -2978,7 +2997,13 @@ def delivery_paths(repo: Path, candidate: Candidate) -> tuple[str, ...]:
                                    candidate.base_sha, candidate.candidate_sha, "--"]))
 
 
-def _guard_repair_paths(repo: Path, paths: Iterable[str], tree: str) -> None:
+def _guard_repair_paths(
+    repo: Path,
+    paths: Iterable[str],
+    tree: str,
+    *,
+    _tree_paths: tuple[str, ...] | None = None,
+) -> tuple[str, ...] | None:
     from .review_repair import _path
     from .schemas import SchemaValidationError
 
@@ -3008,10 +3033,18 @@ def _guard_repair_paths(repo: Path, paths: Iterable[str], tree: str) -> None:
                 raise GitError(f"Invalid repair parent: {prefix}")
         if current.is_dir():
             raise GitError(f"Expected repair file: {path}")
+    if not names:
+        return _tree_paths
     # Also compare against unchanged siblings and deleted names on case-sensitive hosts.
-    for tracked in _git_paths(repo, ["ls-tree", "-r", "-t", "--name-only", "-z", tree]):
+    tracked_paths = (
+        _tree_paths
+        if _tree_paths is not None
+        else tuple(_git_paths(repo, ["ls-tree", "-r", "-t", "--name-only", "-z", tree]))
+    )
+    for tracked in tracked_paths:
         if names.get(tracked.casefold(), tracked) != tracked:
             raise GitError(f"Case collision with {tracked}")
+    return tracked_paths
 
 
 def repair_checkout(repo: Path) -> tuple[Path, Path]:
@@ -3036,6 +3069,26 @@ def require_repair_worktree(repo: Path, workdir: Path) -> None:
             or _is_link_or_reparse(workdir / ".git")
             or Path((linked / "gitdir").read_text("utf8").strip()).resolve() != (workdir / ".git").resolve()):
         raise GitError("Expected independent linked repair worktree")
+
+
+def _read_verified_head_tree_fast(repo: Path, expected_tree: str) -> tuple[str, str] | None:
+    if not _FULL_SHA_RE.fullmatch(expected_tree) or _is_link_or_reparse(repo):
+        return None
+    dirs = _resolve_git_dirs_fast(repo)
+    if dirs is None or os.path.lexists(dirs[1] / "reftable"):
+        return None
+    live_head_sha, live_attachment = _read_head_live(dirs[0], dirs[1])
+    if live_head_sha is None or live_attachment is None:
+        return None
+    norm_common = os.path.normcase(str(dirs[1]))
+    with _VERIFIED_ANCESTRY_LOCK:
+        matched = any(
+            c == norm_common and cand == live_head_sha and tree == expected_tree
+            for c, _, cand, tree in _VERIFIED_ANCESTRY
+        )
+    if not matched:
+        return None
+    return expected_tree, live_attachment
 
 
 def _check_sealed_candidate_checkout(repo: Path, candidate: Candidate) -> tuple[str, Path, Path]:
@@ -3182,7 +3235,7 @@ def release_candidate_ref(repo: Path, candidate: Candidate) -> Literal["released
 
 
 def _candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
-                              sealed: set[str]) -> bool:
+                              sealed: set[str], *, tree_by_sha: dict[str, str] | None = None) -> bool:
     ref = "refs/heads/" + branch_name
     if _branch_exists(repo, branch_name) and resolve_ref_sha(repo, ref) not in sealed:
         return False
@@ -3200,9 +3253,14 @@ def _candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
         return False
     try:
         head = resolve_ref_sha(worktree_dir, "HEAD")
-        return (head in sealed and not _repair_dirty(worktree_dir)
-                and _run_git(worktree_dir, ["write-tree"]).stdout.strip()
-                == _run_git(worktree_dir, ["rev-parse", head + "^{tree}"]).stdout.strip())
+        if head not in sealed or _repair_dirty(worktree_dir):
+            return False
+        expected_tree = (
+            tree_by_sha[head]
+            if tree_by_sha and head in tree_by_sha
+            else _run_git(worktree_dir, ["rev-parse", head + "^{tree}"]).stdout.strip()
+        )
+        return _run_git(worktree_dir, ["write-tree"]).stdout.strip() == expected_tree
     except GitError:
         return False  # hidden index entries or modified presets are not provably sealed
 
@@ -3215,23 +3273,27 @@ def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
     Unregistered, redirected, dirty or unsealed content is left for a human takeover.
     """
     sealed = set()
+    tree_by_sha: dict[str, str] = {}
     for candidate in candidates:
         try:
             check_candidate_ref(repo, candidate)
         except CandidateRefError:
             continue
         sealed.add(candidate.candidate_sha)
-    return _candidate_checkout_owned(repo, worktree_dir, branch_name, sealed)
+        tree_by_sha[candidate.candidate_sha] = candidate.tree_sha
+    return _candidate_checkout_owned(repo, worktree_dir, branch_name, sealed, tree_by_sha=tree_by_sha)
 
 
 def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate: Candidate,
                                settings: WorktreeSettings | None = None) -> None:
     """Reattach a verified candidate without resetting a branch or replacing an existing directory."""
     check_candidate_ref(repo, candidate)
+    existed = workdir.exists()
     if (workdir.absolute() != workdir.resolve() or _is_link_or_reparse(workdir)
-            or not _candidate_checkout_owned(repo, workdir, branch, {candidate.candidate_sha})):
+            or not _candidate_checkout_owned(repo, workdir, branch, {candidate.candidate_sha},
+                                             tree_by_sha={candidate.candidate_sha: candidate.tree_sha})):
         raise GitError("Unowned or changed recovery checkout")
-    if not workdir.exists():
+    if not existed:
         # Git keeps a registration after a directory disappears. Remove only this
         # missing, unlocked checkout, preserving the branch and every other worktree.
         for path, *fields in _list_worktree_records(repo)[1:]:
@@ -3246,19 +3308,26 @@ def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate
             _run_git(repo, ["update-ref", "--no-deref", "refs/heads/" + branch, candidate.candidate_sha, ""])
         create_takeover_worktree(repo, workdir, branch, worktree_settings=settings)
     require_repair_worktree(repo, workdir)
-    if check_sealed_candidate(workdir, candidate) != "refs/heads/" + branch:
+    if not existed and check_sealed_candidate(workdir, candidate) != "refs/heads/" + branch:
         raise GitError("Unexpected recovery checkout branch")
 
 
-def validate_repair_paths(repo: Path, scope: RepairScope) -> None:
-    """Pre-dispatch physical checks supplement the pure RepairScope contract."""
+def _validate_repair_paths(repo: Path, scope: RepairScope) -> tuple[str, ...] | None:
     before = scope.baseline.candidate
-    _guard_repair_paths(repo, scope.allowed_files, _repair_tree(repo, before))
-    _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, "HEAD"])
+    tree = _repair_tree(repo, before)
+    tree_paths = _guard_repair_paths(repo, scope.allowed_files, tree)
+    if resolve_ref_sha(repo, "HEAD") != before.candidate_sha:
+        _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, "HEAD"])
     if not scope.outer.allowed_paths or before.node.node_kind == "milestone":
         delivered = set(delivery_paths(repo, before))
         if not set(scope.outer.delivery_files) <= delivered:
             raise GitError("Unverified delivery fallback")
+    return tree_paths
+
+
+def validate_repair_paths(repo: Path, scope: RepairScope) -> None:
+    """Pre-dispatch physical checks supplement the pure RepairScope contract."""
+    _validate_repair_paths(repo, scope)
 
 
 def repair_source(repo: Path, tree: str, path: str) -> str:
@@ -3368,14 +3437,30 @@ def _repair_dirty(repo: Path) -> list[str]:
 
 
 def _repair_whitelist(repo: Path, before: Candidate) -> None:
-    # Run the existing physical guard. OuterScope.permits handles the union of
-    # plan globs and exact grants, which cannot be passed as a list of globs.
-    guard = check_path_whitelist(repo, [], base_ref=before.candidate_sha)
-    if not guard.ok:
-        raise GitError(f"Unsafe repair changes: {guard.violations}")
+    # Physical guard equivalent to check_path_whitelist(repo, [], base_ref=before.candidate_sha):
+    # reject escaping links and modified preset copies; OuterScope.permits checks allowed paths,
+    # and _repair_files rejects any non-regular-file Git modes (including 120000 symlinks).
+    mounted_dirs, unmodified_copies, modified_copies = _inspect_worktree_presets(repo)
+    unmodified_keys = _preset_keys(unmodified_copies)
+    violations = sorted(
+        f for f in (_scan_worktree_link_escapes(repo, mounted_dirs=mounted_dirs) | modified_copies)
+        if f and not _is_ephemeral_artifact(f)
+        and not _is_preset_shared_path(f, mounted_dirs)
+        and _preset_key(f) not in unmodified_keys
+    )
+    if violations:
+        raise GitError(f"Unsafe repair changes: {violations}")
 
 
-def collect_repair_delta(repo: Path, baseline: RepairBaseline, candidate: Candidate) -> DeltaManifest:
+def collect_repair_delta(
+    repo: Path,
+    baseline: RepairBaseline,
+    candidate: Candidate,
+    *,
+    _verified_files: tuple[FileDelta, ...] | None = None,
+    _before_ancestry_ok: bool = False,
+    _tree_paths: tuple[str, ...] | None = None,
+) -> DeltaManifest:
     """Re-read the sealed round. Binary patches are retained but never auto-approved."""
     from .review_repair import DeltaManifest
 
@@ -3384,9 +3469,14 @@ def collect_repair_delta(repo: Path, baseline: RepairBaseline, candidate: Candid
             or candidate.candidate_id == before.candidate_id or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
         raise GitError("Stale repair candidate")
     start, end = _repair_tree(repo, before), _repair_tree(repo, candidate)
-    _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, candidate.candidate_sha])
-    files = _repair_files(repo, start, end, sources=True)
-    _guard_repair_paths(repo, (p for f in files for p in f.paths), start)
+    if (
+        not _before_ancestry_ok
+        and before.candidate_sha != candidate.base_sha
+        and before.candidate_sha != candidate.candidate_sha
+    ):
+        _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, candidate.candidate_sha])
+    files = _verified_files if _verified_files is not None else _repair_files(repo, start, end, sources=True)
+    _guard_repair_paths(repo, (p for f in files for p in f.paths), start, _tree_paths=_tree_paths)
     _repair_whitelist(repo, before)
     if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != end
             or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
@@ -3446,20 +3536,25 @@ def commit_repair_changes(repo: Path, message: str, scope: RepairScope, receipt:
     from .review_repair import DeltaManifest, check_repair_delta
 
     before = scope.baseline.candidate
-    validate_repair_paths(repo, scope)
+    before_tree_paths = _validate_repair_paths(repo, scope)
     head = resolve_ref_sha(repo, "HEAD")
-    _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, head])
+    if head != before.candidate_sha:
+        _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, head])
     _repair_whitelist(repo, before)
     index = _run_git(repo, ["write-tree"]).stdout.strip()
     dirty = _repair_dirty(repo)
-    _guard_repair_paths(repo, dirty, before.tree_sha)
+    before_tree_paths = _guard_repair_paths(repo, dirty, before.tree_sha, _tree_paths=before_tree_paths)
     if set(dirty) - set(scope.allowed_files):
         raise GitError(f"Unauthorized repair working paths: {dirty}")
     tree = _preview_repair_tree(repo, index, dirty)
     # A staged reversal or a restored worktree must not conceal a worker commit.
-    commits = _run_git(repo, ["rev-list", f"{before.candidate_sha}..{head}"]).stdout.splitlines()
+    commits = (
+        _run_git(repo, ["rev-list", f"{before.candidate_sha}..{head}"]).stdout.splitlines()
+        if head != before.candidate_sha
+        else []
+    )
     for layer in dict.fromkeys([*commits, index]):
-        if layer == tree:
+        if layer in (tree, before.tree_sha):
             continue
         for f in _repair_files(repo, before.tree_sha, layer):
             owners = set(scope.issue_ids)
@@ -3483,15 +3578,36 @@ def commit_repair_changes(repo: Path, message: str, scope: RepairScope, receipt:
         if (_run_git(repo, ["write-tree"]).stdout.strip() != tree or _repair_dirty(repo)
                 or resolve_ref_sha(repo, "HEAD") != head):
             raise GitError("Repair tree changed before commit")
-    if _run_git(repo, ["rev-parse", head + "^{tree}"]).stdout.strip() != tree:
+    head_tree = (
+        before.tree_sha
+        if head == before.candidate_sha
+        else _run_git(repo, ["rev-parse", head + "^{tree}"]).stdout.strip()
+    )
+    if head_tree != tree:
         _run_git(repo, ["commit", "-m", message])
-        committed = resolve_ref_sha(repo, "HEAD")
-        if _run_git(repo, ["rev-parse", committed + "^"]).stdout.strip() != head:
+        commit_lines = _run_git(repo, ["rev-parse", "HEAD^{commit}", "HEAD^", "HEAD^{tree}"]).stdout.splitlines()
+        if len(commit_lines) != 3:
+            raise GitError("Could not verify repair commit")
+        committed, parent, committed_tree = (line.strip() for line in commit_lines)
+        if parent != head:
             raise GitError("Repair parent changed during commit")
+        if committed_tree != tree:
+            raise GitError("Repair candidate tree mismatch")
     else:
         committed = head
+    common = _resolve_common_dir_fast(repo)
+    if common is not None:
+        _record_verified_commit(common, committed)
+        _record_verified_ancestry(common, before.base_sha, committed, tree)
     candidate = replace(preview, candidate_sha=committed)
-    result = collect_repair_delta(repo, scope.baseline, candidate)
+    result = collect_repair_delta(
+        repo,
+        scope.baseline,
+        candidate,
+        _verified_files=files,
+        _before_ancestry_ok=True,
+        _tree_paths=before_tree_paths,
+    )
     check = check_repair_delta(scope, result, receipt)
     if result.files != files or not check.ok:
         raise GitError(f"Repair evidence changed during commit: {check.violations}")
