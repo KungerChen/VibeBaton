@@ -619,6 +619,18 @@ def _correct_lineup_store(path: Path, catalog: Sequence[Any], *, persist: bool =
     return {**next_store, "corrections": corrections}
 
 
+def _replace_file_with_retry(src: Path, dst: Path, timeout: float = 0.25) -> None:
+    deadline = monotonic() + timeout
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 def _write_lineup_store(path: Path, data: Mapping[str, Any]) -> None:
     temp_file = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temp_path = Path(temp_file.name)
@@ -628,9 +640,10 @@ def _write_lineup_store(path: Path, data: Mapping[str, Any]) -> None:
             temp_file.write("\n")
             temp_file.flush()
             os.fsync(temp_file.fileno())
-        os.replace(temp_path, path)
+        _replace_file_with_retry(temp_path, path)
     finally:
-        temp_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            temp_path.unlink(missing_ok=True)
 
 
 def _expected_lineup_time(payload: Mapping[str, Any]) -> float | None:
@@ -769,9 +782,10 @@ def _record_dismissed_alert(path: Path, fingerprint: str, limit: int = _MAX_DISM
                 temp_file.write("\n")
                 temp_file.flush()
                 os.fsync(temp_file.fileno())
-            os.replace(temp_path, path)
+            _replace_file_with_retry(temp_path, path)
         finally:
-            temp_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                temp_path.unlink(missing_ok=True)
         return items
 
 
@@ -883,9 +897,10 @@ def _record_briefing_seen(
                 temp_file.write("\n")
                 temp_file.flush()
                 os.fsync(temp_file.fileno())
-            os.replace(temp_path, path)
+            _replace_file_with_retry(temp_path, path)
         finally:
-            temp_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                temp_path.unlink(missing_ok=True)
         return entry
 
 
@@ -2107,6 +2122,7 @@ def _pick_workspace_directory(initial_dir: Path, title: str = "Choose Project Fo
             return chosen.strip() or None
         except Exception:
             ps_script = (
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
                 "$dlg.Description = $env:VIBEBATON_DIALOG_TITLE; "
@@ -2120,7 +2136,7 @@ def _pick_workspace_directory(initial_dir: Path, title: str = "Choose Project Fo
                 ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
                 env={**os.environ, "VIBEBATON_INITIAL_DIR": start, "VIBEBATON_DIALOG_TITLE": title},
                 capture_output=True,
-                text=True,
+                text=True, encoding="utf-8", errors="replace",
                 timeout=180,
                 check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # the dialog shows; its console does not
@@ -2135,14 +2151,14 @@ def _pick_workspace_directory(initial_dir: Path, title: str = "Choose Project Fo
             'POSIX path of (choose folder with prompt "Choose Project Folder" default location POSIX file (item 1 of argv))\n'
             'end run'
         )
-        proc = subprocess.run(["osascript", "-e", script, start], capture_output=True, text=True, timeout=180, check=False)
+        proc = subprocess.run(["osascript", "-e", script, start], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, check=False)
         return proc.stdout.strip() or None if proc.returncode == 0 else None
     for cmd in (
         ["zenity", "--file-selection", "--directory", f"--filename={start}/"],
         ["kdialog", "--getexistingdirectory", start],
     ):
         if shutil.which(cmd[0]):
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, check=False)
             return proc.stdout.strip() or None if proc.returncode == 0 else None
     raise RuntimeError("No native folder picker dialog is available on this host")
 
@@ -2561,10 +2577,11 @@ def _replace_config_file(path: Path, contents: bytes) -> None:
             temporary.write(contents)
         if os.name != "nt" and path.exists():
             shutil.copymode(path, temporary_path)
-        temporary_path.replace(path)
+        _replace_file_with_retry(temporary_path, path)
     finally:
         if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
 
 
 class _TomlEditFailure(Exception):
@@ -8012,14 +8029,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             overrides = lineup["model_overrides"] if managed else unmanaged_overrides
             directory = repo / ".baton" / "ui_rfcs"
             directory.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md", dir=directory,
-                                             delete=False) as temp:
-                temporary = Path(temp.name)
-                temp.write(combined_rfc)
             child = f"run-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}"
             revisions = repo / ".baton" / "runs" / child / "revisions.md"
             made_directory = False
+            temporary: Path | None = None
             try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".md", dir=directory,
+                                                 delete=False) as temp:
+                    temporary = Path(temp.name)
+                    temp.write(combined_rfc)
                 revisions.parent.mkdir(parents=True, exist_ok=False)
                 made_directory = True
                 revisions.write_text(f"## Revision request\n\n{revision_text.strip()}\n", encoding="utf-8")
@@ -8032,13 +8050,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             except BaseException:
                 if made_directory:
                     revisions.unlink(missing_ok=True)
-                    try:
+                    with suppress(OSError):
                         revisions.parent.rmdir()
-                    except OSError:
-                        pass
                 raise
             finally:
-                temporary.unlink(missing_ok=True)
+                if temporary is not None:
+                    with suppress(OSError):
+                        temporary.unlink(missing_ok=True)
             store.log_event(run_id, "revision_requested", actor="human", message=note,
                             payload={"revision_run_id": child})
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:

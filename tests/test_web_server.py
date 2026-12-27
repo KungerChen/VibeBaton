@@ -1869,5 +1869,118 @@ class TestRunApi(WebServerTestCase):
             self.server.shutdown()
 
 
+class WindowsAndTempFileSafetyTests(unittest.TestCase):
+    def test_pick_workspace_directory_windows_utf8_fallback(self) -> None:
+        import subprocess
+        import sys
+        from vibebaton import web_server
+
+        captured: dict[str, Any] = {}
+        expected = "D:\\项目\\测试"
+
+        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            captured["cmd"] = cmd
+            captured["kwargs"] = kwargs
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{expected}\r\n", stderr="")
+
+        with (
+            patch.object(web_server.sys, "platform", "win32"),
+            patch.dict(sys.modules, {"tkinter": None}),
+            patch.object(web_server.subprocess, "run", side_effect=fake_run),
+        ):
+            picked = web_server._pick_workspace_directory(None)
+
+        self.assertEqual(picked, expected)
+        self.assertIn("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;", captured["cmd"][-1])
+        self.assertEqual(captured["kwargs"].get("encoding"), "utf-8")
+        self.assertEqual(captured["kwargs"].get("errors"), "replace")
+
+    def test_replace_config_file_retries_transient_winerror_32(self) -> None:
+        from vibebaton import web_server
+
+        real_replace = os.replace
+        calls = 0
+
+        def flaky_replace(src: Any, dst: Any) -> None:
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                exc = PermissionError("The process cannot access the file because it is being used by another process")
+                exc.winerror = 32
+                raise exc
+            real_replace(src, dst)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = root / "baton.toml"
+            target.write_bytes(b"old = 1\n")
+            with (
+                patch.object(web_server.os, "replace", side_effect=flaky_replace),
+                patch.object(web_server.time, "sleep", return_value=None),
+            ):
+                web_server._replace_config_file(target, b"new = 2\n")
+
+            self.assertEqual(calls, 3)
+            self.assertEqual(target.read_bytes(), b"new = 2\n")
+            self.assertEqual(list(root.iterdir()), [target])
+
+    def test_request_changes_unlinks_temp_rfc_when_write_fails(self) -> None:
+        from vibebaton import web_server
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            rfc = repo / "rfc.md"
+            rfc.write_text("# RFC\n", encoding="utf-8")
+
+            handler = object.__new__(_CanvasRequestHandler)
+            store = Mock()
+            store._connect.return_value = contextmanager(lambda: (yield Mock()))()
+            store.unattended_snapshot.return_value = None
+            handler.server = Mock(repo_path=repo, store=store)
+            handler._lineage_chain = Mock(return_value=([], None))
+            handler._launch_choices = Mock(return_value={})
+            handler._run_selection = Mock(return_value=({"model_overrides": {}}, True, "starter_2tier", None))
+            handler._preflight = Mock(return_value=(None, []))
+
+            created: list[Path] = []
+            real_ntf = tempfile.NamedTemporaryFile
+
+            class _FailingWriteTempFile:
+                def __init__(self, inner: Any) -> None:
+                    self._inner = inner
+                    self.name = inner.name
+                    created.append(Path(inner.name))
+
+                def __enter__(self) -> "_FailingWriteTempFile":
+                    self._inner.__enter__()
+                    return self
+
+                def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+                    return bool(self._inner.__exit__(exc_type, exc, tb))
+
+                def write(self, data: str) -> int:
+                    raise OSError("disk full")
+
+            def failing_ntf(*args: Any, **kwargs: Any) -> _FailingWriteTempFile:
+                return _FailingWriteTempFile(real_ntf(*args, **kwargs))
+
+            run = {
+                "id": "run-20261227-000001",
+                "status": RunStatus.COMPLETED.value,
+                "result_sha": "abc1234",
+                "rfc_path": str(rfc),
+                "mode": "guided",
+                "model_overrides_json": "{}",
+            }
+            with patch.object(web_server.tempfile, "NamedTemporaryFile", side_effect=failing_ntf):
+                with self.assertRaises(web_server._LineageError) as ctx:
+                    handler._request_changes(run, "Please adjust error handling")
+
+            self.assertEqual(ctx.exception.code, "REVISION_FAILED")
+            self.assertEqual(len(created), 1)
+            self.assertFalse(created[0].exists())
+            self.assertEqual(list((repo / ".baton" / "ui_rfcs").glob("*.md")), [])
+
+
 if __name__ == "__main__":
     unittest.main()
