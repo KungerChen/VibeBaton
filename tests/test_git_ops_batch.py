@@ -292,13 +292,13 @@ class TestGitOpsBatch(unittest.TestCase):
         self.assertEqual(len(rev_parse_calls), 1, rev_parse_calls)
         self.assertFalse(any(c and c[0] == "diff" for c in calls), calls)
 
-        # check_gate_candidate should not run an extra repair_checkout rev-parse or repeat merge-base.
+        # check_gate_candidate hits live-HEAD + _VERIFIED_ANCESTRY fast-path (0 rev-parse, 0 merge-base).
         calls.clear()
         with patch.object(git_ops, "_run_git", side_effect=spy):
             digest = evidence.check_gate_candidate(cand, self.repo)
         self.assertEqual(len(digest), 64)
         gate_rev_parse = [c for c in calls if c and c[0] == "rev-parse"]
-        self.assertEqual(len(gate_rev_parse), 1, gate_rev_parse)
+        self.assertEqual(len(gate_rev_parse), 0, gate_rev_parse)
         self.assertFalse(any(c and c[0] == "merge-base" for c in calls), calls)
 
         # Detached HEAD at candidate SHA returns "HEAD".
@@ -613,9 +613,8 @@ class TestGitOpsBatch(unittest.TestCase):
 
         with patch.object(git_ops, "_run_git", side_effect=spy):
             self.assertEqual(git_ops.check_candidate_ref(self.repo, cand), ref)
-        # seal_candidate_ref already cached ancestry; only show runs on warm cache.
-        self.assertEqual(len(calls), 1, calls)
-        self.assertEqual(calls[0][:3], ["show", "-s", "--format=%H%n%T"])
+        # seal_candidate_ref already cached ancestry; live ref matches with 0 git calls on warm cache.
+        self.assertEqual(calls, [])
 
         # Cold ancestry cache runs show + merge-base, then caches for subsequent calls.
         with git_ops._VERIFIED_ANCESTRY_LOCK:
