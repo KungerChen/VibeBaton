@@ -9306,3 +9306,11 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`85141bd1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时 **78.0s**，回执 `85141bd10e8f-cc53e55d72f8`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+## 20261226-223301-studio-entry-release
+
+- 2026-12-26 22:33 PST。用户要求持续优化并行处理，优先消除打开新项目的等待。ux/studio-ready-1226 依次合入主线 95e9007e、30f79f84 和文档 2582b077，对应 17745b82、8594283a、33144c59。保持跨窗口工作区切换、防止旧会话覆盖及 Windows 启动器与 Git 检查。未向 main 合并或推送。需要回退本轮合流可在独立工作树从 effacb42 重建。此处和下文未注明路径的观察、截图、临时实验均在 D:\Projects\VibeBaton-ux-evidence-1226。
+- sync49-front.log 前端 579 项、sync49-types.log 类型检查、sync49-py.log WSL2 定向 105 项通过。ready49-web.log 构建登记，setup-verify-ready49.json 真实 Chrome 与隔离项目 10 组通过。launch-probe-ready49.json、launch-probe-ready50.json 两次从独立版调用实际启动器，临时本机 Git 项目、独立端口和配置，启动身份、首页、11 项资源及同一构建摘要 8bfc8e53 均核对。launch-profile-ready50native.json 记录后一次静默服务启动的另一份实测，7.32 秒，到服务就绪为止，未计可见窗口。工作区中选择其他文件夹不会切换运行程序根。保留用户服务与全局设置。
+- 8594283a 为合流后的代码版本，sync50-fe.log 前端 257 文件 4589 项通过。统一独立全量入口 --standalone 见 sync50-alone.log，WSL2 与 Windows 合计 5396 项，5389 通过、7 跳过，耗时 77.249 秒。跳过为真实运行库、4 项 effort 条件及 2 项 Docker。报告 .git/vibebaton-regression/wsl-runs/8594283a26f8-61110c613534/report.json，SHA256 ef407dde6b70937992ba1d5dbc7f21e6afa4916434e74973ef567abc11ebec6f。最初本地核对误以为所有 not_executed 都为空，按工具结果区分 skipped 后核对报告与 11 个附属文件，未改回执或重跑替代。仅用于整合验证，不替代里程碑签收。位置生成检查通过。33144c59 只合并经验与日志，经验索引核对 132 条，相对 2582b077 生产 −198、测试 +149、合计 −49。
+- 19 号首次执行器中断，保留 hold19-initial.patch 仅用于临时独立检查。临时构建的 322 项定向、setup-interactions-held19.json 13 组和 setup-verify-held19.json 10 组通过。首次类型检查因取档未含 tests/fixtures 失败，补齐同版本输入后的 hold19-types-all-inputs.log 通过。净增 5 行、晚到保存可关闭手开面板，以及首次资料失败的恢复均需再核对，未并入正式版。19、25 由运行器按额度等待。21 的备用评审未产出可用结论，已在该节点选原独立评审提供方，21 与 24 待重试原评审，不变更验收要求。
+- 子代理隔离实测确认初始工作区资料失败后两种重试失效、手输路径会被迟到的响应覆盖、模型目录乱序会倒退及“检查最新模型”未发请求。wait-lab-note19、wait-lab-note31 为临时对照，合计 57 组含同名 A→B→A 和两版重复场景。scan-lineup-guided-run1.json 保留原版失败证据。31 号等独立树已备好规范。早写需求、缩小首屏读取等试验仅在临时目录推进，未代替自举、评审或用户验收。
