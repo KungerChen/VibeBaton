@@ -98,6 +98,10 @@ class LessonSearchTests(unittest.TestCase):
             self.assertIn("新标题", out)
             self.assertIn("临时", err)
             self.assertEqual(self.index.read_text(encoding="utf-8"), corrupt)
+        with patch.object(lessons.json, "loads", side_effect=RecursionError("too deep")):
+            out, err = self.cli("--id", "UI-001")
+        self.assertIn("新标题", out)
+        self.assertIn("临时", err)
 
     def test_invalid_lessons_cannot_replace_valid_index(self):
         self.cli("--build")

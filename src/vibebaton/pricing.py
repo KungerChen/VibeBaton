@@ -512,7 +512,8 @@ def estimate_assistant_cost(
 
 
 def _fetch_pricing(url: str, timeout_sec: float) -> bytes:
-    parts = urllib.parse.urlsplit(url.strip())
+    url = url.strip()
+    parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("Pricing source_url must be an HTTP(S) URL.")
     if urllib.request.urlopen is _STDLIB_URLOPEN:

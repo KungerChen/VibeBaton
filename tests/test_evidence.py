@@ -361,6 +361,11 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(evidence.summarize_output_text('{"summary": "Built JSON summary extractor"}'),
                          "Built JSON summary extractor")
         self.assertTrue(evidence.summarize_output_text("x" * 600, max_chars=20).endswith("..."))
+        from unittest.mock import patch
+        with patch.object(evidence.json, "loads", side_effect=RecursionError("too deep")):
+            self.assertEqual(evidence.summarize_output_text('{"summary": "x"}'), '{"summary": "x"}')
+            self.assertEqual(evidence._payload({"payload_json": '{"a":1}'}), {})
+            self.assertEqual(evidence._task_dependencies({"spec_json": '{"depends_on":["T1"]}'}), [])
 
 
 class RecordGateReceiptsCheckoutReuseTests(unittest.TestCase):
