@@ -445,3 +445,118 @@ class MilestoneRecoveryTests(unittest.IsolatedAsyncioTestCase, _ServerCase):
 
         await self._assert_run_pending_aborts_on_concurrent_control(archive_run)
         self.assertIsNotNone(self.store.get_run("run")["archived_at"])
+
+    async def test_failed_post_commit_verification_is_not_offered_as_ready_handoff(self):
+        self._prepare_pending_recovery()
+        self.start_server(self.repo)
+        self.server.store = self.store
+        self.server.loader = self.engine.config_loader
+        self.enterContext(patch.object(self.server.loader, "reload", return_value=self.cfg))
+        spawn = self.server.daemon_spawner = Mock(return_value=4242)
+
+        def partial_fix(*args, **kwargs):
+            path = Path(kwargs["workdir"]) / TEST
+            # Fixes only runtime.db isolation; version check still fails post-commit _check.
+            path.write_text(OLD.replace("connect('runtime.db')", "connect(':memory:')"))
+            return CLIResult("ok", 0, json.dumps(dict(candidate_id="C17", repairs=[dict(
+                id="B001", action="as_suggested", files=[TEST], reason="Partial fix",
+                verification=COMMAND)])), "", 0, [])
+
+        self.case.cli.side_effect = partial_fix
+        self.assertEqual(await self.engine.execute_run("run"), RunStatus.FAILED)
+        info = handoff.inspect_handoff(*self.args)
+        self.assertTrue(info and info["can_return"], info)
+        workspace = dict(path=str(self.repo), generation=1)
+        url = "/api/runs/run/recovery"
+        query = urlencode({"expected_workspace": json.dumps(workspace)})
+        code, plan = self.request("GET", url + "?" + query)
+        self.assertEqual(code, 200, plan)
+        self.assertEqual((plan["state"], plan["action"], plan["can_execute"]), ("blocked", "manual", False))
+        self.assertEqual(self.request("POST", url, dict(expected_workspace=workspace, plan_id=plan["plan_id"]))[0], 409)
+        spawn.assert_not_called()
+
+    async def test_rejected_unfinished_write_resume_reopens_without_recovery_conflict(self):
+        self._prepare_pending_recovery()
+
+        def limited(*args, **kwargs):
+            (Path(kwargs["workdir"]) / TEST).write_text("half written")
+            return CLIResult("rate_limited", 1, "", "usage limit reached", 0, [], retry_after_sec=90_000)
+
+        self.case.cli.side_effect = limited
+        self.assertEqual(await self.engine.execute_run("run"), RunStatus.WAITING_HUMAN)
+        decision, = self.store.list_open_decisions("run")
+        self.store.resolve_decision("run", "reject", decision_id=decision["decision_id"])
+        self.assertEqual(self.store.get_run("run")["status"], RunStatus.PAUSED)
+        self.store.resume_run("run")
+        self.assertEqual(await self.engine.execute_run("run"), RunStatus.WAITING_HUMAN)
+        self.assertFalse(self.case.events("run_exception"))
+        reopened, = self.store.list_open_decisions("run")
+        self.assertNotEqual(reopened["decision_id"], decision["decision_id"])
+        self.assertEqual(reopened["milestone_id"], "M1")
+
+    async def test_unattended_auth_expired_in_recovery_leaves_takeover_and_resumes_cleanly(self):
+        from dataclasses import replace as dc_replace
+        from vibebaton import unattended
+
+        marker = unattended.launch_snapshot(
+            dc_replace(self.cfg, unattended=dc_replace(self.cfg.unattended, enabled=True))
+        )
+        with self.store._write_transaction() as conn:
+            self.store._log_event_in_conn(conn, "run", unattended.SNAPSHOT_EVENT, payload=marker.to_dict())
+        self._prepare_pending_recovery()
+        roots = []
+
+        def auth_expired(*args, **kwargs):
+            roots.append(Path(kwargs["workdir"]))
+            return CLIResult("auth_failed", 1, "", "token expired", 0, [])
+
+        self.case.cli.side_effect = auth_expired
+        self.assertEqual(await self.engine.execute_run("run"), RunStatus.WAITING_HUMAN)
+        self.assertEqual(len(roots), 1)
+        self.assertFalse(roots[0].exists())
+        decision, = self.store.list_open_decisions("run")
+        self.assertEqual(decision["milestone_id"], "M1")
+        self.assertEqual(self.case.events("milestone_recovery_deferred")[-1]["reason"], "auth_expired")
+
+        self.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        self.assertEqual(await self.engine.execute_run("run"), RunStatus.WAITING_HUMAN)
+        self.assertFalse(self.case.events("run_exception"))
+        self.assertEqual(self.store.get_run("run")["status"], RunStatus.WAITING_HUMAN)
+
+    def test_fail_running_milestones_transitions_stranded_waiting_human_only(self):
+        def clone(name):
+            copy = StateStore(self.repo / f"{name}.sqlite")
+            with self.store._connect() as src, copy._connect() as dst:
+                src.backup(dst)
+            return copy
+
+        def m1_status(store):
+            return next(m for m in store.get_milestones("run") if m["id"] == "M1")["status"]
+
+        # 1. WAITING_HUMAN with 0 open decisions and no merge_intent -> transitions to FAILED.
+        stranded = clone("stranded")
+        stranded.update_milestone("run", "M1", TaskStatus.WAITING_HUMAN)
+        stranded.update_run_status("run", RunStatus.FAILED)
+        self.assertEqual(m1_status(stranded), TaskStatus.FAILED)
+
+        # 2. WAITING_HUMAN with an open decision -> preserved as WAITING_HUMAN.
+        with_decision = clone("with-decision")
+        with_decision.open_decision("run", "general", "M1", None, self.state.candidate.candidate_sha,
+                                    prompt="still waiting")
+        self.assertEqual(m1_status(with_decision), TaskStatus.WAITING_HUMAN)
+        with_decision.update_run_status("run", RunStatus.FAILED)
+        self.assertEqual(m1_status(with_decision), TaskStatus.WAITING_HUMAN)
+
+        # 3. WAITING_HUMAN with 0 open decisions but with merge_intent -> preserved as WAITING_HUMAN.
+        from dataclasses import asdict, replace as dc_replace
+        with_merge = clone("with-merge")
+        with_merge.update_milestone("run", "M1", TaskStatus.WAITING_HUMAN)
+        intent = rr.MergeIntent(rr.MergePath.DELIVERY, self.state.candidate, "ms",
+                                self.state.candidate.candidate_sha, "dev", self.start, self.state.candidate.tree_sha)
+        with with_merge._write_transaction() as conn:
+            conn.execute(
+                "UPDATE review_repair_state SET state_json=? WHERE run_id='run' AND node_kind='milestone' AND target_id='M1'",
+                (json.dumps(asdict(dc_replace(self.state, merge_intent=intent))),),
+            )
+        with_merge.update_run_status("run", RunStatus.FAILED)
+        self.assertEqual(m1_status(with_merge), TaskStatus.WAITING_HUMAN)

@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 ACCEPTED = "milestone_recovery_accepted"
 STARTED = "milestone_recovery_started"
+DEFERRED = "milestone_recovery_deferred"
 
 
 class Admission(TypedDict):
@@ -33,8 +34,8 @@ class Admission(TypedDict):
 
 
 def pending_event(events: list[dict]) -> dict | None:
-    event = next((e for e in reversed(events) if e["kind"] in (ACCEPTED, STARTED, "failure_retried")), None)
-    return event if event and event["kind"] != "failure_retried" else None
+    event = next((e for e in reversed(events) if e["kind"] in (ACCEPTED, STARTED, DEFERRED, "failure_retried")), None)
+    return event if event and event["kind"] in (ACCEPTED, STARTED) else None
 
 
 def _digest(*values) -> str:
@@ -192,7 +193,7 @@ def execute(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, plan_i
 
 async def run_pending(engine: OrchestrationEngine, run_id: str) -> None:
     """在 _execute_run_claimed 取得运行锁后、清理接管目录前调用，异常沿用原引擎暂停和失败路径。"""
-    from .engine import _RepairersLimited
+    from .engine import _ProviderAuthExpired, _RepairersLimited
     from .engine_repair import _ReviewWaiting
 
     store = engine.store
@@ -221,6 +222,15 @@ async def run_pending(engine: OrchestrationEngine, run_id: str) -> None:
             run_id, mid, str(exc).removesuffix("未写完的修改留在原目录。"),
             candidate_sha=state.candidate.candidate_sha, reason="unfinished_write")
         _leave_takeover(engine, run_id, mid, job)
+        store.log_event(run_id, DEFERRED, milestone_id=mid,
+                        payload=dict(plan_id=job["plan_id"], reason="unfinished_write"))
+        raise _ReviewWaiting from exc
+    except _ProviderAuthExpired as exc:
+        await engine._request_auth_decision(
+            run_id, exc, milestone_id=mid, candidate_sha=state.candidate.candidate_sha)
+        _leave_takeover(engine, run_id, mid, job)
+        store.log_event(run_id, DEFERRED, milestone_id=mid,
+                        payload=dict(plan_id=job["plan_id"], reason="auth_expired"))
         raise _ReviewWaiting from exc
 
 
