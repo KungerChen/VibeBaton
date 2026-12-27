@@ -290,28 +290,6 @@ describe('useGuidedSession', () => {
     expect(save).toHaveBeenLastCalledWith({ active_stage: 'blueprint' }, workspace, 5);
   });
 
-  function conflictSession(revision: number, message: string) {
-    const loaded = { ...initialSession(), revision, workspace: { path: '/repo', generation: 1 } };
-    const conflict = new ApiError(409, message, { code: 'SESSION_CONFLICT' });
-    const save = vi.fn().mockRejectedValueOnce(conflict);
-    return { api: sessionApi(loaded, save), conflict, save };
-  }
-
-  test('enters conflict mode on 409 SESSION_CONFLICT without overwriting server or dropping local draft', async () => {
-    const { api, conflict, save } = conflictSession(4, 'Session updated elsewhere');
-    await mountSession(api);
-
-    await saveAndFlush({ brainstorm: { guided_pasted_rfc: '# Local unsent draft' } },
-      () => expect(state.flush()).rejects.toBe(conflict));
-    expect(state.sessionConflict).toBe(true);
-    expect(state.canSave).toBe(false);
-    expect(state.error).toBeNull();
-    // Local draft stays visible for the user to copy and is never resent to the server.
-    expect(state.session?.brainstorm.guided_pasted_rfc).toBe('# Local unsent draft');
-    await act(async () => { await state.flush(); });
-    expect(save).toHaveBeenCalledTimes(1);
-  });
-
   const pending = JSON.stringify({ launch_request_id: 'key-a', rfc_markdown: '# Draft A', mode: 'overnight',
     lineup: initialSession().workflow.lineup });
   const freeze = {
@@ -319,16 +297,28 @@ describe('useGuidedSession', () => {
     workflow: { launch_request_id: 'key-a', guided_pending_launch: pending },
   };
 
-  test('maps 409 SESSION_CONFLICT during atomic launch freeze to PendingLaunchConflict without retrying', async () => {
-    const { api, save } = conflictSession(2, 'Another window prepared a launch');
+  test.each([
+    ['local draft', 4, 'Session updated elsewhere'],
+    ['atomic launch freeze', 2, 'Another window prepared a launch'],
+  ] as const)('409 SESSION_CONFLICT protects the %s without retrying', async (source, revision, message) => {
+    const conflict = new ApiError(409, message, { code: 'SESSION_CONFLICT' });
+    const sourceSession = { ...initialSession(), revision, workspace: { path: '/repo', generation: 1 } };
+    const api = sessionApi(sourceSession, vi.fn().mockRejectedValueOnce(conflict));
     await mountSession(api);
-
-    await saveAndFlush(freeze, () => expect(state.flush()).rejects.toBeInstanceOf(PendingLaunchConflict));
+    if (source === 'atomic launch freeze') {
+      await saveAndFlush(freeze, () => expect(state.flush()).rejects.toBeInstanceOf(PendingLaunchConflict));
+      expect(state.needsLaunchCheck).toBe(false);
+      expect(api.getGuidedSession).toHaveBeenCalledTimes(1);
+    } else {
+      const draft = '# Local unsent draft';
+      await saveAndFlush({ brainstorm: { guided_pasted_rfc: draft } }, () => expect(state.flush()).rejects.toBe(conflict));
+      expect(state.error).toBeNull();
+      expect(state.session?.brainstorm.guided_pasted_rfc).toBe(draft);
+      await act(async () => { await state.flush(); });
+    }
     expect(state.sessionConflict).toBe(true);
     expect(state.canSave).toBe(false);
-    expect(state.needsLaunchCheck).toBe(false);
-    expect(api.getGuidedSession).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledTimes(1);
+    expect(api.saveGuidedSession).toHaveBeenCalledTimes(1);
   });
 
   test('rechecks uncertain atomic launch freeze via GET using revision without auto-launching', async () => {

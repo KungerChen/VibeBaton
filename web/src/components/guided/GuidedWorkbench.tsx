@@ -976,12 +976,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     try {
       const fresh = await guidedSession.reset(visible);
       if (switched) throw new ApiError(409, 'The workspace changed during reset.', { code: 'WORKSPACE_CHANGED' });
-      if (recoveredDraft && draftRecovery?.get(loadedWorkspace.path) === recoveredDraft) {
-        for (const [key, value] of recoveredFields) {
-          if (visible && key === 'selected_l0_model') continue;
-          if (recoveredDraft[key] === value) delete recoveredDraft[key];
-        }
-      }
+      const kept = draftRecovery?.get(loadedWorkspace.path);
+      if (visible && kept?.selected_l0_model !== undefined) draftRecovery?.set(loadedWorkspace.path, { selected_l0_model: kept.selected_l0_model });
+      else draftRecovery?.delete(loadedWorkspace.path);
       return fresh;
     } finally { unsubscribe(); }
   }
@@ -1258,6 +1255,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     const timer = setTimeout(() => setWarm(current => current ?? 'visible'), 700);
     return () => clearTimeout(timer);
   }, [waiting, warm, sessionApi, loadedWorkspace]);
+  // A check can veto the click while the draft is still flushing. A later success needs a new click.
+  if (warm === 'entering' && !enteringBlueprint && !checking && !setupReady) setWarm('editing');
   const engaged = warm === 'editing' || warm === 'entering';
   const locked = warm === 'entering' || enteringBlueprint || workspaceSwitchPending || resetBusy || setupConflict;
   const editable = ownsFolder && setupReport?.draftAllowed;
@@ -1266,10 +1265,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     // The receipt can arrive while history is covering the setup screen.
     if (engaged && guidedSession.sessionConflict && loadedWorkspace) preserveDraft(loadedWorkspace, { guided_input: goal });
   }, [engaged, goal, guidedSession.sessionConflict, loadedWorkspace, preserveDraft]);
-  const protectInput = restoreText || ((!session || guidedSession.sessionConflict)
-    && Array.from(draftRecovery?.values() ?? []).some(draft => draft.guided_input !== undefined))
-    || guidedSession.pendingInput || (engaged && (guidedSession.sessionConflict
-    || (enteringBlueprint && (guidedSession.saving || !!guidedSession.error))));
+  const protectInput = restoreText || guidedSession.pendingInput || Array.from(draftRecovery ?? []).some(([folder, draft]) =>
+    draft.guided_input !== undefined && (folder !== path || !session || guidedSession.sessionConflict))
+    || (engaged && (guidedSession.sessionConflict || (enteringBlueprint && (guidedSession.saving || !!guidedSession.error))));
   useLayoutEffect(() => {
     if (!protectInput) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
@@ -1279,7 +1277,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
-  const retainEditor = engaged || ((childBusy || retainFormat) && blueprintPanel !== null);
+  const retainEditor = engaged || protectInput || ((childBusy || retainFormat) && blueprintPanel !== null);
   const keepBlueprintInHistory = retainEditor && viewingOther && !runId && step === 'brainstorm';
   useLayoutEffect(() => {
     if (retainEditor || !guidedSession.saving) onBlueprintPending?.(retainEditor);

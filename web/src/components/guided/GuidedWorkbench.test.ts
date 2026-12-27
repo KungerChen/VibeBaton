@@ -3396,14 +3396,13 @@ describe('entering Blueprint from a ready project', () => {
   async function enter(action: 'auto' | 'slow' | 'accept' | 'manual' | 'folder' = 'auto', focusOnly = false) {
     const { api, client, profiles, workspace } = server();
     api.getWorkspaceInfo.mockImplementation(async () => ({ ...workspaceInfo, branch: 'main', ...workspace }));
-    const initial = { workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) };
-    await api.saveGuidedSession(initial);
+    await api.saveGuidedSession({ workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) });
     const first = action === 'accept' || action === 'manual';
     if (first || focusOnly) profiles.last_used = null;
     const receipt = deferred<void>();
-    const scan = api.scanCliRegistry.getMockImplementation()!;
     const save = api.saveGuidedSession.getMockImplementation()!;
     api.saveGuidedSession.mockClear();
+    const scan = api.scanCliRegistry.getMockImplementation()!;
     if (action === 'slow') api.scanCliRegistry.mockImplementationOnce(() => receipt.promise.then(() => scan('/repo')));
     else api.saveGuidedSession.mockImplementationOnce(patch => receipt.promise.then(() => save(patch)));
     const recovery = new Map<string, BlueprintDraft>();
@@ -3418,10 +3417,11 @@ describe('entering Blueprint from a ready project', () => {
     return { api, client, container, workspace, receipt, toggle, step, writes, fail, recovery, profiles, save };
   }
 
-  test.each(['reset', 'remount', 'untouched', 'focus', 'retry', 'conflict', 'accept', 'offline', 'history', 'restore', 'restore-retry', 'accept-check', 'accept-blocked'])('slow checks with a warm draft: %s', async action => {
+  test.each(['reset', 'reset409', 'resetFail', 'manual-save', 'remount', 'untouched', 'focus', 'retry', 'conflict', 'accept', 'offline', 'history', 'restore', 'restore-retry', 'accept-check', 'accept-git', 'accept-blocked', 'card-blocked', 'card-git'])('slow checks with a warm draft: %s', async action => {
     vi.useFakeTimers();
     try {
       const accept = action.startsWith('accept');
+      const direct = action.startsWith('card-');
       const { api, client, container, receipt, step, writes, recovery, toggle, profiles, workspace, save } = await enter('slow', accept || action === 'focus');
       const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
       const field = () => container.find('textarea', el => !!propsOf(el)['data-warm-draft']);
@@ -3430,56 +3430,83 @@ describe('entering Blueprint from a ready project', () => {
       const draft = propsOf(field()!);
       expect(draft.value).toBe('');
       const value = 'One\nTwo';
+      if (action === 'manual-save') field()!.dispatchEvent(new Event('compositionstart', { bubbles: true }));
       if (action === 'focus') await act(async () => (draft.onFocus as () => void)());
       else if (action !== 'untouched') await act(async () => (draft.onChange as (e: object) => void)({ target: { value } }));
       expect.soft(canLeave()).toBe(action === 'untouched' || action === 'focus');
       await act(async () => receipt.resolve());
+      if (action === 'manual-save') field()!.dispatchEvent(new Event('compositionend', { bubbles: true }));
       if (action !== 'untouched') {
         expect([step(), drawer(container).open, writes()]).toEqual(['setup', false, []]);
         if (action === 'focus') {
           await click(container, readiness.openSetup);
           return expect(drawer(container).open).toBe(true);
         }
-        if (accept) {
-          const accepted = deferred<typeof profiles>();
-          api.saveLastUsedLineup.mockReturnValueOnce(accepted.promise);
-          await toggle();
-          await click(container, firstUse.accept);
-          await toggle();
-          expect(propsOf(field()!).readOnly).toBe(true);
-          if (action !== 'accept') {
-            if (action === 'accept-blocked') {
+        const pending = deferred<GuidedSession>();
+        if (accept || direct || action === 'manual-save') {
+          if (accept) api.saveLastUsedLineup.mockImplementationOnce(() => pending.promise.then(() => profiles));
+          else api.saveGuidedSession.mockReturnValueOnce(pending.promise);
+          if (!direct) await toggle();
+          await click(container, direct ? 'Open Blueprint' : accept ? firstUse.accept : MESSAGES.en.guided.setup.useLineup);
+          if (!direct) await toggle();
+          expect(propsOf(field()!)).toMatchObject({ readOnly: true, value });
+          await act(async () => (propsOf(field()!).onChange as (e: object) => void)({ target: { value: 'late' } }));
+          const noGit = action.endsWith('-git');
+          const blocked = action.endsWith('-blocked');
+          if (noGit || blocked || action === 'accept-check') {
+            if (noGit) api.getWorkspaceInfo.mockResolvedValueOnce({ ...workspaceInfo, ...workspace, branch: 'main', has_commits: false });
+            if (blocked) {
               const result = await api.scanCliRegistry.getMockImplementation()!('/repo');
               api.scanCliRegistry.mockResolvedValueOnce({ ...result, lineup: { ...result.lineup, ready: false } });
             }
             await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, providersVersion: 1 });
             expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-            expect.soft(propsOf(field()!).readOnly).toBe(true);
+            if (accept) expect.soft(propsOf(field()!).readOnly).toBe(true);
           }
-          await act(async () => accepted.resolve(profiles));
-          if (action === 'accept-blocked') return expect([step(), writes()]).toEqual(['setup', [{ brainstorm: { guided_input: value } }]]);
+          await act(async () => pending.resolve(accept ? await api.getGuidedSession() : await save(writes()[0])));
+          if (blocked || noGit) {
+            expect.soft(propsOf(field()!)).toMatchObject({ readOnly: false, value });
+            expect([step(), writes()]).toEqual(['setup', [{ brainstorm: { guided_input: value } }]]);
+            if (!direct) await click(container, readiness.openSetup);
+            await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, providersVersion: 2 });
+            expect(writes()).toHaveLength(1);
+            await click(container, direct ? 'Open Blueprint' : MESSAGES.en.guided.setup.useLineup);
+          }
+          expect(writes()).toEqual([{ brainstorm: { guided_input: value } }, stage]);
           expect(step()).toBe('brainstorm');
           return expect(canLeave()).toBe(true);
         }
-        const pending = deferred<GuidedSession>();
         const offline = new ApiError(503, 'Offline');
         const stale = new ApiError(409, 'Stale', { code: 'SESSION_CONFLICT' });
-        if (action === 'reset') {
-          client.resetGuidedSession = vi.fn(() => pending.promise);
-          for (const label of [session.reset, session.confirmReset]) await click(container, label);
-          expect(canLeave()).toBe(false);
-          await act(async () => pending.resolve(await api.getGuidedSession()));
-          return expect(canLeave()).toBe(true);
-        }
-        if (action === 'history' || action === 'offline') {
+        if (['reset409', 'resetFail', 'history', 'offline'].includes(action)) {
           api.saveGuidedSession.mockReturnValueOnce(pending.promise);
           await act(async () => { await vi.advanceTimersByTimeAsync(400); });
           expect(canLeave()).toBe(false);
+        }
+        if (action.startsWith('reset')) {
+          const reset = deferred<GuidedSession>();
+          client.resetGuidedSession = vi.fn(() => reset.promise);
+          for (const label of [session.reset, session.confirmReset]) await click(container, label);
+          expect(canLeave()).toBe(false);
+          if (action !== 'reset') await act(async () => pending.reject(stale));
+          if (action === 'resetFail') {
+            await act(async () => reset.reject(offline));
+            return expect(recovery.get('/repo')).toEqual({ guided_input: value });
+          }
+          await act(async () => reset.resolve(await api.getGuidedSession()));
+          expect(recovery.has('/repo')).toBe(false);
+          return expect(canLeave()).toBe(true);
+        }
+        if (action === 'history' || action === 'offline') {
           if (action === 'history') {
-            await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, route: { view: 'run', runId: 'old', stage: 'build' } });
+            const onBlueprintPending = vi.fn();
+            await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, onBlueprintPending, route: { view: 'run', runId: 'old', stage: 'build' } });
             expect(step()).toBe('live');
             await act(async () => pending.reject(stale));
             expect.soft(canLeave()).toBe(false);
+            await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { path: '/beta', generation: 4 })));
+            expect(canLeave()).toBe(false);
+            expect(onBlueprintPending).toHaveBeenLastCalledWith(true);
             return expect(recovery.get('/repo')).toEqual({ guided_input: value });
           }
           await act(async () => pending.reject(offline));

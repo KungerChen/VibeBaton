@@ -1335,7 +1335,7 @@ function GuidedSetupBody({
   const workspaceSettled = workspaceSaved && !pathPending;
   // Returning from Settings can start a check while the selected team is still being saved.
   const [confirming, setConfirming] = useState<'accept' | 'manual' | 'continue'>();
-  const draftAllowed = workspaceSettled && !confirming && (workspace !== null || !path);
+  const draftAllowed = workspaceSettled && !confirming && !handoff && (workspace !== null || !path);
   // An automatic step checks this again after saving: the user may have opened the tools or typed another path.
   const mayAutoContinue = useRef(false);
   mayAutoContinue.current = autoContinue && workspaceSettled;
@@ -1550,13 +1550,12 @@ function GuidedSetupBody({
   useEffect(() => {
     if (!handoff || isBusy) return;
     const owned = handoff.current() && workspace && sameFolder(handoff.workspace, workspace);
-    if (handoff.action !== 'auto' && owned && (!workspaceSettled || error || !canContinue)) return;
     setHandoff(undefined);
     if (!owned || cannotContinue || error || (handoff.action === 'auto' && !mayAutoContinue.current)) return;
     autoContinued.current = true;
     if (handoff.action === 'manual') onConfigureManually?.(handoff.team);
     confirmLineup(handoff.team, onReady);
-  }, [handoff, isBusy, canContinue, cannotContinue, workspace, workspaceSettled, error, onConfigureManually, onReady]);
+  }, [handoff, isBusy, cannotContinue, workspace, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
   const previousReadyCount = useRef(0);
