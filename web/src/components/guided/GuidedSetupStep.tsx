@@ -997,6 +997,7 @@ function GuidedSetupBody({
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
+  const lineupCopy = MESSAGES[locale].guided.m3.lineup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   // The assistant can initialize Git for this workspace; reread its readiness instead of waiting for a recheck.
   useEffect(() => subscribeWorkspaceReadinessChanged(() => {
@@ -1092,10 +1093,6 @@ function GuidedSetupBody({
     }
   }, []);
 
-  const applyRemoteCatalog = useCallback((catalog: ModelCatalogResponse) => {
-    setModelCatalog(catalog);
-  }, []);
-
   /** Shows a scan's tools, prerequisites and lineup; `refreshCatalog` also re-reads the model catalog. */
   const applyScan = useCallback((result: CliRegistryScanResponse, refreshCatalog: boolean) => {
     if (signInRefresh.current && result.scan.drivers.some((entry) =>
@@ -1113,11 +1110,11 @@ function GuidedSetupBody({
       const catalogPromise = api.getModelCatalog?.();
       if (catalogPromise) {
         void catalogPromise.then((catalog) => {
-          if (mounted.current && catalog) applyRemoteCatalog(catalog);
+          if (mounted.current && catalog) setModelCatalog(catalog);
         }).catch(() => {});
       }
     }
-  }, [api, applyRemoteCatalog]);
+  }, [api]);
 
   /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
   /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
@@ -1176,7 +1173,7 @@ function GuidedSetupBody({
       try {
         const res = await syncCatalog(true);
         if (!mounted.current) return;
-        if (res.catalog) applyRemoteCatalog(res.catalog);
+        if (res.catalog) setModelCatalog(res.catalog);
         invalidateProjectModelCatalog(api);
         onCatalogSynced?.();
         setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
@@ -1185,7 +1182,7 @@ function GuidedSetupBody({
         setModelsFeedback(copy.modelsSyncFailed);
       }
     });
-  }, [api, applyRemoteCatalog, copy, locale, onCatalogSynced, run]);
+  }, [api, copy, locale, onCatalogSynced, run]);
 
   const scan = useCallback((repoPath?: string) => run('scan', async () => { await scanRegistry(repoPath, true); }), [run, scanRegistry]);
 
@@ -1240,18 +1237,18 @@ function GuidedSetupBody({
         }
       }
       if (remoteCatalog) {
-        applyRemoteCatalog(remoteCatalog);
+        setModelCatalog(remoteCatalog);
         cancelCatalogRefetch.current?.();
         cancelCatalogRefetch.current = scheduleStaleCatalogRefetch(remoteCatalog, () => {
           void api.getModelCatalog?.().then((catalog) => {
-            if (active && catalog) applyRemoteCatalog(catalog);
+            if (active && catalog) setModelCatalog(catalog);
           }).catch(() => {});
         });
       }
       await scanAfterLoad(info.path);
     });
     return () => { active = false; cancelCatalogRefetch.current?.(); };
-  }, [api, apiMode, providersOnly, applyRemoteCatalog, readProfiles, run]);
+  }, [api, apiMode, providersOnly, readProfiles, run]);
 
   useEffect(() => () => cancelCatalogRefetch.current?.(), []);
 
@@ -1262,10 +1259,10 @@ function GuidedSetupBody({
     if (typeof api.getModelCatalog !== 'function') return;
     let active = true;
     void api.getModelCatalog().then((catalog) => {
-      if (active && catalog) applyRemoteCatalog(catalog);
+      if (active && catalog) setModelCatalog(catalog);
     }).catch(() => {});
     return () => { active = false; };
-  }, [api, applyRemoteCatalog, catalogVersion]);
+  }, [api, catalogVersion]);
 
   const refreshRolesConfig = useCallback(async (epoch = workspaceEpoch.current) => {
     if (!api.getRoles) return;
@@ -1347,6 +1344,9 @@ function GuidedSetupBody({
   // A typed path changes nothing until it is opened, so nothing may act on the current project meanwhile.
   const pathPending = !providersOnly && workspace !== null && path !== workspace.path;
   const workspaceSettled = workspaceSaved && !pathPending;
+  // An automatic step checks this again after saving: the user may have opened the tools or typed another path.
+  const mayAutoContinue = useRef(false);
+  mayAutoContinue.current = autoContinue && workspaceSettled;
   const pathNote = pathPending ? copy.pathPending.replace('{path}', workspace.path) : null;
   const continueNote = pathNote ?? (historyAllowsBuild(workspace) ? null : copy.continueNeedsHistory);
   const canCreate = createSource && path !== createSource.path && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
@@ -1532,8 +1532,7 @@ function GuidedSetupBody({
 
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
   const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;
-  const firstUseLoading = firstUse === 'loading';
-  const firstUseBlocksAutoContinue = firstUseLoading || firstUseActive;
+  const firstUseBlocksAutoContinue = firstUse === 'loading' || firstUseActive;
   const lineupWithStatus = effectiveLineup ? { ...effectiveLineup, customized: lineupCustomized } : null;
   const isBusy = busy !== null || scanning;
   const sessionUnavailable = Boolean(guidedSession && !guidedSession.session);
@@ -1549,6 +1548,7 @@ function GuidedSetupBody({
   );
   const readiness = workspaceReadiness(readinessInput, effectiveLineup?.roles);
   const canContinue = readiness !== null && readiness.state !== 'blocked';
+  const cannotContinue = isBusy || sessionUnavailable || !workspaceSettled || !canContinue;
 
   const recheck = useCallback(async (): Promise<SetupReadinessInput | null> => {
     let fresh: SetupReadinessInput | null = null;
@@ -1571,10 +1571,14 @@ function GuidedSetupBody({
     });
   };
 
-  const handleConfirmLineup = () => {
+  const handleConfirmLineup = (automatic = false) => {
     if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSettled) return;
+    const epoch = workspaceEpoch.current;
     void run('continue', async () => {
       await rememberWorkspace(workspace);
+      if (!mounted.current || epoch !== workspaceEpoch.current) return;
+      autoContinued.current = !automatic || mayAutoContinue.current;
+      if (!autoContinued.current) return;
       // Standalone setup owns persistence. The workbench saves on acceptance or launch.
       if (firstUse === undefined) void saveLastUsed(effectiveLineup).catch(() => {});
       // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
@@ -1584,9 +1588,8 @@ function GuidedSetupBody({
 
   /** Leaves the first-use card: accept saves the recommended team, otherwise the lineup editor opens next. */
   const finishFirstUse = (accept: boolean) => {
-    const chosen = lineupWithStatus;
-    if (!chosen || !chosen.ready || !canContinue || !workspaceSettled || sessionUnavailable || isBusy) return;
-    if (firstUseInFlight.current) return;
+    if (!lineupWithStatus?.ready || cannotContinue || firstUseInFlight.current) return;
+    const epoch = workspaceEpoch.current;
     firstUseInFlight.current = true;
     setAcceptingRecommendation(accept);
     setRecommendationError(null);
@@ -1594,14 +1597,15 @@ function GuidedSetupBody({
     void (async () => {
       try {
         await rememberWorkspace(workspace);
-        if (accept) await (onAcceptRecommendation ?? saveLastUsed)(chosen);
-        if (!mounted.current) return;
+        if (!mounted.current || epoch !== workspaceEpoch.current) return;
+        if (accept) await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
+        if (!mounted.current || epoch !== workspaceEpoch.current) return;
         autoContinued.current = true;
-        if (!accept) onConfigureManually?.(chosen);
-        confirmLineup(chosen, onReady);
+        if (!accept) onConfigureManually?.(lineupWithStatus);
+        confirmLineup(lineupWithStatus, onReady);
       } catch (failure) {
-        if (!mounted.current) return;
-        if (accept) setRecommendationError(MESSAGES[locale].guided.m3.lineup.firstUse.failed);
+        if (!mounted.current || epoch !== workspaceEpoch.current) return;
+        if (accept) setRecommendationError(lineupCopy.firstUse.failed);
         else setError(errorText(failure, locale));
       } finally {
         firstUseInFlight.current = false;
@@ -1626,14 +1630,12 @@ function GuidedSetupBody({
 
   // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {
-    if (!autoContinue) {
-      autoContinued.current = false;
-      return;
-    }
-    if (firstUseBlocksAutoContinue) return;
+    if (!autoContinue) autoContinued.current = false;
+    // Acceptance hands its own team over; releasing the gate must not continue a second time.
+    if (!autoContinue || firstUseBlocksAutoContinue || firstUseInFlight.current) return;
     if (autoContinued.current || readiness?.state !== 'ready' || isBusy || sessionUnavailable || !workspaceSettled) return;
     autoContinued.current = true;
-    handleConfirmLineup();
+    handleConfirmLineup(true);
   }, [autoContinue, firstUseBlocksAutoContinue, readiness?.state, isBusy, sessionUnavailable, workspaceSettled]);
 
   const historyState = workspaceHistoryState(workspace);
@@ -1649,6 +1651,22 @@ function GuidedSetupBody({
     : needsGit ? 'git'
       : lineupReady ? 'continue'
         : primaryDriver ? 'provider' : 'workspace';
+  const teamActions = (
+    <div className="guided-setup__team-actions">
+      <button type="button" className="guided-setup__button guided-setup__button--primary"
+        data-primary={primaryTarget === 'continue' ? 'true' : undefined}
+        disabled={cannotContinue || acceptingRecommendation || firstUse === 'loading'}
+        onClick={() => firstUseActive ? finishFirstUse(true) : handleConfirmLineup()}>
+        {firstUseActive ? (acceptingRecommendation ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
+          : continueLabel ?? copy.useLineup}
+      </button>
+      {firstUseActive && <button type="button" className="guided-setup__button"
+        disabled={cannotContinue || acceptingRecommendation} onClick={() => finishFirstUse(false)}>
+        {lineupCopy.firstUse.manual}
+      </button>}
+      {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
+    </div>
+  );
   const workspaceBusyLabel = busy === 'browse'
     ? copy.browsing
     : busy === 'workspace' || busy === 'create'
@@ -1846,35 +1864,28 @@ function GuidedSetupBody({
               ) : null}
               {firstUseActive ? (
                 <div className="guided-setup__first-use" data-guided-first-use="true">
-                  <h4 className="guided-setup__title">{MESSAGES[locale].guided.m3.lineup.firstUse.title}</h4>
+                  <h4 className="guided-setup__title">{lineupCopy.firstUse.title}</h4>
                   <div className="guided-setup__role-grid-wrap">
                     <table className="guided-setup__role-grid">
                       <thead>
                         <tr>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.role}</th>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.provider}</th>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.model}</th>
-                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.effort}</th>
+                          {(['role', 'provider', 'model', 'effort'] as const).map((column) => (
+                            <th key={column} scope="col">{lineupCopy[column]}</th>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
                         {Object.entries(effectiveLineup.roles).map(([role, provider]) => {
                           const spec = effectiveLineup.model_overrides?.[role];
                           const parsed = spec ? parseRoleSpec(spec, provider) : null;
-                          const modelId = parsed?.model ?? '';
-                          const modelLabel = modelId
-                            ? modelCatalog.models.find((entry) => entry.id === modelId)?.label ?? modelId
-                            : MESSAGES[locale].guided.m3.lineup.defaultModel;
-                          const effortId = parsed?.effort ?? '';
-                          const effortLabel = effortId
-                            ? effortDisplayName(effortId, EFFORT_LABELS[effortId] ?? effortId, locale)
-                            : MESSAGES[locale].guided.m3.lineup.defaultModel;
+                          const model = modelCatalog.models.find((entry) => entry.id === parsed?.model)?.label ?? parsed?.model;
+                          const effort = parsed?.effort;
                           return (
                             <tr key={role} data-role={role}>
                               <th scope="row">{translateRole(role, locale)}</th>
                               <td>{formatProviderDisplay(parsed?.provider || provider)}</td>
-                              <td>{modelLabel}</td>
-                              <td>{effortLabel}</td>
+                              <td>{model || lineupCopy.defaultModel}</td>
+                              <td>{effort ? effortDisplayName(effort, EFFORT_LABELS[effort] ?? effort, locale) : lineupCopy.defaultModel}</td>
                             </tr>
                           );
                         })}
@@ -1882,36 +1893,13 @@ function GuidedSetupBody({
                     </table>
                   </div>
                   {recommendationError ? <p className="guided-setup__error" role="alert">{recommendationError}</p> : null}
-                  <div className="guided-setup__team-actions">
-                    <button type="button" className="guided-setup__button guided-setup__button--primary"
-                      data-primary={primaryTarget === 'continue' ? 'true' : undefined}
-                      disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
-                      onClick={() => finishFirstUse(true)}>
-                      {acceptingRecommendation
-                        ? MESSAGES[locale].guided.m3.lineup.firstUse.saving
-                        : MESSAGES[locale].guided.m3.lineup.firstUse.accept}
-                    </button>
-                    <button type="button" className="guided-setup__button"
-                      disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
-                      onClick={() => finishFirstUse(false)}>
-                      {MESSAGES[locale].guided.m3.lineup.firstUse.manual}
-                    </button>
-                    {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
-                  </div>
+                  {teamActions}
                 </div>
               ) : (
                 <>
                   <p className="guided-setup__lineup"><MarkdownInline text={lineupNotes(effectiveLineup, locale)} locale={locale} /></p>
                   {continueLabel === undefined ? <p className="guided-setup__reason">{copy.nextStepNote}</p> : null}
-                  <div className="guided-setup__team-actions">
-                    <button type="button" className="guided-setup__button guided-setup__button--primary"
-                      data-primary={primaryTarget === 'continue' ? 'true' : undefined}
-                      disabled={firstUseLoading || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
-                      onClick={handleConfirmLineup}>
-                      {continueLabel ?? copy.useLineup}
-                    </button>
-                    {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}
-                  </div>
+                  {teamActions}
                 </>
               )}
             </>
