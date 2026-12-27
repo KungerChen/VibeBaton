@@ -44,24 +44,17 @@ const snapshot: LiveRunSnapshot = {
 const view = buildLiveRunGraph(snapshot, 'en');
 const recordedEdge = 'live-edge-live-planner-to-live-task-T1';
 const plannedEdge = 'live-edge-live-task-T1-to-live-ms-M1';
-const handoffs = [{ id: 'planner>task:T1', recorded: true }, { id: 'task:T1>milestone:M1', recorded: false }] as RunHandoff[];
+const handoffs = ['T1', 'T2'].flatMap((id) => [
+  { id: `planner>task:${id}`, recorded: true }, { id: `task:${id}>milestone:M1`, recorded: false },
+]) as RunHandoff[];
 
 function draw(selection: GuidedLiveCanvasProps['selection'], locale: 'en' | 'zh' = 'en', graphView = view, extra: Partial<GuidedLiveCanvasProps> = {}) {
-  const onSelect = vi.fn();
-  const html = renderToStaticMarkup(createElement(GuidedLiveCanvas, { view: graphView, handoffs, selection, locale, onSelect, ...extra }));
+  const html = renderToStaticMarkup(createElement(GuidedLiveCanvas, { view: graphView, handoffs, selection, locale, onSelect: vi.fn(), ...extra }));
   assert(canvas);
-  return { html, onSelect, props: canvas };
+  return { html, props: canvas };
 }
 const edge = (edges: Edge[], id: string) => edges.find((item) => item.id === id);
 const node = (nodes: BatonFlowNode[], id: string) => nodes.find((item) => item.id === id);
-function expectClicksReported(props: CanvasWorkspaceProps, onSelect: GuidedLiveCanvasProps['onSelect']) {
-  props.onNodeClick!('live-ms-M1');
-  expect(onSelect).toHaveBeenLastCalledWith({ kind: 'node', id: 'live-ms-M1' });
-  props.onEdgeClick!(recordedEdge);
-  expect(onSelect).toHaveBeenLastCalledWith({ kind: 'edge', id: recordedEdge });
-  props.onPaneClick!();
-  expect(onSelect).toHaveBeenLastCalledWith(null);
-}
 
 beforeEach(() => { canvas = undefined; canvasRenderCount = 0; flowEdges = []; });
 afterEach(() => { unmountAll(); });
@@ -75,12 +68,6 @@ describe('the read-only relay graph', () => {
     expect(markup).toContain('DeepSeek Harness · OpenCode Go / deepseek-chat');
     expect(markup).toContain(`baton-node--${status === 'RUNNING' ? 'active' : 'passed'}`);
     expect(markup).not.toContain('baton-node__readiness');
-  });
-
-  test('turns editing off on the shared canvas and reports clicks on nodes, edges and empty space', () => {
-    const { props, onSelect } = draw(null);
-    expect(props.readOnly).toBe(true);
-    expectClicksReported(props, onSelect);
   });
 
   test('without readOnly the canvas keeps exactly the editing it has today', () => {
@@ -104,7 +91,6 @@ describe('the read-only relay graph', () => {
     expect(node(props.nodes, 'live-task-T9')).toMatchObject({ ariaRole: 'button', ariaLabel: `T9 · Later · ${zh.node.states.active}` });
     const names = Object.fromEntries(props.nodes.map((item) => [item.id, item.data.label]));
     for (const item of props.edges) expect(item.ariaLabel).toBe(zh.handoffAria(names[item.source], names[item.target]));
-    expect(canvasEditingProps(true)).toMatchObject({ edgesFocusable: false });
   });
 
   test('the readable steps are the waiting ones, then failed, then running tasks, then the next to start', () => {
@@ -125,8 +111,7 @@ describe('the read-only relay graph', () => {
     const { html, props } = draw(null);
     expect(edge(props.edges, recordedEdge)?.style?.strokeDasharray).toBeUndefined();
     expect(edge(props.edges, plannedEdge)?.style?.strokeDasharray).toBe('6 5');
-    expect(props.traversedEdgeIds.has(recordedEdge)).toBe(true);
-    expect(props.traversedEdgeIds.has(plannedEdge)).toBe(false);
+    expect(props.traversedEdgeIds).toEqual(new Set([recordedEdge]));
     expect(props.activeEdgeIds.has(plannedEdge)).toBe(false);
     expect(html).toContain(MESSAGES.en.guided.relay.legendRecorded);
     expect(html).toContain(MESSAGES.en.guided.relay.legendPlanned);
@@ -134,16 +119,14 @@ describe('the read-only relay graph', () => {
   });
 
   test('the selected node or edge is marked on the graph', () => {
-    const picked = draw({ kind: 'edge', id: plannedEdge }).props;
-    expect(edge(picked.edges, plannedEdge)?.className).toContain('guided-relay__edge--selected');
-    expect(edge(picked.edges, plannedEdge)?.className).toContain('guided-relay__edge--unrecorded');
-    expect(edge(picked.edges, recordedEdge)?.className ?? '').not.toContain('selected');
-    expect(picked.nodes.some((item) => item.className?.includes('selected'))).toBe(false);
-
-    const task = draw({ kind: 'node', id: 'live-task-T1' }).props;
-    expect(node(task.nodes, 'live-task-T1')?.className).toBe('guided-relay__node--selected');
-    expect(node(task.nodes, 'live-planner')?.className).toBeUndefined();
-    expect(task.edges.some((item) => item.className?.includes('selected'))).toBe(false);
+    const classNames = (selection: GuidedLiveCanvasProps['selection']) => {
+      const { nodes, edges } = draw(selection).props;
+      return Object.fromEntries([...nodes, ...edges].filter((item) => item.className).map((item) => [item.id, item.className]));
+    };
+    const unrecorded = { [plannedEdge]: 'guided-relay__edge--unrecorded', 'live-edge-live-ms-M1-to-live-final-gate': 'guided-relay__edge--unrecorded' };
+    expect(classNames({ kind: 'edge', id: plannedEdge }))
+      .toEqual({ ...unrecorded, [plannedEdge]: 'guided-relay__edge--unrecorded guided-relay__edge--selected' });
+    expect(classNames({ kind: 'node', id: 'live-task-T1' })).toEqual({ ...unrecorded, 'live-task-T1': 'guided-relay__node--selected' });
   });
 
   test('a node with models chosen by hand carries a Manual mark that says what was chosen; the others carry none', () => {
@@ -162,12 +145,6 @@ describe('the read-only relay graph', () => {
 describe('the four run states on the relay graph', () => {
   const intoT2 = 'live-edge-live-planner-to-live-task-T2';
   const t2Out = 'live-edge-live-task-T2-to-live-ms-M1';
-  const runHandoffs = [
-    { id: 'planner>task:T1', recorded: true }, { id: 'planner>task:T2', recorded: true },
-    { id: 'task:T2>milestone:M1', recorded: false },
-  ] as RunHandoff[];
-  const visual = (id: string) => edge(flowEdges, id)?.data?.visualState;
-  const flowing = () => flowEdges.filter((item) => item.data?.visualState === 'flowing').map((item) => item.id);
 
   /** Renders the real shared canvas with the props GuidedLiveCanvas gives it. */
   function show(status: string, task = 'RUNNING', milestone = 'RUNNING') {
@@ -177,7 +154,7 @@ describe('the four run states on the relay graph', () => {
       milestones: [{ id: 'M1', status: milestone }],
       tasks: [snapshot.tasks[0], { id: 'T2', milestone_id: 'M1', status: task }],
     }, 'en');
-    const { props } = draw(null, 'en', graphView, { handoffs: runHandoffs });
+    const { props } = draw(null, 'en', graphView);
     renderToStaticMarkup(createElement(RealCanvas, props));
     return props;
   }
@@ -186,6 +163,9 @@ describe('the four run states on the relay graph', () => {
     { status: 'RUNNING', runState: 'running', line: 'flowing', gate: 'idle' },
     { status: 'PAUSED', runState: 'paused', line: 'paused', gate: 'idle' },
     { status: 'WAITING_HUMAN', runState: 'paused', line: 'paused', gate: 'idle' },
+    // Only the run status changes here; the task still reads RUNNING, so its edge is still an active one.
+    { status: 'FAILED', runState: 'failed', line: 'static', gate: 'failed' },
+    { status: 'FAILED', task: 'PASSED', milestone: 'FAILED', runState: 'failed', line: 'static', gate: 'idle' },
     { status: 'FAILED', task: 'FAILED', runState: 'failed', line: 'failed', gate: 'idle' },
     { status: 'COMPLETED', task: 'PASSED', milestone: 'PASSED', runState: 'complete', line: 'static', gate: 'passed' },
     { status: '', runState: 'complete', line: 'static', gate: 'idle' },
@@ -193,32 +173,16 @@ describe('the four run states on the relay graph', () => {
   ])('run "$status" is $runState: its line is $line and the final gate $gate', ({ status, task, milestone, runState, line, gate }) => {
     const props = show(status, task, milestone);
     expect(props.runState).toBe(runState);
-    expect(visual(intoT2)).toBe(line);
-    expect(flowing()).toEqual(runState === 'running' ? [intoT2] : []);
+    expect(props.activeEdgeIds.has(intoT2)).toBe(task === undefined);
+    expect(edge(flowEdges, intoT2)?.data?.visualState).toBe(line);
+    expect(flowEdges.filter((item) => item.data?.visualState === 'flowing').map((item) => item.id)).toEqual(runState === 'running' ? [intoT2] : []);
     expect(node(props.nodes, 'live-final-gate')?.data.state).toBe(gate);
-  });
-
-  test.each([
-    ['RUNNING', 'RUNNING', 'RUNNING'], ['PAUSED', 'RUNNING', 'RUNNING'],
-    ['FAILED', 'PASSED', 'FAILED'], ['COMPLETED', 'PASSED', 'PASSED'],
-  ])('a handoff that was not recorded stays dashed and faded when the run is %s', (status, task, milestone) => {
-    show(status, task, milestone);
+    // A handoff that was not recorded stays dashed and faded in every one of them.
     expect(edge(flowEdges, t2Out)).toMatchObject({
       data: { recorded: false, active: false, traversed: false, visualState: 'static' },
       style: { strokeDasharray: '6 5', opacity: 0.55 },
     });
   });
-
-  test.each([['PAUSED', 'paused'], ['FAILED', 'static']])(
-    'the same graph stops flowing as soon as the run turns %s', (status, line) => {
-      show('RUNNING');
-      expect(flowing()).toEqual([intoT2]);
-      // Only the run status changes; the task still reads RUNNING, so its edge is still an active one.
-      const props = show(status);
-      expect(props.activeEdgeIds.has(intoT2)).toBe(true);
-      expect(visual(intoT2)).toBe(line);
-      expect(flowing()).toEqual([]);
-    });
 });
 
 describe('fitting the graph again when it grows', () => {
@@ -230,7 +194,7 @@ describe('fitting the graph again when it grows', () => {
     expect(relayStructureKey(buildLiveRunGraph(snapshot, 'zh'))).toBe(relayStructureKey(view));
   });
 
-  test('renders nodes in a single pass without a mirror double-render and memoizes callbacks and props', async () => {
+  test('renders read-only in a single pass without a mirror double-render, memoizes callbacks and props, and reports clicks', async () => {
     const onSelect = vi.fn();
     const waitingNodeIds = ['live-task-T1'];
     const element = (graphView = view) => createElement(GuidedLiveCanvas, {
@@ -256,6 +220,10 @@ describe('fitting the graph again when it grows', () => {
     for (const prop of ['onNodesChange', 'onNodeClick', 'onEdgeClick', 'onPaneClick', 'waitingNodeIds'] as const) {
       expect(canvas[prop], prop).toBe(firstProps[prop]);
     }
-    expectClicksReported(canvas, onSelect);
+    expect(canvas.readOnly).toBe(true);
+    canvas.onNodeClick!('live-ms-M1');
+    canvas.onEdgeClick!(recordedEdge);
+    canvas.onPaneClick!();
+    expect(onSelect.mock.calls).toEqual([[{ kind: 'node', id: 'live-ms-M1' }], [{ kind: 'edge', id: recordedEdge }], [null]]);
   });
 });
