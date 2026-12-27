@@ -230,6 +230,31 @@ class AssistantProfileApiTests(unittest.TestCase):
                 self.assertFalse(self.profile.exists())
                 self.assertEqual(list(self.local.iterdir()), [])
 
+    def test_put_rejects_suspected_secrets_in_profile_fields(self) -> None:
+        base = {"name": "Mira", "avatar": "default", "personality": "concise_engineer"}
+        for field_name in ("about_me", "instructions", "personality"):
+            with self.subTest(field=field_name):
+                status, payload = self.request(
+                    "PUT", body={**base, field_name: "Use sk-fixture-only-123456789"},
+                )
+                self.assertEqual((status, payload["code"]), (400, "SECRET_DETECTED"))
+                self.assertNotIn("sk-fixture-only-123456789", json.dumps(payload))
+        self.assertFalse(self.profile.exists())
+
+    def test_put_rejects_oversized_emoji_avatar_payloads(self) -> None:
+        base = {"name": "Mira", "personality": "concise_engineer"}
+        payloads = (
+            "\u200d".join(["\U0001f600"] * 40),
+            "\U0001f3f4" + "\U000e0067" * 70 + "\U000e007f",
+        )
+        for avatar_value in payloads:
+            with self.subTest(length=len(avatar_value)):
+                status, payload = self.request(
+                    "PUT", body={**base, "avatar": {"kind": "emoji", "value": avatar_value}},
+                )
+                self.assertEqual((status, payload["code"]), (400, "VALIDATION"))
+        self.assertFalse(self.profile.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

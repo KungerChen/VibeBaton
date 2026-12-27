@@ -429,7 +429,7 @@ def summarize_usage(path: Path, since: float | None = None, until: float = math.
                         try:
                             if not since <= datetime.fromisoformat(str(row.get("time"))).timestamp() < until:
                                 continue
-                        except ValueError:
+                        except (ValueError, OSError, OverflowError):
                             continue
                     provider, model = (value if isinstance(value, str) else "" for value in (row.get("provider"), row.get("model")))
                     entry = models.setdefault((provider, model), {

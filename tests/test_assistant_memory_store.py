@@ -463,6 +463,26 @@ class AssistantMemoryApiTests(unittest.TestCase):
                 self.assertNotIn(secret, json.dumps(payload))
         self.assertFalse(MemoryStore(self.repo).directory.exists())
 
+    def test_malformed_memory_items_and_deep_json_log_records(self) -> None:
+        store = MemoryStore(self.repo)
+        store.directory.mkdir(parents=True, exist_ok=True)
+        (store.directory / "memory.json").write_text(
+            json.dumps({"schema_version": 1, "items": ["not-a-dict", {"id": "a", "content": 123}]}),
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError):
+            store.list_items()
+        self.assertEqual(store.list_items(skip_invalid=True), [])
+
+        logs_dir = store.directory / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        valid_record = {"id": OTHER_SESSION_ID, "at": "2026-12-07T08:00:00Z", "role": "user", "text": "hello"}
+        deep_line = "[" * 2_000 + "]" * 2_000
+        (logs_dir / f"{SESSION_ID}.jsonl").write_text(
+            f"{deep_line}\n{json.dumps(valid_record)}\n", encoding="utf-8",
+        )
+        self.assertEqual(store.read_session(SESSION_ID), [valid_record])
+
     def test_log_delete_query_arguments_and_default_profile_path(self) -> None:
         identity = {"path": str(self.repo), "generation": 1}
         query = urlencode({"expected_workspace": json.dumps(identity)})

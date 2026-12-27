@@ -218,6 +218,24 @@ class AssistantMemoryApiTests(unittest.TestCase):
         self.assertEqual(secret["code"], "SECRET_DETECTED")
         self.assertNotIn("sk-fixture-only-123456789", json.dumps(secret))
 
+    def test_patch_rejects_suspected_secrets_without_modifying_item(self) -> None:
+        status, created = self.request("POST", "memory", {"content": "Prefer pytest for unit tests"})
+        self.assertEqual(status, 200, created)
+        assert isinstance(created, dict) and isinstance(created["item"], dict)
+        item = created["item"]
+
+        status, secret = self.request("PATCH", f"memory/{item['id']}", {
+            "content": "Token sk-fixture-only-123456789",
+            "expected_updated_at": item["updated_at"],
+        })
+        self.assertEqual(status, 400, secret)
+        assert isinstance(secret, dict)
+        self.assertEqual(secret["code"], "SECRET_DETECTED")
+        self.assertNotIn("sk-fixture-only-123456789", json.dumps(secret))
+        self.assertEqual(MemoryStore(self.repo_a).list_items()[0]["content"], "Prefer pytest for unit tests")
+
+    def test_post_rejects_capacity_overflow(self) -> None:
+
         store = MemoryStore(self.repo_a)
         self.assertFalse(store.directory.exists())
         store.directory.mkdir(parents=True)

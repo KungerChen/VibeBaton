@@ -231,6 +231,25 @@ class MemoryInjectionApiTests(AssistantChatCase):
         self.assertEqual(json.loads(system.rsplit("\n", 1)[1]), ["valid-marker"])
         self.assertEqual(damaged.read_bytes(), before, "answering must not rewrite or repair the memory file")
 
+    def test_system_prompt_redacts_secrets_in_stored_memory_and_persona(self) -> None:
+        mem_secret = "sk-fixture-only-memory-secret-123456"
+        persona_secret = "sk-fixture-only-persona-secret-654321"
+        self._write_memory([_item(1, f"Use {mem_secret}", 1)])
+        self.studio.assistant_profile_path.parent.mkdir(parents=True, exist_ok=True)
+        self.studio.assistant_profile_path.write_text(json.dumps({
+            "name": "Mira", "avatar": "default", "personality": "concise_engineer",
+            "instructions": f"Keep {persona_secret} handy",
+        }), encoding="utf-8")
+        self._save_api_settings(3_000)
+
+        model = ScriptedModel(["safe reply"])
+        with patch.object(web_assistant, "chat_completions", model.http):
+            self.done(self.ask("hello"), "safe reply")
+
+        system = self._system_prompt(model.requests[0])
+        self.assertNotIn(mem_secret, system)
+        self.assertNotIn(persona_secret, system)
+
     def test_out_of_range_limits_never_become_the_effective_limit(self) -> None:
         # A strict endpoint may reject with 400; the stored configuration may
         # instead fall back to the default. Either way the raw value never applies.

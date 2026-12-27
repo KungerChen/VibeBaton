@@ -116,6 +116,18 @@ def _timestamp(after: str | None = None) -> str:
     return now.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def _memory_item(item: object) -> MemoryItem:
+    if (not isinstance(item, dict)
+            or any(not isinstance(item.get(key), str) for key in ("id", "created_at", "updated_at", "content"))
+            or not item["id"] or not item["created_at"] or not item["updated_at"]
+            or not isinstance(item.get("tags"), list)
+            or any(not isinstance(tag, str) for tag in item["tags"])
+            or ("source_session_id" in item and item["source_session_id"] is not None
+                and not isinstance(item["source_session_id"], str))):
+        raise ValueError("Invalid assistant memory item")
+    return cast(MemoryItem, item)
+
+
 def _log_record(record: object) -> LogRecord:
     if not isinstance(record, dict):
         raise ValueError("A log record must be a JSON object")
@@ -195,16 +207,26 @@ class MemoryStore:
         if not path.exists():
             _write_atomic_text(path, "*\n")
 
-    def _read_items(self) -> list[MemoryItem]:
+    def _read_items(self, *, skip_invalid: bool = False) -> list[MemoryItem]:
         path = self._storage_path("memory.json")
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return []
+        except RecursionError as exc:
+            raise ValueError("Invalid assistant memory document") from exc
         if (not isinstance(document, dict) or type(document.get("schema_version")) is not int
                 or document["schema_version"] != 1 or not isinstance(document.get("items"), list)):
             raise ValueError("Invalid assistant memory document")
-        return cast(list[MemoryItem], document["items"])
+        if not skip_invalid:
+            return [_memory_item(item) for item in document["items"]]
+        valid: list[MemoryItem] = []
+        for item in document["items"]:
+            try:
+                valid.append(_memory_item(item))
+            except ValueError:
+                continue
+        return valid
 
     def _write_items(self, items: list[MemoryItem]) -> None:
         path = self._storage_path("memory.json")
@@ -212,9 +234,9 @@ class MemoryStore:
         self._ensure_ignore()
         _write_atomic_text(path, text + "\n")
 
-    def list_items(self) -> list[MemoryItem]:
+    def list_items(self, *, skip_invalid: bool = False) -> list[MemoryItem]:
         with self._lock:
-            return self._read_items()
+            return self._read_items(skip_invalid=True) if skip_invalid else self._read_items()
 
     def add_item(
         self, content: str, tags: Sequence[str] = (), source_session_id: str | None = None,
@@ -297,7 +319,7 @@ class MemoryStore:
                         continue
                     try:
                         records.append(_log_record(json.loads(line)))
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
         except FileNotFoundError:
             return []

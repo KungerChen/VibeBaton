@@ -1363,10 +1363,7 @@ def answer(
         memories = []
         if session.mode == "project" and memory_limit > 0:
             try:
-                items = MemoryStore(turn.workspace_path).list_items()
-                # Skip structurally damaged items instead of failing selection.
-                items = [item for item in items if isinstance(item, dict)
-                         and isinstance(item.get("content"), str) and isinstance(item.get("updated_at"), str)]
+                items = MemoryStore(turn.workspace_path).list_items(skip_invalid=True)
             except (OSError, ValueError):
                 # A damaged memory file must not stop answers; the drawer still reports it, and nothing rewrites it here.
                 items = []
@@ -1414,6 +1411,12 @@ def answer(
         kernel = build_system_prompt(locale, action_fences=not tool_tier, show_thinking=config.show_thinking)
         memory_section = render_memory_section(memories, locale)
         persona_section = render_persona_section(profile, locale) if profile is not None else ""
+        if memory_section or persona_section:
+            literals = case_export._literal_secret_patterns(None, credentials_path, project)
+            if memory_section:
+                memory_section = case_export._replace_secrets(memory_section, literals)[0]
+            if persona_section:
+                persona_section = case_export._replace_secrets(persona_section, literals)[0]
         suffix = "".join(f"\n\n{section}" for section in (memory_section, persona_section) if section)
         calls.memory_text = suffix
         prompt = [ChatMessage(role="system", content=kernel + suffix), *previous, current]

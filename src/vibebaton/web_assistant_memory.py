@@ -71,6 +71,7 @@ def get_memory(server: _CanvasHTTPServer, expected_workspace: ExpectedWorkspace 
 def patch_memory(
     server: _CanvasHTTPServer, item_id: str, body: dict[str, object],
 ) -> JsonResponse:
+    from .assistant import _has_suspected_secret
     from .web_server import _BadRequest, _expected_workspace
 
     expected_workspace = _expected_workspace(body)
@@ -86,6 +87,8 @@ def patch_memory(
                 return 400, {"code": "INVALID_MEMORY", "error": f"{field} must not be null"}
         if not isinstance(expected_updated_at, str) or not expected_updated_at:
             raise _BadRequest("expected_updated_at is required")
+        if isinstance(content, str) and _has_suspected_secret(content, server.credentials_path, server.loader.current):
+            return 400, {"code": "SECRET_DETECTED", "error": "Remove the suspected secret before saving the memory item"}
         try:
             item = MemoryStore(server.repo_path).update_item(
                 item_id, expected_updated_at=expected_updated_at, content=content, tags=tags,
