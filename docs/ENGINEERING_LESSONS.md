@@ -104,6 +104,10 @@
 - 在 `asyncio.gather(..., return_exceptions=True)` 收集多专家并发结果时，若只对特定业务异常重抛、其余 `BaseException` 一律转成失败结果对象，会把 `asyncio.CancelledError`、`KeyboardInterrupt`、`SystemExit` 等控制流异常静默吞掉，破坏取消传播与优雅停机。
 - 遍历 `gather` 返回值时必须显式检查 `isinstance(item, BaseException) and not isinstance(item, Exception)` 并立即重抛，只把普通 `Exception` 收敛为单成员失败结果（`panel.py` `run_panel_phase`，`6e57c1d2`）。
 
+<!-- lesson: ENG-017 | 打包构建钩子置于 scripts/ 以守住 stdlib-only 红线并排除根目录 conftest.py | setuptools cmdclass BuildPy build_py stdlib_only wheel 打包 conftest.py _assets pyproject.toml | pyproject.toml, scripts/_build.py, tests/test_stdlib_only.py | TEST-009 -->
+- 将 `setuptools` 的自定义 `cmdclass`（如 `BuildPy`）放进 `src/vibebaton/` 会在生产包内引入静态第三方导入（`from setuptools.command.build_py import build_py`），直接触发 `test_stdlib_only.py` 零外部依赖红线；同时打包 `vibebaton._assets` 数据文件时若不显式过滤，容易把仓库根目录的 `conftest.py` 误打进 wheel。
+- 自定义构建钩子必须放在包外的 `scripts/_build.py` 并由 `pyproject.toml` 的 `[tool.setuptools.cmdclass]` 引用，保持 `src/vibebaton/` 严格零第三方静态导入；在 `BuildPy` 中显式排除根目录 `conftest.py` 并完整保留业务数据文件，同时使用 SPDX 字符串 `license = "MIT"` 与 `license-files = ["LICENSE"]` 避免废弃警告（`247d14af`、`c45f9549`）。
+
 ### 3. 计划期体检（Plan Lint）与任务白名单护栏
 <!-- lesson: ENG-007 | 任务白名单与门禁范围 | PlanLint allowed_paths 叶子任务 | src/vibebaton/plan_lint.py -->
 - **白名单与门禁匹配（`20261204-214500-p10-run-allowed-paths-retry`、`20261206-043000-test-speedup`）**：任务白名单必须覆盖对应门禁要跑的回归测试文件；规划规则禁止叶子任务验收直接跑耗时全量回归（全量留给里程碑/终审门禁）。
@@ -243,6 +247,10 @@
 <!-- lesson: WIN-021 | Windows 路径探测禁改 os.environ 且 ConPTY 销毁须先关管道再 ClosePseudoConsole | _which_without_curdir NoDefaultCurrentDirectoryInExePath os.environ PATHEXT ConPTY ClosePseudoConsole CloseHandle 死锁 竞态 | src/vibebaton/cli_runner.py, src/vibebaton/pty_quota_probe.py, tests/test_cli_runner_stream_json.py, tests/test_pty_quota_probe.py | WIN-003 WIN-004 -->
 - Windows 上为防止 `shutil.which` 隐式搜索当前工作目录，若临时向全局 `os.environ` 写入并恢复 `NoDefaultCurrentDirectoryInExePath`，即便加锁也会与其他线程读取环境或派发子进程发生全局状态竞态；`_which_without_curdir` 在 Windows 上须保持纯只读，直接扫描 `env`/`os.environ` 中的绝对 `PATH` 目录与 `PATHEXT` 后缀，绝不修改 `os.environ`（`7f65d057`）。
 - 销毁 Windows ConPTY 会话（`_ConPtySession.close` 及 `_open_windows_conpty` 的失败清理 `close_handles`）时，若在关闭管道句柄之前调用 `ClosePseudoConsole`，ConPTY 可能因等待输出管道排空而永久死锁；必须先 `CloseHandle` 关闭读写管道句柄，再调用 `ClosePseudoConsole`，最后关闭进程与线程句柄（`aa63f17c`）。
+
+<!-- lesson: WIN-022 | Windows 工作区路径须用 _same_workspace_path 归一化且 CLI 非 UTF-8 控制台配置须覆盖直调入口 | _same_workspace_path 盘符大小写 反斜杠 扩展路径前缀 engine_repair _reconfigure_stdio errors=replace CLI 直调 | src/vibebaton/engine_repair.py, src/vibebaton/cli.py, tests/test_repair_evidence.py, tests/test_cli_error_boundaries.py | WIN-007 WIN-018 -->
+- 比较持久化的工作区路径与当前 `str(self.repo_path)` 时绝不能用裸字符串 `!=`：Windows 盘符大小写差异、`\` 与 `/` 混用及 `\\?\` 扩展路径前缀都会导致裸比较误判为不同工作区，进而静默撤销全部修复授权与升档权限（`engine_repair.py:_launch_repair_authorization`）；所有工作区路径等价判定必须统一经由 `_same_workspace_path(...)` 归一化（`a4265bd8`）。
+- CLI 针对 Windows 非 UTF-8 控制台的 `sys.stdout`/`sys.stderr` `reconfigure(errors="replace")`（`_reconfigure_stdio()`）不能仅写在 `main()` 中：单测与脚本常直接调用 `cmd_status`、`cmd_report`、`_print_open_decisions` 等子命令函数，必须在这些独立入口也确保可调用生效，避免直调路径在 GBK/CP936 控制台下抛出 `UnicodeEncodeError`（`0a63300f`）。
 
 ---
 
@@ -408,6 +416,10 @@
 - 在工作台、签收面板、共创面板、助手面板或设置页容器顶层直接订阅 1s/30ms 实时计时器（如 `useLiveClock` 或流式逐字揭示定时器），每次 tick 都会触发整棵子树重渲染级联，放大布局与渲染开销。
 - **规则**：把实时耗时、倒计时与流式揭示定时器隔离到仅渲染该局部文本的叶子组件中，并记忆化父级派生状态与回调 props；同时将 `useLiveClock` 的 `active` 条件严格门控在“存在活跃且尚未过期的截止时间”上（如配对码或价格倒计时到期即停表），避免无意义常驻轮询（`bc611d16`、`b7ee717b`、`fcade670`、`192c6036`）。
 
+<!-- lesson: UI-022 | 前端切工作区须重置 seeded/序号令牌并在关窗或失焦时清理浮窗拖拽状态 | seeded loadSeq sequence client 切换工作区 重置 草稿 AssistantRoot finishMove window.blur useLayoutEffect 拖拽卡死 | web/src/components/settings/WorktreePresetsSettings.tsx, web/src/components/settings/Notifications.tsx, web/src/components/settings/SceneModeSettings.tsx, web/src/components/guided/FailureDiagnosisDialog.tsx, web/src/components/guided/RecoveryDialog.tsx, web/src/components/assistant/AssistantRoot.tsx | UI-015 UI-019 -->
+- 持有 `seeded` ref、请求序号（`loadSeq` / `sequence`）或 `client` 级缓存的设置页与弹窗组件（`WorktreePresetsSettings`、`Notifications`、`SceneModeSettings`、`FailureDiagnosisDialog`、`RecoveryDialog`），在 `client` 切换或置为 `null` 时必须立即重置草稿/派生结果并递增序号令牌，且所有在途响应回写与 `finally` 解锁前都须核验序号与当前工作区一致，防止旧工作区请求回写污染新视图（`b631ca8c`、`f7a7060a`、`d7480249`）。
+- 浮窗拖拽交互（`AssistantRoot.tsx`）须对齐缩放清理逻辑：补齐 `finishMove`、`window.blur` 监听及 `useLayoutEffect([open, outlet, finishMove])` 清理，防止拖拽中途按 `Escape`/`Ctrl+/` 关闭面板、切换出口或窗口失焦后残留 `moving` 状态，导致触控永久无法拖动或桌面端下次拖动误写旧坐标（`c6b0a4e7`）。
+
 ### 4. 助手面板的打开速度、重放与会话记忆
 <!-- lesson: UI-011 | 助手重开时重复扫描模型 | CLI 探测 缓存 首屏 性能 | src/vibebaton/cli_registry.py, web/src/components/settings/AssistantSettings.tsx -->
 - **每次打开等 4 秒多（`20261207-191500-settings-scan-cache-and-copy`，`44cd26f`）**：前端每次打开都清空模型发现结果重新请求，后端 `cli_registry.scan_host_clis` 串行探测 7 个 CLI，实测 4.4 秒。解法：探测改并行，扫描结果缓存（默认 10 分钟，可设置，重新扫描或切换工作区时清掉）；前端重开时沿用上次成功的结果并在后台刷新，实测从 1.1–2.2 秒降到约 15 毫秒。
@@ -451,6 +463,10 @@
 - `dsh_profiles.ensure_dsh_overlay_patch` 生成含 `!!js` 表达式的 YAML 叠加补丁时，仅做 `replace("'", "\\'")` 无法阻断反斜杠、换行符或控制字符引发的 JS/YAML 注入，直接 `write_text` 覆写也会在并发读取或中断时留下半截配置；同时仅在顶层剥离 `apiKey` 会漏掉嵌套缩进处的 `apiKey`/`api_key` 及 `headers` 下的认证头。
 - 嵌入 `!!js` 表达式的字符串字面量必须使用 `json.dumps(...)` 编码；补丁落盘须经同目录临时文件与 `atomic_replace` 原子替换并在 `finally` 中 `suppress_unlink` 清理残留；提取上游 provider 字段时须在任意缩进层级剥离 `apiKey`/`api_key`，并在 `headers:` 块内深度剥离 `authorization`、`x-api-key`、`x-goog-api-key`，守住零密钥红线（`b692263d`）。
 
+<!-- lesson: SAFE-008 | 查询参数校验须后置于路由与鉴权守卫且所有 SSE 流须逐帧复核撤销状态 | _dispatch _expected_workspace_query 401 403 400 LOCAL_DESKTOP_ONLY _remote_auth_required SSE _stream_access_revoked post_chat | src/vibebaton/web_server.py, src/vibebaton/web_assistant.py, tests/test_web_auth.py, tests/test_assistant_remote_boundary.py | SAFE-003 -->
+- HTTP 分发器（`web_server.py:_dispatch`）中的通用查询参数解析（如 `_expected_workspace_query`）必须放在路由匹配、`_LOCAL_DESKTOP_ONLY_HANDLERS` 与 `_remote_auth_required` 鉴权守卫**之后**执行；若前置到鉴权前，未认证或无权访问的远端请求会先拿到 `400` 而非 `401`/`403`，既破坏鉴权语义也会暴露参数校验行为。
+- 除 `GET /api/runs/stream` 外，所有 SSE 流式端点（包括 `POST /api/assistant/chat` 的 `emit()`）都必须在发送每一帧前调用 `_stream_access_revoked()` 复核远端会话与访问开关；一旦被吊销，须立即终止上游模型生成并关闭流连接，禁止已建流在吊销后继续吐出令牌（`9ab4e8de`）。
+
 ### 3. 容错与原子写入
 <!-- lesson: DATA-001 | 外部记忆文件损坏后的降级 | 持久化 损坏 memory | src/vibebaton/assistant_memory.py -->
 - 外部状态文件（如 `memory` 文件损坏 `20261207-160000-post-p15-fixes`）损坏时降级跳过而非中断主流程；
@@ -491,6 +507,10 @@
 <!-- lesson: DATA-011 | 不可信 JSON 解析与递归遍历须防 RecursionError 击穿 | RecursionError json.loads 深层嵌套 不可信 JSON 容错 | src/vibebaton/mcp_server.py, src/vibebaton/assistant_memory.py, src/vibebaton/quota_parser.py, src/vibebaton/opencode_api.py, tests/test_mcp_server.py, tests/test_assistant_memory_store.py | DATA-007 -->
 - Python 标准库 `json.loads` 在解析极深嵌套 JSON（如千层 `[` / `{`）时会抛出 `RecursionError`，而 `RecursionError` 不是 `ValueError` 或 `json.JSONDecodeError` 的子类；仅捕获 `ValueError` / `JSONDecodeError` 的解析与递归遍历入口会被恶意或损坏输入直接击穿，引发进程崩溃或未捕获异常。
 - 凡解析来自外部协议、标准输入、上游响应、CLI 输出或本地可编辑文件的 JSON，均须将 `RecursionError` 与 `ValueError` / `JSONDecodeError` 一并捕获并按非法输入安全降级：`mcp_server.py` 的图校验与 JSON-RPC 读循环、`assistant_memory.py` 的 `memory.json` 与 JSONL 读取、`quota_parser.py` 的限额输出解析及 `opencode_api.py` 的响应与缓存解码均已显式兜底 `RecursionError`（`92197c2d`、`b295f5de`）。
+
+<!-- lesson: DATA-012 | SQLite 多值过滤改用 UNION ALL、覆盖部分索引与 _init_schema 只读快路径谓词对齐 | SQLite UNION ALL idx_events_run_kind 覆盖部分索引 idx_events_run_activity MAX(created_at) _init_schema needs_reconcile BEGIN IMMEDIATE merge_intent | src/vibebaton/db.py, tests/test_db_indexes.py | DATA-008 DATA-009 -->
+- **多 `kind` 过滤与最新活动时间查询的索引计划**：`WHERE run_id = ? AND kind IN (...) ORDER BY id` 会令 SQLite 退化为经 `idx_events_run` 扫描该运行全部事件行，改写为按单 `kind` 拆分的 `UNION ALL` 查询（`_query_events_by_kinds`）可稳定命中 `idx_events_run_kind`（实测 ~45.8x 提速）；`MAX(created_at) ... WHERE kind NOT IN (...)` 则需建立覆盖部分索引 `idx_events_run_activity ON events(run_id, created_at, id) WHERE kind NOT IN (...)`（实测 ~239x 提速），并用 `EXPLAIN QUERY PLAN` 单测锁定。
+- **`_init_schema` 只读快路径谓词必须与实际对账条件完全一致**：若 `needs_reconcile` 漏掉对账逻辑中的排除项（如 `merge_intent`）或未按 `self.workspace` 限定 `phase_receipts` 检查范围，会导致每次只读打开都误判需要修复并获取 `BEGIN IMMEDIATE` 写锁，放大并发阻塞；任何对账过滤条件变更都必须同步更新只读快路径谓词（`4a246074`）。
 
 ---
 
