@@ -9257,3 +9257,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`e6b61825`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **74.4s（1 分 14 秒）**，累计较第 18 波 351.8s 提速 **277.4s / -78.9% / 4.73x**；回执 `e6b618257b30-023081c6bfd8`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_review.py` 1,500 行、`test_stdlib_only` 通过）。
+
+
+## 20261226-231500-opt-wave55-lessons2-134-studio-smoke-20of20
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@610e27e5`，代码提交 `c24d07f8`），按用户 7 小时连续优化授权完成最终收官自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **第 52–54 波 2 条工程经验入库（`c24d07f8`）**：新增 `GIT-008`（生产修复提交与封存候选路径零风险 Git 子进程去重，守住跨变更 TOCTOU 边界）与 `TEST-018`（高并发回归测试防抖与进程内 Git 模板目录缓存），经验库增至 **134 条**，通过 `search_lessons.py --build`/`--check` 与 `test_search_lessons` 9/9 校验。
+  - **隔离实例实机安全复验 20/20（100% 通过）**：确认 `GET /` 与 `GET /api/health` 均返回 `X-Frame-Options: DENY`、`Content-Security-Policy: frame-ancestors 'none'` 与 `X-Content-Type-Options: nosniff`，静态路径遍历均返 `403`、`gzip` 正常，远端配对/登录/未鉴权 `401 AUTH_REQUIRED`/桌面专属 `403 LOCAL_DESKTOP_ONLY`/吊销 `401`/禁用 `409 REMOTE_AUTH_DISABLED` 全链路通过。
+- **验证**：
+  - 契约与体量：`gen_studio_locations.py --check`、`search_lessons.py --check`（134 条）、`size_budget.py` 全部通过。
+  - 前端全量（`c24d07f8`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,504/4,504 passed**（零警告）、`vite build` 0 警告。
+  - Python 双平台独立全量（`c24d07f8`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时 **75.3s**，回执 `c24d07f89740-de62d0940a3a`）。
