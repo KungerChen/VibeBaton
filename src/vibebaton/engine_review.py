@@ -439,7 +439,7 @@ class ReviewMixin:
                 worktree_dir = self._worktree_root() / ("recheck-" + candidate.candidate_id)
         if not worktree_dir.exists():
             _engine.git_ops.restore_candidate_checkout(self.repo_path, worktree_dir, branch, candidate, self.cfg.worktree)
-        if _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch:
+        elif _engine.git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch:
             return stop("existing_candidate", candidate_ref=ref)
         self.store.update_task(node.run_id, spec.id, branch_name=branch, worktree_path=str(worktree_dir))
         if view.cycle != state.cycle:
@@ -648,13 +648,14 @@ class ReviewMixin:
             events = self.store.get_events(rid, limit=-1)
             if any(d["task_id"] == spec.id for d in self.store.list_open_decisions(rid)):
                 raise _engine.RepairStopped("pending_task_decision")
+            verified_source = _engine.evidence.check_gate_candidate(candidate, workdir) if sample and state.gate_suite and sample.evidence.candidate == candidate else None
             if sample:
-                sample.indexed_artifacts(events, workdir=workdir)
+                sample.indexed_artifacts(events, workdir=workdir, _verified_source=verified_source)
             elif self.store.get_repair_state(node):
                 raise _engine.RepairStopped("unexpected_task_state")
             if state.gate_suite:
-                validation = _engine.rr.ValidationRound(candidate, state.gate_suite.gate_suite_id, commands)
-                gates = _engine.evidence.index_gate_suite(validation, events, workdir=workdir)
+                gates = _engine.evidence.index_gate_suite(_engine.rr.ValidationRound(
+                    candidate, state.gate_suite.gate_suite_id, commands), events, workdir=workdir, _verified_source=verified_source)
             facts = _engine.rr.ProgressFacts(candidate, commands, gates.suite if gates is not None else None, (), (),
                                      candidate if sample and sample.evidence.delta_present else None)
             obligation = _engine.handoff_verification(events, spec.id)
@@ -694,8 +695,8 @@ class ReviewMixin:
                 or _engine._is_lock_token_alive(owner) or old.absolute() != old.resolve()):
             return False
         _engine.git_ops.require_repair_worktree(self.repo_path, old)
-        if (_engine.git_ops.check_sealed_candidate(old, candidate) != "HEAD"
-                or _engine.evidence.check_gate_candidate(candidate, old) != start.get("checkout")):
+        attachment, common, _ = _engine.git_ops._check_sealed_candidate_checkout(old, candidate)
+        if attachment != "HEAD" or _engine.evidence._checkout_digest(common, old, attachment) != start.get("checkout"):
             return False
         claimed = finished = False
         for event in events:
@@ -967,6 +968,7 @@ class ReviewMixin:
                                            _engine._run_git(self.repo_path, ["rev-parse", sha + "^{tree}"]).stdout.strip())
             state = self._open_retry_cycle(state, cycle, handback=replacement)
         _engine.git_ops.restore_candidate_checkout(self.repo_path, workdir, source, state.candidate, self.cfg.worktree)
+        verified = state.candidate
         deferrals = self.store.open_scope_deferrals(run_id, spec.id)
         ids = tuple(d["deferral_id"] for d in deferrals)
         zero = zero and bool(ids) and not state.current_rounds and not state.current_reviews
@@ -975,12 +977,13 @@ class ReviewMixin:
             state = self.store.get_repair_state(node)
             if _engine.rr.unwritten_amendment(state):
                 state = self.store.reopen_amendment(state)
-            _engine.git_ops.check_sealed_candidate(workdir, state.candidate)
+            if state.candidate != verified:
+                _engine.git_ops.check_sealed_candidate(workdir, state.candidate)
+            verified = None
             if _engine.resolve_ref_sha(workdir, "refs/heads/" + branch) != state.candidate.candidate_sha:
                 raise _engine.RepairStopped("milestone_moved")
-            pending = state.pending
+            pending, feedback = state.pending, ""
             amendment = bool(pending and pending.kind == "amendment")
-            feedback = ""
             if self._accepted_pass(state):
                 sample, _ = self._recovered_review(state, spec, workdir, unavailable="unverified_milestone_pass")
                 candidate = state.candidate
@@ -1110,11 +1113,10 @@ class ReviewMixin:
 
     @staticmethod
     def _review_workspace(workdir: Path, tree_sha: str) -> str:
-        tree, _, branch = _engine._run_git(workdir, ["rev-parse", "HEAD^{tree}", "--symbolic-full-name", "HEAD"]).stdout.partition("\n")
+        fast = _engine.git_ops._read_verified_head_tree_fast(workdir, tree_sha)
+        tree, branch = fast or _engine._run_git(workdir, ["rev-parse", "HEAD^{tree}", "--symbolic-full-name", "HEAD"]).stdout.partition("\n")[::2]
         try:
-            if tree.strip() == tree_sha:
-                _engine.git_ops.repair_checkout(workdir)
-                dirty = _engine.git_ops._repair_dirty(workdir)
+            dirty = _engine.git_ops.repair_checkout(workdir) and _engine.git_ops._repair_dirty(workdir) if tree.strip() == tree_sha else True
         except _engine.GitError as exc:
             raise _engine.SchemaValidationError("Review candidate changed in index or working tree") from exc
         if tree.strip() != tree_sha or dirty or _engine._run_git(workdir, ["write-tree"]).stdout.strip() != tree_sha:
@@ -1257,18 +1259,15 @@ class ReviewMixin:
         max_rate_limit_waits: int | None, cfg: _engine.BatonConfig, approvals: tuple[str, ...],
         pending_scope_deferrals: list[dict[str, Any]] | None, allowed_paths: list[str] | None,
     ) -> _engine.ReviewVerdict:
-        request = sample.request
-        candidate = request.candidate
-        node = candidate.node
-        run_id = node.run_id
+        request, candidate = sample.request, sample.request.candidate
+        node, run_id = candidate.node, candidate.node.run_id
         milestone = node.node_kind == "milestone"
         scope = request.review_kind in ("scope", "scope_review", "task_scope_review")
         state = self.store.get_repair_state(node)
         if (not state or state.pending != _engine.Pending("review", request)
                 or sample.evidence.refs != request.evidence or sample.evidence.candidate != candidate):
             raise _engine.SchemaValidationError("Stale review sample")
-        children = ()
-        deferrals = ()
+        children = deferrals = ()
         if milestone:
             tasks = self.store.get_tasks(run_id, node.target_id)
             if not isinstance(sample.spec, _engine.MilestoneSpec) or {t["id"] for t in tasks} != {
@@ -1336,15 +1335,17 @@ class ReviewMixin:
         selected = _engine.select_required_issues(state, sample.evidence, sample.impacts, children, sample.bindings)
         if (request.required_issue_ids, request.reused) != (selected.required_issue_ids, selected.reused):
             raise _engine.SchemaValidationError("Stale required issues or reuse evidence")
+        verified_source = None
         if (state.rounds and state.rounds[-1].output_candidate == candidate
                 and (key := state.rounds[-1].receipt_key) and key.startswith("repair/")):
             if not any(e["kind"] == "repair_scope_checked" and _engine.evidence._payload(e).get("evidence_key") == key
                        and _engine.evidence._payload(e).get("result") == "pending_review"
                        and _engine.evidence._payload(e).get("candidate") == asdict(candidate) for e in events):
                 raise _engine.SchemaValidationError("Missing sealed repair evidence")
-            _engine.git_ops.check_sealed_candidate(workdir, candidate)
+            att, common, _ = _engine.git_ops._check_sealed_candidate_checkout(workdir, candidate)
+            verified_source = _engine.evidence._checkout_digest(common, workdir, att)
         approvals = tuple(dict.fromkeys((*sample.approvals, *approvals)))
-        artifacts = sample.indexed_artifacts(events, workdir=workdir)
+        artifacts = sample.indexed_artifacts(events, workdir=workdir, _verified_source=verified_source)
         handoffs = _engine.handoff_reviews(events, node.target_id) if milestone else []
         for item in handoffs:
             if item["group"] == "integration":
@@ -1451,7 +1452,6 @@ class ReviewMixin:
                 operation = result.call_id
             if _engine.resolve_ref_sha(workdir, "HEAD") != candidate.candidate_sha:
                 raise _engine.SchemaValidationError("Review candidate changed during review")
-            self._review_workspace(workdir, candidate.tree_sha)
             _engine.evidence.read_repair_rfc(run_dir, sample.expected_hash, sample.recorded)
             current_events = self.store.get_events(run_id, limit=-1)
             if sample.indexed_artifacts(current_events, workdir=workdir) != artifacts:

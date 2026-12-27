@@ -3077,6 +3077,26 @@ def require_repair_worktree(repo: Path, workdir: Path) -> None:
         raise GitError("Expected independent linked repair worktree")
 
 
+def _read_verified_head_tree_fast(repo: Path, expected_tree: str) -> tuple[str, str] | None:
+    if not _FULL_SHA_RE.fullmatch(expected_tree) or _is_link_or_reparse(repo):
+        return None
+    dirs = _resolve_git_dirs_fast(repo)
+    if dirs is None or os.path.lexists(dirs[1] / "reftable"):
+        return None
+    live_head_sha, live_attachment = _read_head_live(dirs[0], dirs[1])
+    if live_head_sha is None or live_attachment is None:
+        return None
+    norm_common = os.path.normcase(str(dirs[1]))
+    with _VERIFIED_ANCESTRY_LOCK:
+        matched = any(
+            c == norm_common and cand == live_head_sha and tree == expected_tree
+            for c, _, cand, tree in _VERIFIED_ANCESTRY
+        )
+    if not matched:
+        return None
+    return expected_tree, live_attachment
+
+
 def _check_sealed_candidate_checkout(repo: Path, candidate: Candidate) -> tuple[str, Path, Path]:
     """Return ``(attachment, common_dir, git_dir)`` for a verified sealed candidate."""
     valid_shas = all(_FULL_SHA_RE.fullmatch(sha) for sha in (
@@ -3221,7 +3241,7 @@ def release_candidate_ref(repo: Path, candidate: Candidate) -> Literal["released
 
 
 def _candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
-                              sealed: set[str]) -> bool:
+                              sealed: set[str], *, tree_by_sha: dict[str, str] | None = None) -> bool:
     ref = "refs/heads/" + branch_name
     if _branch_exists(repo, branch_name) and resolve_ref_sha(repo, ref) not in sealed:
         return False
@@ -3239,9 +3259,14 @@ def _candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
         return False
     try:
         head = resolve_ref_sha(worktree_dir, "HEAD")
-        return (head in sealed and not _repair_dirty(worktree_dir)
-                and _run_git(worktree_dir, ["write-tree"]).stdout.strip()
-                == _run_git(worktree_dir, ["rev-parse", head + "^{tree}"]).stdout.strip())
+        if head not in sealed or _repair_dirty(worktree_dir):
+            return False
+        expected_tree = (
+            tree_by_sha[head]
+            if tree_by_sha and head in tree_by_sha
+            else _run_git(worktree_dir, ["rev-parse", head + "^{tree}"]).stdout.strip()
+        )
+        return _run_git(worktree_dir, ["write-tree"]).stdout.strip() == expected_tree
     except GitError:
         return False  # hidden index entries or modified presets are not provably sealed
 
@@ -3254,23 +3279,27 @@ def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
     Unregistered, redirected, dirty or unsealed content is left for a human takeover.
     """
     sealed = set()
+    tree_by_sha: dict[str, str] = {}
     for candidate in candidates:
         try:
             check_candidate_ref(repo, candidate)
         except CandidateRefError:
             continue
         sealed.add(candidate.candidate_sha)
-    return _candidate_checkout_owned(repo, worktree_dir, branch_name, sealed)
+        tree_by_sha[candidate.candidate_sha] = candidate.tree_sha
+    return _candidate_checkout_owned(repo, worktree_dir, branch_name, sealed, tree_by_sha=tree_by_sha)
 
 
 def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate: Candidate,
                                settings: WorktreeSettings | None = None) -> None:
     """Reattach a verified candidate without resetting a branch or replacing an existing directory."""
     check_candidate_ref(repo, candidate)
+    existed = workdir.exists()
     if (workdir.absolute() != workdir.resolve() or _is_link_or_reparse(workdir)
-            or not _candidate_checkout_owned(repo, workdir, branch, {candidate.candidate_sha})):
+            or not _candidate_checkout_owned(repo, workdir, branch, {candidate.candidate_sha},
+                                             tree_by_sha={candidate.candidate_sha: candidate.tree_sha})):
         raise GitError("Unowned or changed recovery checkout")
-    if not workdir.exists():
+    if not existed:
         # Git keeps a registration after a directory disappears. Remove only this
         # missing, unlocked checkout, preserving the branch and every other worktree.
         for path, *fields in _list_worktree_records(repo)[1:]:
@@ -3285,7 +3314,7 @@ def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate
             _run_git(repo, ["update-ref", "--no-deref", "refs/heads/" + branch, candidate.candidate_sha, ""])
         create_takeover_worktree(repo, workdir, branch, worktree_settings=settings)
     require_repair_worktree(repo, workdir)
-    if check_sealed_candidate(workdir, candidate) != "refs/heads/" + branch:
+    if not existed and check_sealed_candidate(workdir, candidate) != "refs/heads/" + branch:
         raise GitError("Unexpected recovery checkout branch")
 
 
