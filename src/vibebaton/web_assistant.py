@@ -626,16 +626,21 @@ def get_quota(
     return 200, result
 
 
-def get_chat_telemetry(server: _CanvasHTTPServer, session_id: str) -> tuple[int, dict[str, object]]:
+def get_chat_telemetry(
+    server: _CanvasHTTPServer, session_id: str, expected_workspace: tuple[str, int] | None = None,
+) -> tuple[int, dict[str, object]]:
     from .assistant import session_telemetry
 
-    session = server.assistant_sessions.get(session_id)
-    if session is None:
-        return 404, {"error": "Assistant session not found"}
     with server.config_lock:
+        root, generation = server.repo_path, server.workspace_generation
+        if expected_workspace is not None and expected_workspace != (str(root), generation):
+            return 409, {"code": "WORKSPACE_CHANGED", "error": "The workspace changed before loading telemetry"}
+        session = server.assistant_sessions.get(session_id)
+        if session is None:
+            return 404, {"error": "Assistant session not found"}
         try:
             snapshot = session_telemetry(
-                session, repo_root=server.repo_path, workspace_generation=server.workspace_generation,
+                session, repo_root=root, workspace_generation=generation,
             )
         except InvalidMessage as exc:
             return 409, {"code": "WORKSPACE_CHANGED", "error": str(exc)}

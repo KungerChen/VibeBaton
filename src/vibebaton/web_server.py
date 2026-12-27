@@ -4901,7 +4901,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         ))
 
     def _get_assistant_chat_telemetry(self, session_id: str) -> None:
-        self._send_json(*web_assistant.get_chat_telemetry(self.server, session_id))
+        self._send_json(*web_assistant.get_chat_telemetry(self.server, session_id, self._assistant_expected_workspace()))
 
     def _post_assistant_chat_compact(self, session_id: str) -> None:
         self._send_json(*web_assistant.post_chat_compact(self.server, session_id, self._read_json_body(optional=True)))

@@ -855,4 +855,56 @@ describe('MobileWorkbench', () => {
     await toggleFile(container, 'src/a.py');
     expect(rowBtn().getAttribute('aria-expanded')).toBe('false');
   });
+
+  test('revise binds targetInfo.workspace via withRunWorkspace', async () => {
+    const client = localClient();
+    const workspace = { path: '/repo/ws', generation: 3 };
+    const bound = localClient();
+    vi.spyOn(client, 'getMergeTarget').mockResolvedValue({
+      project: 'repo', run_id: 'run-mobile-01', base_ref: 'main', merge_sha: 'a'.repeat(40), workspace,
+    });
+    const withWorkspace = vi.spyOn(client, 'withRunWorkspace').mockReturnValue(bound);
+    const finalize = vi.spyOn(bound, 'finalizeRun').mockResolvedValue({
+      ok: true, run_id: 'run-mobile-01', action: 'revise', status: 'PAUSED',
+    } as never);
+
+    const { container, query, press } = await renderSignOff(client, 'en');
+    const reviseTextarea = collectElements(container, (el) => el.tagName === 'TEXTAREA')[0];
+    await typeNote(reviseTextarea, 'Fix edge case');
+    await press(query('data-mobile-revise')[0]);
+
+    expect(withWorkspace).toHaveBeenCalledExactlyOnceWith(workspace);
+    expect(finalize).toHaveBeenCalledExactlyOnceWith('run-mobile-01', { action: 'revise', note: 'Fix edge case' });
+  });
+
+  test('revise on an unattended run fetches previewUnattended and passes unattended.confirmation', async () => {
+    const client = localClient();
+    const workspace = { path: '/repo/ws', generation: 4 };
+    const bound = localClient();
+    vi.spyOn(client, 'getMergeTarget').mockResolvedValue({
+      project: 'repo', run_id: 'run-mobile-01', base_ref: 'main', merge_sha: 'a'.repeat(40), workspace,
+    });
+    const withWorkspace = vi.spyOn(client, 'withRunWorkspace').mockReturnValue(bound);
+    const preview = vi.spyOn(bound, 'previewUnattended').mockResolvedValue({ confirmation: 'tok-rev-1' } as never);
+    const finalize = vi.spyOn(bound, 'finalizeRun').mockResolvedValue({
+      ok: true, run_id: 'run-mobile-01', action: 'revise', status: 'SUPERSEDED',
+    } as never);
+    const snapshot = {
+      ...makeSnapshot('READY_FOR_FINAL_GATE'),
+      unattended: { merge_sha: 'a'.repeat(40), unresolved: [], actions: [] },
+    } as unknown as LiveRunSnapshot;
+
+    const { container, query, press } = await renderMobile(client, {
+      locale: 'en', snapshot, isRemoteSession: true, allowRemoteFinalize: true,
+    });
+    const reviseTextarea = collectElements(container, (el) => el.tagName === 'TEXTAREA')[0];
+    await typeNote(reviseTextarea, 'Tighten validation');
+    await press(query('data-mobile-revise')[0]);
+
+    expect(withWorkspace).toHaveBeenCalledExactlyOnceWith(workspace);
+    expect(preview).toHaveBeenCalledExactlyOnceWith({ parent_run_id: 'run-mobile-01', expected_workspace: workspace });
+    expect(finalize).toHaveBeenCalledExactlyOnceWith('run-mobile-01', {
+      action: 'revise', note: 'Tighten validation', unattended: { confirmation: 'tok-rev-1' },
+    });
+  });
 });

@@ -544,12 +544,21 @@ export function MobileWorkbench({
     setMergeFailure(null);
     setBusyAction(true);
     try {
-      // The merge goes to the workspace its target was read from.
-      const target = action === 'approve' && targetInfo?.workspace ? client.withRunWorkspace(targetInfo.workspace) : client;
+      // The action goes to the workspace its target was read from.
+      const workspace = targetInfo?.workspace;
+      const target = workspace ? client.withRunWorkspace(workspace) : client;
+      const unattended = action === 'revise'
+        && Boolean((snapshot as Partial<RunSnapshot> | null)?.unattended)
+        && workspace
+        && typeof target.previewUnattended === 'function'
+        ? { confirmation: (await target.previewUnattended({ parent_run_id: runId, expected_workspace: workspace })).confirmation }
+        : undefined;
+      if (!stillShown()) return;
       const result = await target.finalizeRun(runId, {
         action,
         note: reviseNote.trim(),
         ...(reviewedSha ? { background: true, reviewed_merge_sha: reviewedSha } : {}),
+        ...(unattended ? { unattended } : {}),
       });
       if (!stillShown()) return;
       if (action === 'revise') setReviseNote(value => value === reviseNote ? '' : value);
