@@ -833,3 +833,47 @@ test.each(receiptCases)('%s live gate verdict preserves the original note', (_, 
     expect(result.rawDetail).toBe('original');
   }
 });
+
+describe('liveEvents runtime guards', () => {
+  test.each(['en', 'zh'] as const)('omits invalid clock suffix for out-of-range reset_at in %s', (locale) => {
+    const payload = { provider: 'claude_sub', wait_sec: 120, reset_at: 1e16 };
+    const waiting = formatLiveEventMessage('quota_waiting_until_reset', '', locale, payload);
+    expect(waiting.summary).not.toContain('NaN');
+    expect(waiting.summary).not.toMatch(/resets \d|预计 .* 重置/);
+
+    const rateLimited = formatLiveEventMessage('quota_rate_limited', '', locale, payload);
+    expect(rateLimited.summary).not.toContain('NaN');
+    expect(rateLimited.summary).not.toMatch(/resets at|预计 .* 重置/);
+    expect(rateLimited.summary).toContain('Claude Code');
+  });
+
+  test('guards Object.prototype keys against colliding with plain lookup maps', () => {
+    for (const key of ['toString', 'constructor', 'valueOf']) {
+      for (const locale of ['en', 'zh'] as const) {
+        expect(translateEventKind(key, locale)).toBe(key);
+        expect(translateTier(key, locale)).toBe(key);
+
+        const emptyKind = formatLiveEventMessage(key, '', locale);
+        expect(emptyKind.summary).toBe(locale === 'en' ? 'Event recorded' : '已记录事件');
+
+        const modeEvent = formatLiveEventMessage('run_created', `Run created in ${key} mode`, locale);
+        expect(modeEvent.summary).not.toContain('native code');
+        expect(modeEvent.summary).toContain(key);
+
+        const cliEvent = formatLiveEventMessage('task_exec_error', `CLI execution failed (${key})`, locale);
+        expect(cliEvent.summary).not.toContain('native code');
+        expect(cliEvent.summary).toContain(key);
+
+        const repairStopped = formatLiveEventMessage('repair_stopped', '', locale, { reason: key });
+        expect(repairStopped.summary).not.toContain('undefined');
+        expect(repairStopped.summary).not.toContain('native code');
+
+        const roleCall = formatLiveEventMessage('role_invoked', `Invoking bulk_worker (codex_sub/gpt-6.2-sol)`, locale, {
+          purpose: key,
+        });
+        expect(roleCall.summary).not.toContain('undefined');
+        expect(roleCall.summary).not.toContain('native code');
+      }
+    }
+  });
+});

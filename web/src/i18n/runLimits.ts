@@ -18,6 +18,7 @@ export function isRunLimitKey(value: unknown): value is RunLimitKey {
 }
 
 export function formatLimitAmount(key: RunLimitKey, value: number, locale: Locale): string {
+  if (!Number.isFinite(value)) return '—';
   if (key === 'max_invocations') return String(value);
   if (key === 'max_model_minutes') return String(Number(value.toFixed(2)));
   return formatUsd(value, locale);
@@ -27,7 +28,7 @@ export function formatRunLimitsSummary(limits: RunLimits, locale: Locale): strin
   const copy = MESSAGES[locale].guided.limits;
   const values = RUN_LIMIT_KEYS.flatMap((key) => {
     const value = limits[key];
-    if (value <= 0) return [];
+    if (!Number.isFinite(value) || value <= 0) return [];
     if (key === 'max_invocations') return [copy.value.max_invocations(value)];
     const formatted = formatLimitAmount(key, value, locale);
     return [key === 'max_model_minutes'
@@ -41,23 +42,23 @@ export function limitUsageRows(
   state: RunLimitState | null | undefined,
   locale: Locale,
 ): { key: RunLimitKey; text: string; unreported?: string }[] {
-  if (!state?.limits) return [];
+  if (!state?.limits || !state.usage) return [];
   const copy = MESSAGES[locale].guided.limits;
   return RUN_LIMIT_KEYS.flatMap((key) => {
     const maximum = state.limits?.[key] ?? 0;
-    if (maximum <= 0) return [];
+    if (!Number.isFinite(maximum) || maximum <= 0) return [];
     const measured = key === 'max_invocations'
       ? state.usage.invocations
       : key === 'max_model_minutes'
         ? state.usage.model_minutes
         : state.usage.reported_cost_usd;
-    const used = formatLimitAmount(key, measured, locale);
+    const used = Number.isFinite(measured) ? formatLimitAmount(key, measured, locale) : '—';
     const max = formatLimitAmount(key, maximum, locale);
     const text = copy.usage[key](used, max);
     return [{
       key,
       text,
-      ...(key === 'max_reported_cost_usd'
+      ...(key === 'max_reported_cost_usd' && Number.isFinite(state.usage.unreported_cost_invocations)
         ? { unreported: copy.unreported(state.usage.unreported_cost_invocations) }
         : {}),
     }];
@@ -83,10 +84,11 @@ export function resumeAllowanceLabel(
   locale: Locale,
 ): string {
   const copy = MESSAGES[locale].guided.limits;
-  const allowance = projectLimits === null || projectLimits === undefined
+  const candidate = projectLimits === null || projectLimits === undefined
     ? pause.limit_value
     : projectLimits[pause.limit];
-  if (allowance <= 0) return copy.resumeRemoved;
+  const allowance = Number.isFinite(candidate) ? candidate : pause.limit_value;
+  if (!Number.isFinite(allowance) || allowance <= 0) return copy.resumeRemoved;
   if (pause.limit === 'max_invocations') return copy.resume.max_invocations(allowance);
   const formatted = formatLimitAmount(pause.limit, allowance, locale);
   return pause.limit === 'max_model_minutes'
