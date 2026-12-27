@@ -47,7 +47,8 @@ if ($CreateShortcut) {
     $shortcutPath = Join-Path $desktop "VibeBaton Studio.lnk"
     $iconPath = Join-Path $InstallRoot "web\public\favicon.ico"
     $launcherEntry = Join-Path $InstallRoot "scripts\launch_studio.pyw"
-    $launcherArgs = "`"$launcherEntry`" --repo `"$TargetRepo`" --port $Port"
+    $targetArg = if ($TargetRepo.EndsWith('\')) { "$TargetRepo." } else { $TargetRepo }
+    $launcherArgs = "`"$launcherEntry`" --repo `"$targetArg`" --port $Port"
     if ($Browser) {
         $launcherArgs += " --browser"
     }
