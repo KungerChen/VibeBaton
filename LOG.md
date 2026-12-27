@@ -8982,3 +8982,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`80817dc0`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,469/4,469 passed**（25.17s）、`vite build` 8.80s 0 警告。
   - Python 双平台独立全量（`5394262f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 20 Windows，**5,291 passed / 0 failed / 7 skipped**，耗时 **108.7s**，回执 `5394262fd2d2-541f81ac14f5`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-185700-opt-wave35-git-gpg-engine-lifecycle-app-i18n
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@ade5e865`，代码提交 `c65a6bd5`..`696e21ce`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **Git GPG 签名隔离、stash 恢复与损坏联接加固（`c65a6bd5`）**：`git_ops.py:_integrate_commits` 压缩提交补齐 `-c user.name=VibeBaton -c user.email=vibebaton@localhost -c commit.gpgsign=false`；`create_backup_tag` 补齐 `-c tag.gpgSign=false`；`_restore_exact_bytes` 对 `PermissionError`/`OSError` 容错并重试去只读，保证已应用 stash 始终清理；`restore_stashed_changes` 放宽至 64 位 SHA-256；`remove_worktree` 对损坏 Windows 联接 `resolve()` 捕获 `OSError`。
+  - **引擎分支回滚、负尝试数防护与取消排空（`696e21ce`）**：`engine.py`（净增 +10 行）新增 `_create_fresh_takeover` 在 `create_takeover_worktree` 失败时 CAS 回滚新建分支避免重试永久卡死；`_ProviderAuthExpired` 夹紧 `attempts=max(0, attempt - 1)`；`_execute_locked` 在取消子任务后先有界等待其完成清理再释放运行锁。
+  - **前端登出容错、锁屏快捷键隔离与无障碍/i18n 防御（`9b870def`、`9266df13`）**：`App.tsx` 捕获 `signOutRemote` 失败并弹错、锁屏/移动端禁用全局快捷键且锁屏时关闭浮层；`GraphEditor.tsx:EditableField` 消除嵌套 `<label>` 改为 `<div>` + `htmlFor`/`useId()`；`i18n/runLimits.ts` 防御缺失 `usage`/非有限数值 `TypeError`；`i18n/liveEvents.ts` 与 `presets.ts` 拦截超界 `reset_at` 的 `NaN:NaN` 渲染并为全部字典查表补齐 `Object.hasOwn` 防止原型链键名碰撞。
+- **验证**：
+  - 前端全量（`9266df13`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,479/4,479 passed**（24.75s）、`vite build` 9.22s 0 警告。
+  - Python 双平台独立全量（`696e21ce`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 20 Windows，**5,299 passed / 0 failed / 7 skipped**，耗时再刷新低至 **107.4s**，累计较第 18 波提速 **244.4s / -69.5%**；回执 `696e21ce1ebf-ba1e52c53faa`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +10、无超 1,500 行新文件）。
