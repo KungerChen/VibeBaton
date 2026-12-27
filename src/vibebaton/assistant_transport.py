@@ -421,15 +421,20 @@ def _read_stream(
     usage: TokenUsage | None = None
     billed_cost: float | None = None
     finish_reason: str | None = None
+    total_bytes = 0
     while cancel_token is None or not cancel_token.cancelled:
+        remaining = _MAX_RESPONSE_BYTES - total_bytes
         try:
-            raw = response.readline()
+            raw = response.readline(remaining + 1)
         except (OSError, http.client.HTTPException):
             if cancel_token is not None and cancel_token.cancelled:
                 break
             raise
         if not raw or (cancel_token is not None and cancel_token.cancelled):
             break
+        total_bytes += len(raw)
+        if total_bytes > _MAX_RESPONSE_BYTES:
+            raise TransportError("Chat Completions response exceeded the size limit")
         if not raw.startswith(b"data:"):
             continue
         event = raw[len(b"data:"):].strip()

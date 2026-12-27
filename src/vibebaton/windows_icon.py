@@ -387,6 +387,7 @@ class WindowsTaskbarIconGuard:
         self._poll_interval_ms = max(50, int(poll_interval_ms))
         self._icon_cache: dict[int, int] = {}
         self._stop_event_handle: int | None = None
+        self._state_lock = threading.Lock()
         self._stop_flag = threading.Event()
         self._thread: threading.Thread | None = None
         self._hook_callback = None
@@ -449,6 +450,16 @@ class WindowsTaskbarIconGuard:
                 pass
         self._icon_cache.clear()
 
+    def _close_stop_event(self) -> None:
+        with self._state_lock:
+            handle = self._stop_event_handle
+            self._stop_event_handle = None
+            if handle and isinstance(self._backend, _Win32IconBackend):
+                try:
+                    self._backend.close_handle(handle)
+                except OSError:
+                    pass
+
     def _run_loop(self) -> None:
         backend = self._backend
         assert isinstance(backend, _Win32IconBackend)
@@ -467,13 +478,13 @@ class WindowsTaskbarIconGuard:
             if hwnd and id_object == OBJID_WINDOW:
                 dirty = True
 
-        self._hook_callback = backend.make_event_callback(_on_win_event)
-        for event_id in (EVENT_OBJECT_SHOW, EVENT_OBJECT_NAMECHANGE):
-            hook = backend.set_win_event_hook(event_id, self._hook_callback)
-            if hook:
-                self._hooks.append(hook)
-
         try:
+            self._hook_callback = backend.make_event_callback(_on_win_event)
+            for event_id in (EVENT_OBJECT_SHOW, EVENT_OBJECT_NAMECHANGE):
+                hook = backend.set_win_event_hook(event_id, self._hook_callback)
+                if hook:
+                    self._hooks.append(hook)
+
             self.sync_once()
             stop_handle = self._stop_event_handle
             while not self._stop_flag.is_set() and stop_handle:
@@ -491,6 +502,8 @@ class WindowsTaskbarIconGuard:
                     pass
             self._hooks.clear()
             self._hook_callback = None
+            self.release_icons()
+            self._close_stop_event()
 
     def start(self) -> None:
         """Start the background Win32 watcher thread (idempotent)."""
@@ -512,20 +525,19 @@ class WindowsTaskbarIconGuard:
     def stop(self, timeout: float = 2.0) -> None:
         """Stop the watcher thread, unhook Win32 event listeners, and destroy cached icons."""
         self._stop_flag.set()
-        if isinstance(self._backend, _Win32IconBackend) and self._stop_event_handle:
-            try:
-                self._backend.signal_stop_event(self._stop_event_handle)
-            except OSError:
-                pass
+        with self._state_lock:
+            if isinstance(self._backend, _Win32IconBackend) and self._stop_event_handle:
+                try:
+                    self._backend.signal_stop_event(self._stop_event_handle)
+                except OSError:
+                    pass
         if self._thread is not None:
             self._thread.join(timeout=timeout)
-            self._thread = None
-        if isinstance(self._backend, _Win32IconBackend) and self._stop_event_handle:
-            try:
-                self._backend.close_handle(self._stop_event_handle)
-            except OSError:
-                pass
-            self._stop_event_handle = None
+        still_alive = self._thread is not None and self._thread.is_alive()
+        if still_alive:
+            return
+        self._thread = None
+        self._close_stop_event()
         self.release_icons()
 
 

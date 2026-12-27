@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
@@ -234,15 +236,32 @@ def default_profile_path(config_path: str | Path) -> Path:
     return Path(config_path).with_name("assistant_profile.json")
 
 
+def _comparable_path(path: Path) -> Path:
+    """Normalize Windows extended-length prefixes and case for path comparisons."""
+    if sys.platform != "win32":
+        return path
+    text = str(path)
+    if text[:8].upper() == "\\\\?\\UNC\\":
+        text = "\\\\" + text[8:]
+    elif text.startswith("\\\\?\\"):
+        rest = text[len("\\\\?\\"):]
+        if len(rest) >= 3 and rest[0].isalpha() and rest[1] == ":" and rest[2] == "\\":
+            text = rest
+    return Path(os.path.normcase(text))
+
+
 def profile_path_available(
     path: str | Path, config_path: str | Path, credentials_path: str | Path,
     usage_path: str | Path, workspace: str | Path,
 ) -> bool:
     """Check that the persona file is outside the workspace and other local settings."""
     try:
-        candidate = Path(path).expanduser().resolve()
-        workspace_root = Path(workspace).expanduser().resolve()
-        occupied = {Path(other).expanduser().resolve() for other in (config_path, credentials_path, usage_path)}
+        candidate = _comparable_path(Path(path).expanduser().resolve())
+        workspace_root = _comparable_path(Path(workspace).expanduser().resolve())
+        occupied = {
+            _comparable_path(Path(other).expanduser().resolve())
+            for other in (config_path, credentials_path, usage_path)
+        }
     except (OSError, RuntimeError, ValueError):
         return False
     return candidate not in occupied and not candidate.is_relative_to(workspace_root)

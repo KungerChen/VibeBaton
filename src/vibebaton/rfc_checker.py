@@ -379,7 +379,7 @@ def extract_boundary_sections(rfc_text: str) -> str:
         else:
             heading = _HEADING_RE.match(line)
         if heading is not None:
-            level = len(line.lstrip(" ")) - len(line.lstrip(" ").lstrip("#"))
+            level = _atx_heading_level(line)
             if active_level is not None and level <= active_level:
                 active_level = None
             if active_level is None and _BOUNDARY_HEADING.search(heading.group("label")):

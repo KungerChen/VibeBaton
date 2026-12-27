@@ -320,6 +320,31 @@ class TestUsageLedgerConcurrencyAndRotation(unittest.TestCase):
                 self.assertAlmostEqual(ledger.total_cost().amount or 0.0, float(idx + 1))
             self.assertLessEqual(len(assistant_telemetry._total_cost_cache), 4)
 
+    def test_cost_total_add_rejects_non_finite_and_overflow(self) -> None:
+        total = assistant_telemetry.CostTotal()
+        total.add(float("nan"), "billed")
+        total.add(float("inf"), "billed")
+        total.add(float("-inf"), "api_estimate")
+        self.assertIsNone(total.amount)
+        self.assertIsNone(total.source)
+
+        total.add(1e308, "billed")
+        self.assertEqual(total.amount, 1e308)
+        self.assertEqual(total.source, "billed")
+
+        # Summing 1e308 + 1e308 overflows float to inf; amount and source must remain finite/unchanged.
+        total.add(1e308, "api_estimate")
+        self.assertEqual(total.amount, 1e308)
+        self.assertEqual(total.source, "billed")
+        json.dumps({"total_cost_usd": total.amount}, allow_nan=False)
+
+        # Ledger total_cost() with overflowing rows stays finite and does not poison cache.
+        self._append_row("m-big-1", reported_cost_usd=1e308)
+        self._append_row("m-big-2", reported_cost_usd=1e308)
+        ledger_total = self.ledger.total_cost()
+        self.assertEqual(ledger_total.amount, 1e308)
+        json.dumps({"total_cost_usd": ledger_total.amount}, allow_nan=False)
+
 
 if __name__ == "__main__":
     unittest.main()

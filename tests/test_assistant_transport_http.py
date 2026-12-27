@@ -897,3 +897,38 @@ class TestAnthropicMessagesTransport(unittest.TestCase):
         self.assertEqual(r2.text, "closed")
         self.assertEqual(len(connections_seen), 2)
 
+    def test_stream_enforces_max_response_bytes_per_line_and_cumulatively(self) -> None:
+        import io
+        from unittest.mock import patch
+        from vibebaton import assistant_transport
+
+        class _CappedStreamResponse:
+            def __init__(self, payload: bytes) -> None:
+                self._buf = io.BytesIO(payload)
+                self.limits: list[int] = []
+
+            def readline(self, limit: int = -1) -> bytes:
+                self.limits.append(limit)
+                return self._buf.readline(limit)
+
+        # Single oversized line without a newline is bounded by readline(remaining + 1).
+        oversized_line = _CappedStreamResponse(b"data: " + b"x" * 200)
+        with patch.object(assistant_transport, "_MAX_RESPONSE_BYTES", 64):
+            with self.assertRaisesRegex(TransportError, "exceeded the size limit"):
+                assistant_transport._read_stream(oversized_line, None, None)  # type: ignore[arg-type]
+        self.assertEqual(oversized_line.limits, [65])
+
+        # Cumulative multi-line SSE payload exceeding the cap raises TransportError.
+        line = b'data: {"choices":[{"delta":{"content":"a"}}]}\n'
+        cumulative = _CappedStreamResponse(line * 3)
+        with patch.object(assistant_transport, "_MAX_RESPONSE_BYTES", len(line) * 2):
+            with self.assertRaisesRegex(TransportError, "exceeded the size limit"):
+                assistant_transport._read_stream(cumulative, None, None)  # type: ignore[arg-type]
+        self.assertEqual(cumulative.limits, [len(line) * 2 + 1, len(line) + 1, 1])
+
+        # Exact limit succeeds when followed by EOF.
+        exact = _CappedStreamResponse(line * 2)
+        with patch.object(assistant_transport, "_MAX_RESPONSE_BYTES", len(line) * 2):
+            result = assistant_transport._read_stream(exact, None, None)  # type: ignore[arg-type]
+        self.assertEqual(result.text, "aa")
+
