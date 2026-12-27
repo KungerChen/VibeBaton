@@ -9220,3 +9220,17 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`85141bd1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时 **78.0s**，回执 `85141bd10e8f-cc53e55d72f8`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-223700-opt-wave52-nosniff-flakes-git-template-77s
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@2582b077`，代码提交 `21982fd5`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **补齐 `X-Content-Type-Options: nosniff` 安全头与 `serve_forever` 透传（`21982fd5`）**：`src/vibebaton/web_server.py`（净增 +1 行）在 `_CanvasRequestHandler.send_response()` 统一发送 `X-Content-Type-Options: nosniff` 覆盖所有静态资源、API 与 `OPTIONS` 响应，并为 `VibeBatonWebServer.serve_forever()` 支持可选 `poll_interval`。
+  - **消除 3 处实测历史抖动**：`test_assistant_telemetry.py` 轮转等待从 `0.15s` 放宽至 `2.0s`（消除 48 轮中 8 次 / 16.7% 抖动）；`test_cli_error_boundaries.py` 补齐 `poll_interval=0.01` 与 `thread.join(timeout=5)`；`test_credentials.py` 放宽并发负载下的上限至 `2.0s`。
+  - **100% 覆盖无损测试提速**：移除 `_unattended_dispatch_support.py:bulk_worker` 冗余 `sleep(0.1)`；补齐其余 4 个 HTTP 测试模块 `poll_interval=0.01`；在 `lineage_fixtures.py`、`test_repair_scope.py`、`test_repair_milestones.py`、`test_milestone_recovery.py` 引入进程内模板 `.git` 缓存（15 个定向模块减少 **7,189 次** Git 子进程调用 / -17.7%，累计节省 31.4s CPU）。
+  - **实机验证**：完成 Wheel 打包 + 干净 venv 无依赖 6 项 CLI 冒烟（100% 通过），以及隔离实例 7,500 事件 HTTP 安全与延迟实测（`GET /api/briefing` 1.57ms、`presets` 5.46ms、`runs/<id>` 6.61ms、`runs` 6.73ms、`report` 6.89ms）。
+- **验证**：
+  - Python 双平台独立全量（`21982fd5`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时再刷新低至 **77.4s（1 分 17 秒）**，累计较第 18 波 351.8s 提速 **274.4s / -78.0% / 4.55x**；回执 `21982fd5ed94-613fabee9d7e`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +1、`engine.py` +0、无超 1,500 行新文件）。
