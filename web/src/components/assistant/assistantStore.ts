@@ -914,8 +914,12 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
 
   function setCurrentWorkspace(workspace: WorkspaceIdentity) {
     // The workbench receives this app-wide selection too.
+    ++workspaceRead;
+    const pending = pendingWorkspaceVerification;
+    pendingWorkspaceVerification = null;
     workbenchWorkspace = workspace;
-    updateWorkspace(workspace);
+    updateWorkspace(workspace, pending ? 'verified' : state.workspaceVerification);
+    pending?.resolve(state.currentWorkspace);
   }
 
   function finishWorkspaceVerification(workspace: WorkspaceIdentity | null) {

@@ -1,6 +1,6 @@
 import { act, createElement, Fragment, StrictMode, useCallback, useState, type ReactElement } from 'react';
 import { afterEach, beforeEach, assert, expect, test, vi } from 'vitest';
-import App from './App';
+import App, { REMOTE_AUTH_LOCK_STORAGE_KEY } from './App';
 import { assistantStore } from './components/assistant/assistantStore';
 import { isTermLensOn, setTermLensOn } from './components/term/termStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
@@ -870,4 +870,81 @@ test('global shortcuts are disabled while locked (authRequired)', async () => {
   expect(isTermLensOn()).toBe(true);
   expect(assistantStore.getSnapshot().open).toBe(false);
   expect(collectElements(container, (el) => el.className.includes('command-palette'))).toEqual([]);
+});
+
+test.each([
+  [401, 'AUTH_REQUIRED'],
+  [403, 'PLAINTEXT_LAN_DISABLED'],
+] as const)('HTTP %i %s locks an unlocked session back to RemoteLoginView', async (status, code) => {
+  vi.useFakeTimers();
+  vi.mocked(RemoteLoginView).mockClear();
+  let locked = false;
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'http://studio.test').pathname;
+    if (path === '/api/health') {
+      return locked
+        ? Response.json({ status: 'auth_required', auth_required: true, transport_allowed: status !== 403 }, { status: 401 })
+        : Response.json({ status: 'ok' });
+    }
+    if (path === '/api/inbox-briefing' && locked) {
+      return Response.json({ code, error: 'locked' }, { status });
+    }
+    return fetchLandingApp(path);
+  });
+
+  await mountApp({ location: { hash: '#/blueprint' } }, { locale: 'en' });
+  await act(async () => { await Promise.resolve(); });
+  expect(vi.mocked(RemoteLoginView)).not.toHaveBeenCalled();
+
+  locked = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  await act(async () => { await vi.dynamicImportSettled(); });
+
+  expect(vi.mocked(RemoteLoginView)).toHaveBeenCalled();
+  const loginProps = vi.mocked(RemoteLoginView).mock.lastCall![0];
+  expect(loginProps.client.transportAllowed).toBe(status !== 403);
+});
+
+test('storage event from a sibling tab sign-out triggers session reload and locks the tab', async () => {
+  vi.mocked(RemoteLoginView).mockClear();
+  let locked = false;
+  let healthCalls = 0;
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'http://studio.test').pathname;
+    if (path === '/api/health') {
+      healthCalls += 1;
+      return locked
+        ? Response.json({ status: 'auth_required', auth_required: true }, { status: 401 })
+        : Response.json({ status: 'ok' });
+    }
+    return fetchLandingApp(path);
+  });
+
+  const { win, unmount } = await mountApp({ location: { hash: '#/blueprint' } }, { locale: 'en' });
+  await act(async () => { await Promise.resolve(); });
+  expect(vi.mocked(RemoteLoginView)).not.toHaveBeenCalled();
+
+  locked = true;
+  const before = healthCalls;
+  await act(async () => {
+    win.dispatchEvent(Object.assign(new Event('storage'), {
+      key: REMOTE_AUTH_LOCK_STORAGE_KEY,
+      newValue: String(Date.now()),
+    }));
+    await Promise.resolve();
+  });
+  await act(async () => { await vi.dynamicImportSettled(); });
+
+  expect(healthCalls).toBe(before + 1);
+  expect(vi.mocked(RemoteLoginView)).toHaveBeenCalled();
+
+  // After unmount, storage events no longer trigger health checks.
+  unmount();
+  const afterUnmount = healthCalls;
+  win.dispatchEvent(Object.assign(new Event('storage'), {
+    key: REMOTE_AUTH_LOCK_STORAGE_KEY,
+    newValue: String(Date.now() + 1),
+  }));
+  await Promise.resolve();
+  expect(healthCalls).toBe(afterUnmount);
 });
