@@ -212,14 +212,21 @@ def _executor_hashes(root: Path) -> dict[str, str]:
 
 def _wsl_pytest_available() -> bool:
     try:
-        from wsl_trial import DISTRO, NO_WINDOW
+        from wsl_trial import DISTRO, NO_WINDOW, wsl_executable
     except ImportError:
         DISTRO = "Ubuntu-24.04"
         NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+        def wsl_executable() -> str:
+            if sys.platform == "win32":
+                candidate = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wsl.exe"
+                if candidate.is_file():
+                    return str(candidate)
+            return "wsl.exe"
     code = "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('pytest') else 3)"
     try:
         proc = subprocess.run(
-            ["wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec", "/usr/bin/env", "-i",
+            [wsl_executable(), "--distribution", DISTRO, "--cd", "/", "--exec", "/usr/bin/env", "-i",
              "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8", "/usr/bin/python3", "-I", "-B",
              "-c", code],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,

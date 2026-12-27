@@ -231,11 +231,19 @@ def run_native(sha, out, modules, options=None, *, targeted=False):
     print(f"Windows · {len(modules)} modules · SHA {sha}", flush=True)
     with (out/"run-0.log").open("xb") as log:
         with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NO_WINDOW) as proc:
-            for line in proc.stdout:
-                log.write(line)
-                if line.startswith(b"[") and b" tests " in line and len(line) < 190:
-                    print("Windows", line.decode("utf-8", "replace").rstrip(), flush=True)
-            rc = proc.wait()
+            try:
+                for line in proc.stdout:
+                    log.write(line)
+                    if line.startswith(b"[") and b" tests " in line and len(line) < 190:
+                        print("Windows", line.decode("utf-8", "replace").rstrip(), flush=True)
+                rc = proc.wait()
+            except BaseException:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                proc.wait()
+                raise
     metrics_files = sorted(out.glob("*.jsonl"))
     if len(metrics_files) != 1:
         log_tail = (out / "run-0.log").read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
