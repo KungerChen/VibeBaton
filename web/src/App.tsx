@@ -460,11 +460,13 @@ function AppContent() {
     }
   });
 
+  // Reloading the same list, or one where only the elapsed time moved on, is no reason to read the briefing again.
+  const runListContent = useMemo(() => JSON.stringify(recentRuns, (key, value) => key === 'elapsed_sec' ? undefined : value), [recentRuns]);
   useEffect(() => {
     if (mode === 'local' && !authRequired) {
       void refreshInboxBriefing();
     }
-  }, [mode, authRequired, recentRuns, liveRunStatus, workspaceChangeCount]);
+  }, [mode, authRequired, runListContent, liveRunStatus, workspaceChangeCount]);
 
   function applyScene(updated: SceneModeResponse) {
     const requests = sceneModeRequests.current;
@@ -505,19 +507,14 @@ function AppContent() {
     if (mode !== 'local' || authRequired) return;
     const inboxSequence = inboxRequests.current;
     // A hidden tab does not poll. One request refreshes the inbox and briefing on return.
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void refreshInboxBriefing();
-    }, 5000);
+    const refreshVisible = () => { if (document.visibilityState !== 'hidden') void refreshInboxBriefing(); };
+    const timer = window.setInterval(refreshVisible, 5000);
     const maybeRefreshScene = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (Date.now() - lastSceneRefresh.current >= 60_000) refreshSceneMode();
+      if (document.visibilityState !== 'hidden' && Date.now() - lastSceneRefresh.current >= 60_000) refreshSceneMode();
     };
     const onVisibility = () => {
-      if (document.visibilityState !== 'hidden') {
-        void refreshInboxBriefing();
-        maybeRefreshScene();
-      }
+      refreshVisible();
+      maybeRefreshScene();
     };
     document.addEventListener?.('visibilitychange', onVisibility);
     window.addEventListener?.('focus', maybeRefreshScene);

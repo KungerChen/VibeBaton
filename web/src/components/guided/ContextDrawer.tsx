@@ -253,19 +253,15 @@ interface DrawerApprovalProps {
   onApprovalRefresh?: (runId: string) => void;
 }
 
+const RUN_REPORT_METHODS = ['getRunReport', 'getPricing', 'syncPricing', 'saveCustomPricing'] as const;
 function hasRunReportClient(client: RunOverviewClient | undefined): client is RunReportClient {
-  return !!client
-    && typeof client.getRunReport === 'function'
-    && typeof client.getPricing === 'function'
-    && typeof client.syncPricing === 'function'
-    && typeof client.saveCustomPricing === 'function';
+  return RUN_REPORT_METHODS.every((method) => typeof client?.[method] === 'function');
 }
 
 /** Replay deferrals in event order, including when only the local window is available. */
 function openDeferralCount(events: readonly Record<string, unknown>[]): number {
   const open = new Set<string>();
-  for (const event of events) {
-    if (event.kind !== 'scope_deferred' && event.kind !== 'scope_deferred_resolved') continue;
+  for (const event of events.filter(isOverviewEvent)) {
     const { deferral_id: id, deferral_ids: resolved } = eventPayload(event);
     if (event.kind === 'scope_deferred' && typeof id === 'string' && id) open.add(id);
     if (event.kind === 'scope_deferred_resolved' && Array.isArray(resolved)) resolved.forEach((item) => open.delete(item));
@@ -276,21 +272,28 @@ function openDeferralCount(events: readonly Record<string, unknown>[]): number {
 const OVERVIEW_EVENT_KINDS: unknown[] = ['scope_deferred', 'scope_deferred_resolved', 'plan_lint_reported', 'plan_lint_failed'];
 const isOverviewEvent = ({ kind }: Record<string, unknown>) => OVERVIEW_EVENT_KINDS.includes(kind);
 
+/** The next window dropped the last event of the previous one, or holds an overview event the previous one did not. */
+const missesOverviewEvents = (previous: RunSnapshot['events'], next: RunSnapshot['events']) =>
+  !next.some(({ id }) => id === previous.at(-1)?.id)
+    || next.some((event) => isOverviewEvent(event) && !previous.some(({ id, kind }) => id === event.id && kind === event.kind));
+
 function useOverviewEvents(runId: string, events: RunSnapshot['events'], client?: RunOverviewClient) {
   // Deferrals and plan checks can predate the workbench's capped event window.
   const useFullHistory = Boolean(runId && events.length === LIVE_EVENT_LIMIT && client?.getRun);
-  const latestEventId = useMemo(() => events.filter(isOverviewEvent).at(-1)?.id, [events]);
-  // The same run ID behind another client belongs to another workspace, so its history never carries over.
-  const source = useMemo(() => ({ client, runId, latestEventId }), [client, latestEventId, runId]);
+  const [seen, setSeen] = useState({ client, runId, events, source: {} });
+  let { source } = seen;
+  if (seen.client !== client || seen.runId !== runId || seen.events !== events) {
+    // The same run ID behind another client belongs to another workspace, so its history never carries over.
+    if (seen.client !== client || seen.runId !== runId || missesOverviewEvents(seen.events, events)) source = {};
+    setSeen({ client, runId, events, source });
+  }
   const [history, setHistory] = useState<{ source: object; events: RunSnapshot['events'] }>();
   useEffect(() => {
     if (!useFullHistory || !client?.getRun) return;
     let active = true;
     // An older service, or a client with only getRun, answers with the whole history.
-    void (client.getRunOverviewEvents?.(runId) ?? client.getRun(runId)).then((run) => {
+    void (client.getRunOverviewEvents?.(runId) ?? client.getRun(runId)).catch(() => ({ events })).then((run) => {
       if (active) setHistory({ source, events: run.events.filter(isOverviewEvent) });
-    }, () => {
-      if (active) setHistory({ source, events: events.filter(isOverviewEvent) });
     });
     return () => { active = false; };
   }, [client, runId, source, useFullHistory]);
@@ -884,8 +887,7 @@ export function RunOverviewPanel({
                 const { active, durationSec } = modelTimings[index];
                 const average = active && item.calls > 0 ? durationSec / item.calls : item.avg_sec;
                 // The server's share is of the total model time; recount it once active models have moved on.
-                const rawShare = typeof item.share_pct === 'number' && Number.isFinite(item.share_pct) ? item.share_pct : 0;
-                const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : rawShare;
+                const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : count(item.share_pct);
                 return (
                   <li key={item.actor} className="context-drawer__row">
                     <span className="context-drawer__row-main">
