@@ -2420,9 +2420,10 @@ export class BatonApiClient {
 
   /** Registers the provider display names a response carries, on its own field or on each provider. */
   private async readProviderNames<T extends Partial<ConfiguredProvidersResponse>>(
-    path: string, write?: { method: 'POST'; body: object },
+    path: string, write?: { method: 'POST'; body: object }, signal?: AbortSignal,
   ): Promise<T> {
-    const result = await this.requestJson<T>(path, write);
+    const result = await this.requestJson<T>(path, write, signal);
+    if (signal?.aborted) return result;
     registerProviderDisplayNames(result.provider_display_names);
     registerProviderDisplayNames(Object.fromEntries(
       Object.entries(result.providers ?? {}).map(([name, entry]) => [name, entry.display_name ?? '']),
@@ -3179,8 +3180,8 @@ export class BatonApiClient {
     return session;
   }
 
-  getL0Models(): Promise<L0ModelsResult> {
-    return this.requestJson('/api/guided/l0-models');
+  getL0Models(signal?: AbortSignal): Promise<L0ModelsResult> {
+    return this.requestJson('/api/guided/l0-models', undefined, signal);
   }
 
   /** `keepTeam`: the page shows a team for this blueprint already, which stays while Settings and its tools are the same. */
@@ -3214,8 +3215,8 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  getModelCatalog(): Promise<ModelCatalogResponse> {
-    return this.readProviderNames('/api/models/catalog');
+  getModelCatalog(signal?: AbortSignal): Promise<ModelCatalogResponse> {
+    return this.readProviderNames('/api/models/catalog', undefined, signal);
   }
 
   refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {
