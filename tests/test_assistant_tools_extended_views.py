@@ -348,6 +348,27 @@ class ExtendedAssistantViewsTests(unittest.TestCase):
         self.assertFalse(denied.ok)
         self.assertEqual(denied.code, BOUNDARY_CREDENTIALS)
 
+    def test_get_git_diff_uses_no_patch_when_commit_only_touches_excluded_files(self) -> None:
+        _git(self.repo, "checkout", "-b", "secret-only")
+        (self.repo / ".ENV").write_text("SECRET=1\n", encoding="utf-8")
+        (self.repo / "keys").mkdir(exist_ok=True)
+        (self.repo / "keys" / "id_rsa").write_text("private-key\n", encoding="utf-8")
+        (self.repo / "secret.KEY").write_text("key-material\n", encoding="utf-8")
+        (self.repo / ".baton").mkdir(exist_ok=True)
+        (self.repo / ".baton" / "internal.log").write_text("internal\n", encoding="utf-8")
+        _git(self.repo, "add", "-f", ".ENV", "keys/id_rsa", "secret.KEY", ".baton/internal.log")
+        _git(self.repo, "commit", "-m", "Excluded files only")
+        secret_sha = _git(self.repo, "rev-parse", "HEAD")
+        _git(self.repo, "checkout", "main")
+
+        res = call_tool("get_git_diff", self.context, {"commit": secret_sha})
+        self.assertTrue(res.ok)
+        self.assertEqual(res.data["files"], [])
+        self.assertIn("Excluded files only", res.data["diff"])
+        for leaked in (".ENV", "id_rsa", "secret.KEY", ".baton", "internal.log"):
+            with self.subTest(leaked=leaked):
+                self.assertNotIn(leaked, res.data["diff"])
+
 
 if __name__ == "__main__":
     unittest.main()

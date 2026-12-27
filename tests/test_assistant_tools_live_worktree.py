@@ -341,6 +341,30 @@ class LiveAndWorktreeToolsTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("redirected", result.data["reason"])
 
+    def test_validated_task_worktree_rejects_redirected_baton_dir(self) -> None:
+        baton_dir = (self.repo / ".baton").resolve()
+        with mock.patch(
+            "vibebaton.assistant_tools_run._is_link_or_reparse",
+            side_effect=lambda p: Path(p) == baton_dir,
+        ):
+            result = call_tool("get_task_diff", self.context, {"run_id": self.run_id, "task_id": "T1"})
+        self.assertFalse(result.ok)
+        self.assertIn("redirected", result.data["reason"])
+
+        outside = self.directory / "escaped-worktrees"
+        outside.mkdir()
+        real_resolve = Path.resolve
+
+        def redirected_resolve(path_self: Path, *args: object, **kwargs: object) -> Path:
+            if path_self == baton_dir / "worktrees":
+                return outside
+            return real_resolve(path_self, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", autospec=True, side_effect=redirected_resolve):
+            result = call_tool("get_task_diff", self.context, {"run_id": self.run_id, "task_id": "T1"})
+        self.assertFalse(result.ok)
+        self.assertIn("redirected", result.data["reason"])
+
     def test_read_task_file_reads_lines_and_enforces_boundaries(self) -> None:
         (self.worktree_dir / "src" / "new_file.py").write_text(
             "".join(f"row {n}\n" for n in range(1, 25)) + f"secret = '{self.secret}'\n",

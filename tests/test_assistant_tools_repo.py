@@ -467,6 +467,46 @@ class TestRepositoryTools(unittest.TestCase):
         self.assertIn("limit", direct_result.data["message"].lower())
         self.assertIn("64", direct_result.data["message"])
 
+    def test_search_repo_code_enforces_file_and_byte_scan_budgets_lazily(self) -> None:
+        files = [self.write(f"f{i:02d}.txt", f"needle {i}\n" + ("x" * 20)) for i in range(5)]
+        read_paths: list[Path] = []
+        real_read_text = Path.read_text
+
+        repo_resolved = self.repo.resolve()
+
+        def recording_read_text(path_self: Path, *args: object, **kwargs: object) -> str:
+            resolved = path_self.resolve()
+            if resolved.is_relative_to(repo_resolved):
+                read_paths.append(resolved)
+            return real_read_text(path_self, *args, **kwargs)
+
+        with (
+            patch.object(assistant_tools_repo, "_MAX_SEARCH_FILES", 2),
+            patch.object(Path, "read_text", autospec=True, side_effect=recording_read_text),
+        ):
+            file_limited = call_tool("search_repo_code", self.context, {"query": "needle"})
+
+        self.assertTrue(file_limited.ok)
+        self.assertTrue(file_limited.data["truncated"])
+        self.assertIsNotNone(file_limited.truncated)
+        self.assertEqual(file_limited.data["total"], 2)
+        self.assertEqual(len(read_paths), 2)
+        self.assertNotIn(files[4].resolve(), read_paths)
+
+        read_paths.clear()
+        per_file_bytes = files[0].stat().st_size
+        with (
+            patch.object(assistant_tools_repo, "_MAX_SEARCH_BYTES", per_file_bytes * 2),
+            patch.object(Path, "read_text", autospec=True, side_effect=recording_read_text),
+        ):
+            byte_limited = call_tool("search_repo_code", self.context, {"query": "needle"})
+
+        self.assertTrue(byte_limited.ok)
+        self.assertTrue(byte_limited.data["truncated"])
+        self.assertIsNotNone(byte_limited.truncated)
+        self.assertEqual(byte_limited.data["total"], 2)
+        self.assertEqual(len(read_paths), 2)
+
 
 @unittest.skipUnless(shutil.which("git"), "Git is required")
 class TestGitSummary(unittest.TestCase):
