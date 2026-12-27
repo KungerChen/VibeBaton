@@ -1,4 +1,4 @@
-import { clearProjectCache, invalidateProjectModelCatalog } from '../settings/projectCache';
+import { clearProjectCache, hasPresetSuggestions, invalidateProjectModelCatalog, useWorktreePresets } from '../settings/projectCache';
 import './GuidedSetupStep.css';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -21,7 +21,6 @@ import {
   type SavedLineupProfile,
   type TierRecommendation,
   type WorkspaceInfo,
-  type WorktreePresetsResponse,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '../../i18n/presets';
@@ -1050,7 +1049,9 @@ function GuidedSetupBody({
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
   const [workspaceFeedback, setWorkspaceFeedback] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
-  const [worktreePresets, setWorktreePresets] = useState<WorktreePresetsResponse | null>(null);
+  const [presetRound, setPresetRound] = useState(0);
+  const presetTarget = providersOnly || apiMode === null || !workspaceSaved ? null : workspace;
+  const { data: worktreePresets, save: savePresets } = useWorktreePresets(api, presetTarget, presetRound);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>('load');  // The first load is due from the start.
   const busyGeneration = useRef(0);
@@ -1206,11 +1207,8 @@ function GuidedSetupBody({
     const config = await reading?.catch(() => null);
     return config ? Object.keys(config.providers) : undefined;
   }, [api, providersOnly]);
-  const readWorktreePresets = useCallback(async () => (
-    providersOnly ? null : await api.getWorktreePresets?.().catch(() => null) ?? null
-  ), [api, providersOnly]);
 
-  /** Reads everything but the scan; null when a newer load, a workspace switch or an unmount replaced it. */
+  /** Reads the required setup data; null when a newer load, a workspace switch or an unmount replaced it. */
   const loadSetup = useCallback(async () => {
     const round = ++loadRound.current;
     const epoch = workspaceEpoch.current;
@@ -1225,13 +1223,12 @@ function GuidedSetupBody({
       readConfiguredProviders(),
       api.getModelCatalog?.().catch(() => null),
       profiles,
-      readWorktreePresets(),
     ]).catch((failure: unknown) => {
       if (current()) throw failure;
       return null;
     });
     if (!read || !current()) return null;
-    const [info, registry, providers, remoteCatalog, lineupStore, presets] = read;
+    const [info, registry, providers, remoteCatalog, lineupStore] = read;
     const previousPath = workspacePath.current;
     loaded.current = true;
     setWorkspace(info);
@@ -1240,7 +1237,6 @@ function GuidedSetupBody({
     setDrivers(registry.drivers);
     setRegistryPrereqs(registry.prereqs ?? []);
     setConfiguredProviders(providers);
-    setWorktreePresets(presets);
     if (lineupStore) {
       setSavedProfiles(lineupStore.profiles);
       setSavedCorrections(lineupStore.corrections ?? []);
@@ -1262,7 +1258,7 @@ function GuidedSetupBody({
       );
     }
     return { workspace: info, drivers: registry.drivers, configuredProviders: providers };
-  }, [api, readConfiguredProviders, readProfiles, readWorktreePresets, rereadCatalog]);
+  }, [api, readConfiguredProviders, readProfiles, rereadCatalog]);
 
   useEffect(() => {
     if (apiMode === null) return;
@@ -1307,7 +1303,7 @@ function GuidedSetupBody({
   const applyWorkspace = async (info: WorkspaceInfo, epoch: number) => {
     const currentSwitch = () => mounted.current && epoch === workspaceEpoch.current;
     if (!currentSwitch()) return;
-    if (workspacePath.current !== info.path) clearProjectCache(api);
+    if (workspacePath.current !== info.path || workspace?.generation !== info.generation) clearProjectCache(api);
     setWorkspaceSaved(false);
     scanGeneration.current += 1;
     // A retried first load still in flight read the folder this one replaces.
@@ -1317,7 +1313,6 @@ function GuidedSetupBody({
     setPathInput(info.path);
     setCustomRoles(null);
     setCustomModelOverrides(null);
-    setWorktreePresets(null);
     setConfiguredProviders(undefined);
     setLineup(null);
     setRecommendationError(null);
@@ -1342,10 +1337,10 @@ function GuidedSetupBody({
     onWorkspaceChanged?.(info);
     // The keyed workbench reloads the destination itself after dispatch.
     if (!currentSwitch()) return;
+    setPresetRound(previous => previous + 1);
     await Promise.all([
       scanRegistry(info.path),
       readConfiguredProviders().then((ids) => { if (currentSwitch()) setConfiguredProviders(ids); }),
-      readWorktreePresets().then((presets) => { if (currentSwitch()) setWorktreePresets(presets); }),
     ]);
     if (!currentSwitch()) return;
     setWorkspaceFeedback(copy.folderSelected);
@@ -1391,17 +1386,7 @@ function GuidedSetupBody({
   });
 
   const applyRecommendedWorktreePresets = () => run('worktreePresets', async () => {
-    if (!worktreePresets || typeof api.updateWorktreePresets !== 'function') return;
-    const nextShared = [...new Set([...worktreePresets.shared_dirs, ...worktreePresets.candidates.shared_dirs])];
-    const nextCopy = [...new Set([...worktreePresets.copy_files, ...worktreePresets.candidates.copy_files])];
-    const updated = await api.updateWorktreePresets(
-      { shared_dirs: nextShared, copy_files: nextCopy },
-      worktreePresets.workspace,
-    );
-    if (!mounted.current) return;
-    setWorktreePresets(updated);
-    clearProjectCache(api);
-    setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
+    if (await savePresets(true)) setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
   });
 
   /** Runs one confirmed install at a time; a failure stays in its open confirmation. */
@@ -1681,21 +1666,10 @@ function GuidedSetupBody({
         ? copy.initializingGit
         : null;
   const wtCopy = MESSAGES[locale].projectDefaults.worktreePresets;
-  const hasWorktreeCandidates = Boolean(
-    worktreePresets && (worktreePresets.candidates.shared_dirs.length > 0 || worktreePresets.candidates.copy_files.length > 0),
-  );
-  const hasUnappliedWorktreeCandidates = Boolean(
-    worktreePresets && hasWorktreeCandidates && (
-      !worktreePresets.explicit
-      || worktreePresets.candidates.shared_dirs.some((item) => !worktreePresets.shared_dirs.includes(item))
-      || worktreePresets.candidates.copy_files.some((item) => !worktreePresets.copy_files.includes(item))
-    ),
-  );
-  const showWorktreePresetsCard = Boolean(
-    !providersOnly && !needsGit && worktreePresets && (
-      hasUnappliedWorktreeCandidates || worktreePresets.editable_venv_warnings.length > 0
-    ),
-  );
+  const candidates = worktreePresets?.candidates;
+  const hasUnappliedWorktreeCandidates = hasPresetSuggestions(worktreePresets);
+  const showWorktreePresetsCard = !providersOnly && !needsGit && worktreePresets
+    && (hasUnappliedWorktreeCandidates || worktreePresets.editable_venv_warnings.length > 0);
 
   return (
     <BlueprintSetupLanding>
@@ -1787,7 +1761,7 @@ function GuidedSetupBody({
               : (busy === 'git' ? copy.initializingGit : copy.initGit)}
           </button>
         ) : null}
-        {showWorktreePresetsCard && worktreePresets ? (
+        {showWorktreePresetsCard ? (
           <div className="guided-setup__presets" data-guided-worktree-presets="true">
             <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
               <span className="guided-setup__role-label">{wtCopy.title}</span>
@@ -1803,10 +1777,10 @@ function GuidedSetupBody({
                 </button>
               ) : null}
             </div>
-            {hasWorktreeCandidates ? (
+            {candidates && (candidates.shared_dirs.length || candidates.copy_files.length) ? (
               <p className="guided-setup__reason">
                 {wtCopy.candidatesLabel}{' '}
-                {[...worktreePresets.candidates.shared_dirs, ...worktreePresets.candidates.copy_files].join(', ')}
+                {[...candidates.shared_dirs, ...candidates.copy_files].join(', ')}
               </p>
             ) : null}
             {(worktreePresets.copy_files.length > 0 || worktreePresets.candidates.copy_files.length > 0) ? (
