@@ -693,9 +693,9 @@ function scanResponse(statuses: [CliScanEntry['status'], CliScanEntry['status']]
     lineup: { ...lineup(ready), roles: ready ? sixRoles : {} },
   };
 }
-function setupApi(statuses: [CliScanEntry['status'], CliScanEntry['status']]) {
+function setupApi(statuses: Parameters<typeof scanResponse>[0], workspace: WorkspaceInfo = repo) {
   return {
-    getWorkspaceInfo: vi.fn().mockResolvedValue(repo),
+    getWorkspaceInfo: vi.fn().mockResolvedValue(workspace),
     selectWorkspace: vi.fn(async (path: string) => ({ ...repo, path })),
     initGitWorkspace: vi.fn().mockResolvedValue({ ...repo, created: true }),
     getCliRegistry: vi.fn().mockResolvedValue({ schema_version: 1, drivers: [dsh, claudeDriver], tags: [] }),
@@ -974,7 +974,7 @@ function sessionBackedApi(generation?: number) {
     currentPath = path;
     return { ...repo, path };
   });
-  return { client, sessions, calls };
+  return { client, sessions, calls, onWorkspaceChanged: vi.fn() };
 }
 
 const NODE_PREREQ = { id: 'node', name: 'Node.js', url_en: 'https://nodejs.org/en/download', url_zh: 'https://nodejs.org/zh-cn/download' };
@@ -1245,8 +1245,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
 
   test('creation reports server failures, preserves the path and never falls back to opening or initializing', async () => {
     const createWorkspace = vi.fn().mockRejectedValue(new ApiError(409, 'Folder contains hidden files'));
-    const api = { ...setupApi(['missing', 'ready']), createWorkspace };
-    api.getWorkspaceInfo.mockResolvedValue({ ...repo, generation: 1 });
+    const api = { ...setupApi(['missing', 'ready'], { ...repo, generation: 1 }), createWorkspace };
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(api, vi.fn(), { onWorkspaceChanged });
     const { create, createHint } = MESSAGES.en.unattended;
@@ -1265,8 +1264,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test.each([undefined, 2])('browsing preserves both drafts and saves to the destination before continuing (generation %s)', async generation => {
-    const { client, sessions, calls } = sessionBackedApi(generation);
-    const onWorkspaceChanged = vi.fn();
+    const { client, sessions, calls, onWorkspaceChanged } = sessionBackedApi(generation);
     const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
     await screen.click(screen.button(setup.pickFolder));
     expect(calls).toEqual(['browse', 'save:/next:/next']);
@@ -1296,13 +1294,12 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test.each([false, true])('notifies the actual workspace after the selected path fails to persist (conflict: %s)', async (conflict) => {
-    const { client, sessions } = sessionBackedApi(2);
+    const { client, sessions, onWorkspaceChanged } = sessionBackedApi(2);
     const actual = { ...repo, path: conflict ? '/third' : '/next', generation: conflict ? 3 : 2 };
     client.getWorkspaceInfo.mockResolvedValueOnce(repo).mockResolvedValue(actual);
     const message = conflict ? 'Workspace changed before the path was saved' : 'Cannot save workspace';
     client.saveGuidedSession.mockRejectedValueOnce(conflict
       ? new ApiError(409, message, { code: 'WORKSPACE_CHANGED' }) : new Error(message));
-    const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
 
     await screen.click(screen.button(setup.pickFolder));
@@ -1360,8 +1357,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('a supplied parent session flushes queued writes before switching and reports the persisted workspace', async () => {
-    const { client } = sessionBackedApi();
-    const events: string[] = [];
+    const { client, calls: events } = sessionBackedApi();
     const parentSession = {
       session: sessionFor('/repo', '# Old draft'), loading: false, saving: false, error: null,
       save: vi.fn((patch: GuidedSessionPatch) => { events.push(`save:${patch.workspace_path}`); }),
@@ -1369,10 +1365,6 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
       reset: vi.fn(async () => sessionFor('/repo', '')),
       ensureLaunchRequestId: vi.fn(async () => 'request-id'),
     };
-    client.browseWorkspace.mockImplementation(async () => {
-      events.push('browse');
-      return { cancelled: false, path: '/next', workspace: { ...repo, path: '/next' } };
-    });
     const screen = await mountSetup(client, vi.fn(), {
       guidedSession: parentSession,
       onWorkspaceChanged: (info) => events.push(`changed:${info.path}`),
@@ -1714,9 +1706,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(noTeam.onReady).not.toHaveBeenCalled();
     await noTeam.unmount();
 
-    const api = setupApi(['missing', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValue({ ...noHistory });
-    const noGit = await mountSetup(api, vi.fn(), { autoContinue: true });
+    const noGit = await mountSetup(setupApi(['missing', 'ready'], { ...noHistory }), vi.fn(), { autoContinue: true });
     expect(noGit.onReady).not.toHaveBeenCalled();
   });
 
@@ -1758,8 +1748,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const getModelCatalog = vi.fn(async () => catalogOf(false,
       { ...opus, context_window: 200_000 }, { ...sonnet, context_window: 400_000 },
     ));
-    const api = readyApi({ getModelCatalog });
-    const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
+    const screen = await mountSetup(readyApi({ getModelCatalog }), vi.fn(), { providersOnly: true });
     expect(getModelCatalog).toHaveBeenCalled();
     expect(channelText(screen, 'models')).toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
     expect(channelText(screen, 'window')).toBe(MESSAGES.en.settings.providerCards.contextSummary('200K-400K'));
@@ -1787,8 +1776,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test('updating initialRoles, initialModelOverrides, onFirstUseRead, or locale does not re-run the initial load or CLI scan', async () => {
-    const api = setupApi(['missing', 'ready']);
-    const { screen, reports } = await mountReporting(api, { initialRoles: null, initialModelOverrides: null, onFirstUseRead: vi.fn() });
+    const { api, screen, reports } = await mountReporting(undefined, { initialRoles: null, initialModelOverrides: null, onFirstUseRead: vi.fn() });
     const loads = () => [api.getWorkspaceInfo, api.getCliRegistry, api.scanCliRegistry].map((read) => read.mock.calls.length);
     expect(loads()).toEqual([1, 1, 1]);
     expect(reports.at(-1)?.checking).toBe(false);
@@ -1832,8 +1820,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
     const initGate = deferred<WorkspaceInfo & { created: boolean }>();
     const nonGit: WorkspaceInfo = { ...noHistory, generation: 1 };
-    const api = setupApi(['ready', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValue(nonGit);
+    const api = setupApi(['ready', 'ready'], nonGit);
     api.initGitWorkspace.mockReturnValue(initGate.promise);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
