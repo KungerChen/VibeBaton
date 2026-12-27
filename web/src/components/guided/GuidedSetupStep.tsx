@@ -2,6 +2,7 @@ import { clearProjectCache, hasPresetSuggestions, invalidateProjectModelCatalog,
 import './GuidedSetupStep.css';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  ApiError,
   BatonApiClient,
   cliEntryReady,
   type ApiMode,
@@ -937,6 +938,7 @@ export interface GuidedSetupStepProps {
   workspaceHandoff?: boolean;
   /** Receives what readiness is computed from whenever it changes. */
   onReadiness?(report: SetupReadinessReport): void;
+  retryCheck?: SetupReadinessReport['recheck'];
   /** Continue by itself once the workspace is ready, exactly as the Continue button would. */
   autoContinue?: boolean;
   /** Replaces "Continue to Blueprint" on the button when the wizard is opened over a stage. */
@@ -982,18 +984,23 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
   api, guidedSession, onWorkspaceChanged, workspaceHandoff = false,
-  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast, openCode, custom,
+  onReadiness, retryCheck, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast, openCode, custom,
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const lineupCopy = MESSAGES[locale].guided.m3.lineup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
-  // The assistant can initialize Git for this workspace; reread its readiness instead of waiting for a recheck.
+  const sameFolder = (a: WorkspaceInfo | null, b: WorkspaceInfo) => a?.path === b.path && a.generation === b.generation;
+  const gitRead = useRef<{ info?: WorkspaceInfo }>({});
   useEffect(() => subscribeWorkspaceReadinessChanged(() => {
-    void api.getWorkspaceInfo()
-      .then((info) => setWorkspace(current =>
-        current?.path === info.path && current.generation === info.generation ? info : current))
-      .catch(() => {});
+    const epoch = workspaceEpoch.current;
+    const read = { info: gitRead.current.info };
+    gitRead.current = read;
+    void api.getWorkspaceInfo().then(info => {
+      if (read !== gitRead.current || epoch !== workspaceEpoch.current || !mounted.current) return;
+      read.info = info;
+      setWorkspace(current => sameFolder(current, info) ? info : current);
+    }).catch(() => {});
   }), [api]);
   const [pathInput, setPathInput] = useState('');
   const [drivers, setDrivers] = useState<CliDriver[]>([]);
@@ -1054,36 +1061,38 @@ function GuidedSetupBody({
   const { data: worktreePresets, save: savePresets } = useWorktreePresets(api, presetTarget, presetRound);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>('load');  // The first load is due from the start.
-  const busyGeneration = useRef(0);
+  const activeRun = useRef<{ key: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [acceptingRecommendation, setAcceptingRecommendation] = useState(false);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
-  const firstUseInFlight = useRef(false);
+  const entryInFlight = useRef(false);
   const autoContinued = useRef(false);
 
-  const localeRef = useRef(locale);
-  localeRef.current = locale;
-  const initialRolesRef = useRef(initialRoles);
-  initialRolesRef.current = initialRoles;
-  const initialModelOverridesRef = useRef(initialModelOverrides);
-  initialModelOverridesRef.current = initialModelOverrides;
-  const onFirstUseReadRef = useRef(onFirstUseRead);
-  onFirstUseReadRef.current = onFirstUseRead;
+  const loadProps = { locale, initialRoles, initialModelOverrides, onFirstUseRead, owner: guidedSession?.workspace };
+  const latest = useRef(loadProps);
+  latest.current = loadProps;
 
-  const run = useCallback(async (key: string, task: () => Promise<void>) => {
-    const generation = ++busyGeneration.current;
+  const run = useCallback(async <T,>(key: string, task: (current: () => boolean) => Promise<T>, install = false) => {
+    const operation = { key };
+    activeRun.current = operation;
     const epoch = workspaceEpoch.current;
+    const current = () => mounted.current && epoch === workspaceEpoch.current && operation === activeRun.current;
+    const showError = install ? setInstallError : key === 'create' ? setCreateError : setError;
     setBusy(key);
     setError(null);
     setCreateError(null);
     try {
-      await task();
+      const result = await task(current);
+      return current() ? result : undefined;
     } catch (failure) {
-      if (!mounted.current || epoch !== workspaceEpoch.current) return;
-      if (key === 'create') setCreateError(errorText(failure, localeRef.current));
-      else setError(errorText(failure, localeRef.current));
+      if (!current()) return;
+      if (key === 'accept') setRecommendationError(MESSAGES[latest.current.locale].guided.m3.lineup.firstUse.failed);
+      else showError(errorText(failure, latest.current.locale));
+      return null;
     } finally {
-      if (mounted.current && generation === busyGeneration.current) setBusy(null);
+      if (current()) {
+        activeRun.current = null;
+        setBusy(null);
+      }
     }
   }, []);
 
@@ -1112,10 +1121,7 @@ function GuidedSetupBody({
     }
   }, [api, rereadCatalog]);
 
-  /** Resolves with the scan it applied, or undefined when a newer scan or an unmount replaced it. */
-  /** `force` asks the server for a fresh scan instead of a recent one (explicit rescans and sign-in refreshes). */
-  /** A forced scan also re-reads the model catalog unless `refreshCatalog` is false (rescans after an install). */
-  /** A forced request never reuses an unforced scan in flight: that one may predate what the caller just changed. */
+  /** Only equivalent scans share a request. Installs skip the catalog refresh. Superseded scans resolve undefined. */
   const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force): Promise<CliRegistryScanResponse | undefined> => {
     const inFlight = scanInFlight.current;
     if (inFlight && inFlight.path === repoPath && inFlight.generation === scanGeneration.current
@@ -1151,7 +1157,7 @@ function GuidedSetupBody({
   /** One fresh scan; a failure shows as the step's error. */
   const rescanOrShowError = useCallback((refreshCatalog: boolean) => (
     scanRegistry(workspacePath.current, true, refreshCatalog).catch((failure: unknown) => {
-      if (mounted.current) setError(errorText(failure, localeRef.current));
+      if (mounted.current) setError(errorText(failure, latest.current.locale));
       return undefined;
     })
   ), [scanRegistry]);
@@ -1197,7 +1203,7 @@ function GuidedSetupBody({
     if (deferInitialScan || !deferredScan) return;
     setDeferredScan(null);
     if (deferredScan.api === api && deferredScan.path === workspace?.path) {
-      void run('load', async () => { await scanRegistry(deferredScan.path); });
+      void run('load', () => scanRegistry(deferredScan.path));
     }
   }, [api, deferInitialScan, deferredScan, run, scanRegistry, workspace?.path]);
 
@@ -1208,6 +1214,17 @@ function GuidedSetupBody({
     return config ? Object.keys(config.providers) : undefined;
   }, [api, providersOnly]);
 
+  // Another window can switch projects before this one receives the event.
+  const readWorkspace = useCallback(async (shown?: WorkspaceInfo | null) => {
+    const owner = latest.current.owner ?? shown;
+    const info = await api.getWorkspaceInfo();
+    if (owner && (owner.path !== info.path || (owner.generation !== undefined
+      && info.generation !== undefined && owner.generation !== info.generation))) {
+      throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' });
+    }
+    return info;
+  }, [api]);
+
   /** Reads the required setup data; null when a newer load, a workspace switch or an unmount replaced it. */
   const loadSetup = useCallback(async () => {
     const round = ++loadRound.current;
@@ -1215,20 +1232,16 @@ function GuidedSetupBody({
     const current = () => round === loadRound.current && epoch === workspaceEpoch.current;
     const profiles = readProfiles();
     void profiles.then(store => {
-      if (current()) onFirstUseReadRef.current?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
+      if (current()) latest.current.onFirstUseRead?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
     });
-    const read = await Promise.all([
-      api.getWorkspaceInfo(),
+    const [info, registry, providers, remoteCatalog, lineupStore] = await Promise.all([
+      readWorkspace(),
       api.getCliRegistry(),
       readConfiguredProviders(),
       api.getModelCatalog?.().catch(() => null),
       profiles,
-    ]).catch((failure: unknown) => {
-      if (current()) throw failure;
-      return null;
-    });
-    if (!read || !current()) return null;
-    const [info, registry, providers, remoteCatalog, lineupStore] = read;
+    ]);
+    if (!current()) return null;
     const previousPath = workspacePath.current;
     loaded.current = true;
     setWorkspace(info);
@@ -1241,8 +1254,8 @@ function GuidedSetupBody({
       setSavedProfiles(lineupStore.profiles);
       setSavedCorrections(lineupStore.corrections ?? []);
       if (
-        initialRolesRef.current === null
-        && initialModelOverridesRef.current === null
+        latest.current.initialRoles === null
+        && latest.current.initialModelOverrides === null
         && lineupStore.last_used
         && Object.keys(lineupStore.last_used.roles).length > 0
       ) {
@@ -1258,7 +1271,7 @@ function GuidedSetupBody({
       );
     }
     return { workspace: info, drivers: registry.drivers, configuredProviders: providers };
-  }, [api, readConfiguredProviders, readProfiles, rereadCatalog]);
+  }, [api, readConfiguredProviders, readProfiles, readWorkspace, rereadCatalog]);
 
   useEffect(() => {
     if (apiMode === null) return;
@@ -1394,15 +1407,8 @@ function GuidedSetupBody({
     if (installInFlight.current || busy !== null || scanning) return;
     installInFlight.current = true;
     setInstallError(null);
-    setBusy(key);
-    try {
-      await task();
-    } catch (failure) {
-      if (mounted.current) setInstallError(errorText(failure, locale));
-    } finally {
-      installInFlight.current = false;
-      if (mounted.current) setBusy(null);
-    }
+    await run(key, task, true);
+    installInFlight.current = false;
   };
 
   const install = (driver: CliDriver) => {
@@ -1514,7 +1520,6 @@ function GuidedSetupBody({
 
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
   const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;
-  const firstUseBlocksAutoContinue = firstUse === 'loading' || firstUseActive;
   const lineupWithStatus = effectiveLineup ? { ...effectiveLineup, customized: lineupCustomized } : null;
   const isBusy = busy !== null || scanning;
   const sessionUnavailable = Boolean(guidedSession && !guidedSession.session);
@@ -1529,81 +1534,54 @@ function GuidedSetupBody({
     [configuredProviders, drivers, lineup, scanResult, workspace],
   );
   const readiness = workspaceReadiness(readinessInput, effectiveLineup?.roles);
-  const canContinue = readiness !== null && readiness.state !== 'blocked';
+  const canContinue = !retryCheck && readiness !== null && readiness.state !== 'blocked';
   const cannotContinue = isBusy || sessionUnavailable || !workspaceSettled || !canContinue;
 
   const readinessInputRef = useRef(readinessInput);
   readinessInputRef.current = readinessInput;
 
-  const recheck = useCallback(async (): Promise<SetupReadinessInput | null | undefined> => {
-    let fresh: SetupReadinessInput | null | undefined = null;  // Stays null when the task throws.
-    const replaced = () => { fresh = undefined; };
-    const epoch = workspaceEpoch.current;
-    await run('scan', async () => {
-      const reloaded: Partial<SetupReadinessInput> | null = loaded.current ? {} : await loadSetup();
-      if (!reloaded) return replaced();
-      const info = reloaded.workspace ?? await api.getWorkspaceInfo();
-      if (epoch !== workspaceEpoch.current) return replaced();
-      const scanned = await scanRegistry(info.path, true);
-      if (!scanned) return replaced();
-      setWorkspace(info);
-      fresh = { ...readinessInputRef.current, ...reloaded, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
-    });
-    return mounted.current && epoch === workspaceEpoch.current ? fresh : undefined;
-  }, [api, loadSetup, run, scanRegistry]);
-  const scan = (repoPath?: string) => loaded.current
-    ? run('scan', async () => { await scanRegistry(repoPath, true); }) : recheck();
-
-  const saveLastUsed = async (selected: RecommendedLineup) => {
-    await api.saveLastUsedLineup?.({
-      roles: selected.roles,
-      model_overrides: selected.model_overrides ?? {},
-      profile_id: matchedProfile?.id ?? null,
-      profile_name: matchedProfile?.name ?? null,
-    });
+  const recheck = useCallback(() => run('check', async current => {
+    gitRead.current = {};
+    // A new full check supersedes even a forced scan from before its workspace read.
+    scanGeneration.current += 1;
+    scanInFlight.current = null;
+    setScanning(false);
+    setDeferredScan(null);
+    const data = loaded.current
+      ? { ...readinessInputRef.current, workspace: await readWorkspace(readinessInputRef.current.workspace) }
+      : await loadSetup();
+    if (!data?.workspace || !current()) return;
+    const scanned = await scanRegistry(data.workspace.path, true);
+    if (!scanned || !current()) return;
+    const newer = gitRead.current.info;
+    const info = newer && sameFolder(data.workspace, newer) ? newer : data.workspace;
+    setWorkspace(info);
+    return { ...data, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
+  }), [loadSetup, readWorkspace, run, scanRegistry]);
+  const scan = (repoPath?: string) => {
+    if (loaded.current && activeRun.current?.key === 'check') return;
+    if (retryCheck) return retryCheck();
+    return loaded.current ? run('scan', () => scanRegistry(repoPath, true)) : recheck();
   };
 
-  const handleConfirmLineup = (automatic = false) => {
-    if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSettled) return;
-    const epoch = workspaceEpoch.current;
-    void run('continue', async () => {
-      if (!await rememberWorkspace(workspace)) return;
-      if (!mounted.current || epoch !== workspaceEpoch.current) return;
-      autoContinued.current = !automatic || mayAutoContinue.current;
-      if (!autoContinued.current) return;
-      // Standalone setup owns persistence. The workbench saves on acceptance or launch.
-      if (firstUse === undefined) void saveLastUsed(effectiveLineup).catch(() => {});
-      // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
-      confirmLineup({ ...effectiveLineup, customized: lineupCustomized }, onReady);
-    });
-  };
+  const saveLastUsed = async ({ roles, model_overrides }: RecommendedLineup) => api.saveLastUsedLineup?.({
+    roles, model_overrides: model_overrides ?? {}, profile_id: matchedProfile?.id ?? null, profile_name: matchedProfile?.name ?? null,
+  });
 
-  /** Leaves the first-use card: accept saves the recommended team, otherwise the lineup editor opens next. */
-  const finishFirstUse = (accept: boolean) => {
-    if (!lineupWithStatus?.ready || cannotContinue || firstUseInFlight.current) return;
-    const epoch = workspaceEpoch.current;
-    firstUseInFlight.current = true;
-    setAcceptingRecommendation(accept);
+  // All entry paths flush the same session. Only explicit acceptance persists the first recommendation.
+  const confirm = (action: 'auto' | 'continue' | 'accept' | 'manual') => {
+    if (!lineupWithStatus?.ready || cannotContinue || entryInFlight.current || firstUse === 'loading') return;
+    entryInFlight.current = true;
     setRecommendationError(null);
-    setError(null);
-    void (async () => {
-      try {
-        if (!await rememberWorkspace(workspace)) return;
-        if (!mounted.current || epoch !== workspaceEpoch.current) return;
-        if (accept) await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
-        if (!mounted.current || epoch !== workspaceEpoch.current) return;
-        autoContinued.current = true;
-        if (!accept) onConfigureManually?.(lineupWithStatus);
-        confirmLineup(lineupWithStatus, onReady);
-      } catch (failure) {
-        if (!mounted.current || epoch !== workspaceEpoch.current) return;
-        if (accept) setRecommendationError(lineupCopy.firstUse.failed);
-        else setError(errorText(failure, locale));
-      } finally {
-        firstUseInFlight.current = false;
-        if (mounted.current) setAcceptingRecommendation(false);
-      }
-    })();
+    void run(action, async current => {
+      if (!await rememberWorkspace(workspace) || !current()) return;
+      autoContinued.current = action !== 'auto' || mayAutoContinue.current;
+      if (!autoContinued.current) return;
+      if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
+      else if (action === 'manual') onConfigureManually?.(lineupWithStatus);
+      else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
+      if (current()) confirmLineup(lineupWithStatus, onReady);
+    }).finally(() => { entryInFlight.current = false; });
   };
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
@@ -1622,12 +1600,11 @@ function GuidedSetupBody({
   // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {
     if (!autoContinue) autoContinued.current = false;
-    // Acceptance hands its own team over; releasing the gate must not continue a second time.
-    if (!autoContinue || firstUseBlocksAutoContinue || firstUseInFlight.current) return;
-    if (autoContinued.current || readiness?.state !== 'ready' || isBusy || sessionUnavailable || !workspaceSettled) return;
+    if (!autoContinue || firstUseActive || firstUse === 'loading' || entryInFlight.current) return;
+    if (autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
     autoContinued.current = true;
-    handleConfirmLineup(true);
-  }, [autoContinue, firstUseBlocksAutoContinue, readiness?.state, isBusy, sessionUnavailable, workspaceSettled]);
+    confirm('auto');
+  }, [autoContinue, firstUseActive, firstUse, readiness?.state, cannotContinue]);
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
@@ -1646,13 +1623,13 @@ function GuidedSetupBody({
     <div className="guided-setup__team-actions">
       <button type="button" className="guided-setup__button guided-setup__button--primary"
         data-primary={primaryTarget === 'continue' ? 'true' : undefined}
-        disabled={cannotContinue || acceptingRecommendation || firstUse === 'loading'}
-        onClick={() => firstUseActive ? finishFirstUse(true) : handleConfirmLineup()}>
-        {firstUseActive ? (acceptingRecommendation ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
+        disabled={cannotContinue || firstUse === 'loading'}
+        onClick={() => confirm(firstUseActive ? 'accept' : 'continue')}>
+        {firstUseActive ? (busy === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
           : continueLabel ?? copy.useLineup}
       </button>
       {firstUseActive && <button type="button" className="guided-setup__button"
-        disabled={cannotContinue || acceptingRecommendation} onClick={() => finishFirstUse(false)}>
+        disabled={cannotContinue} onClick={() => confirm('manual')}>
         {lineupCopy.firstUse.manual}
       </button>}
       {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}

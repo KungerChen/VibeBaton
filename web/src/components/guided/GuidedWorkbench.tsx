@@ -1065,10 +1065,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const recheckSetup = useCallback(async (report: SetupReadinessReport, reloadTools = false) => {
     const round = ++recheckRound.current;
     const fresh = await report.recheck();
-    if (fresh !== undefined && round === recheckRound.current) {
-      setRecheckFailed(fresh === null);
-      if (fresh && reloadTools) setToolChecks((count) => count + 1);
-    }
+    if (!mounted.current || round !== recheckRound.current || fresh === undefined) return;
+    setRecheckFailed(fresh === null);
+    if (fresh && reloadTools) setToolChecks(count => count + 1);
     return fresh;
   }, []);
   const entryChecked = useRef(false);
@@ -1088,6 +1087,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   function handleWorkspaceChanged(path: string) {
     restoredSession.current = false;
     entryChecked.current = false;
+    setRecheckFailed(false);
     setWorkspacePath(path);
     setWorkspaceInfo(null);
     setWorkspaceGeneration((generation) => generation + 1);
@@ -1099,7 +1099,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     checkedVersion.current = providersVersion;
     void recheckSetup(setupReport);
   }, [providersVersion, recheckSetup, setupReport]);
-  const reportSetup = useCallback((report: SetupReadinessReport) => setSetupReport(report), []);
+  useLayoutEffect(() => () => { recheckRound.current += 1; }, []);
   const [healthQuotas, setHealthQuotas] = useState<ProviderQuotaEntry[]>(() => (
     apiMode !== 'demo' && typeof client?.cachedQuotas === 'function' ? client.cachedQuotas() : []
   ));
@@ -1253,7 +1253,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     ? readinessReasonTexts(readiness, checkFailed, locale).join(locale === 'zh' ? '；' : '; ') : null;
   const checkBeforeLaunch = setupReport ? async (launchTeam: WorkflowLineup): Promise<boolean> => {
     const fresh = await recheckSetup(setupReport);
-    const verdict = fresh ? workspaceReadiness(fresh, launchTeam.roles) : null;
+    const verdict = fresh && !switchingWorkspace.current ? workspaceReadiness(fresh, launchTeam.roles) : null;
     return verdict !== null && verdict.state !== 'blocked';
   } : undefined;
 
@@ -1307,9 +1307,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     }).catch(() => {});
     return () => { active = false; };
   }, [client, loadedWorkspace, shownStep, defaultsVersion]);
-
-  // A scan or folder read that came back clears an earlier failed check.
-  useEffect(() => { setRecheckFailed(false); }, [setupReport?.input.scan, setupReport?.input.workspace]);
 
   useLayoutEffect(() => {
     setSetupOpen(false);
@@ -2287,6 +2284,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   async function resetSession() {
     if (!session || switchingWorkspace.current || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
+    recheckRound.current += 1;
     resetInFlight.current = true;
     // Keep the desktop from this click, including the time spent waiting for an earlier save.
     onBlueprintPending?.(true);
@@ -2720,7 +2718,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 onConfigureManually={() => setEditorRequested(true)}
                 initialRoles={lineup?.roles ?? null}
                 initialModelOverrides={lineup?.model_overrides ?? null}
-                onReadiness={reportSetup}
+                onReadiness={setSetupReport}
+                retryCheck={checkFailed && setupReport ? () => recheckSetup(setupReport, true) : undefined}
                 deferInitialScan={landingPending}
                 autoContinue={!landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict
                   && !enteringBlueprint && !setupOpen && !resetBusy && !workspaceSwitchPending}

@@ -1496,12 +1496,43 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { allowed = await check()(team); });
     expect(allowed).toBe(false);
     expect(capsule().props.failed).toBe(true);
+    await report(readinessInput(), recheck);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.checkFailed);
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     await act(async () => { (capsule().props.onRefresh as () => void)(); });
     expect(recheck).toHaveBeenCalledTimes(5);
     expect(capsule().props.failed).toBe(false);
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
+    const late = deferred<SetupReadinessInput>();
+    recheck.mockReturnValueOnce(late.promise).mockResolvedValueOnce(null);
+    await act(async () => {
+      const stale = check()(team);
+      await check()(team);
+      late.resolve(readinessInput());
+      expect(await stale).toBe(false);
+    });
+    await act(async () => { await (wizard().props.retryCheck as () => Promise<unknown>)(); });
+    expect(capsule().props.failed).toBe(false);
+    expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
+  });
+
+  test.each(['held', 'released', 'changed'])('a full recheck while the workspace lock is %s', async phase => {
+    const lockGuidedSessionRef: NonNullable<GuidedWorkbenchProps['lockGuidedSessionRef']> = { current: null };
+    atStage('blueprint');
+    await mount(undefined, { lockGuidedSessionRef });
+    const late = deferred<null>();
+    await report(readinessInput(), vi.fn(() => late.promise));
+    const check = brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
+    const result = check({ roles: readyTeam.roles, model_overrides: {} });
+    const lock = await act(async () => lockGuidedSessionRef.current!());
+    if (phase === 'changed') await act(async () => {
+      (wizard().props.onWorkspaceChanged as (w: WorkspaceInfo) => void)({ ...workspaceInfo, path: '/beta' });
+    });
+    if (phase === 'released') await act(async () => lock.release());
+    await act(async () => { late.resolve(null); expect(await result).toBe(false); });
+    if (phase !== 'released') await act(async () => lock.release());
+    expect(capsule().props.failed).toBe(phase !== 'changed');
+    expect(Boolean(wizard().props.retryCheck)).toBe(phase !== 'changed');
   });
 
   test.each([
