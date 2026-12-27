@@ -41,6 +41,8 @@ export interface ReadinessCapsuleProps {
   /** The last check could not run, so nothing confirms the folder and tools: shown as blocked. */
   failed?: boolean;
   checking?: boolean;
+  retry?: string;
+  status?: string;
   workspacePath: string | null;
   /** Whether the Workspace & Tools wizard is showing. */
   expanded: boolean;
@@ -52,7 +54,7 @@ export interface ReadinessCapsuleProps {
 
 /** The workbench's readiness pill: state in words and an icon, the reasons, and the folder it checked. */
 export function ReadinessCapsule({
-  launchResult, locale, readiness = null, failed = false, checking = false, workspacePath, expanded, quotas, nowSec, onToggle, onRefresh,
+  launchResult, retry, status, locale, readiness = null, failed = false, checking = false, workspacePath, expanded, quotas, nowSec, onToggle, onRefresh,
 }: ReadinessCapsuleProps) {
   const copy = MESSAGES[locale].guided.m3.readiness;
   const quotaNow = nowSec ?? Math.floor(Date.now() / 1000);
@@ -75,7 +77,7 @@ export function ReadinessCapsule({
       data-failed={checkFailed || undefined}>
       <button type="button" className="readiness-capsule__pill" aria-expanded={expanded} title={title} onClick={onToggle}>
         <Icon className="readiness-capsule__icon" size={14} aria-hidden="true" />
-        <span className="readiness-capsule__label">{result.pendingCount > 0
+        <span className="readiness-capsule__label">{retry ? status : result.pendingCount > 0
           ? MESSAGES[locale].guided.workbench.issueCount.replace('{count}', String(result.pendingCount)) : copy[state]}</span>
         {reasons ? <span className="readiness-capsule__reason">{reasons}</span> : null}
         {folder ? <span data-term-skip="true" className="readiness-capsule__folder">{folder}</span> : null}
@@ -95,9 +97,9 @@ export function ReadinessCapsule({
           ))}
         </div>
       ) : null}
-      <button type="button" className="readiness-capsule__refresh" aria-label={copy.refresh} title={copy.refresh}
-        disabled={checking || state === 'checking'} onClick={onRefresh}>
-        <RefreshCw size={13} aria-hidden="true" />
+      <button type="button" className="readiness-capsule__refresh" aria-label={retry ? `${status} ${copy.refresh}` : copy.refresh} title={copy.refresh}
+        data-retry-wait={retry} disabled={!retry && (checking || state === 'checking')} onClick={onRefresh}>
+        <RefreshCw size={13} aria-hidden="true" />{copy.refresh}
       </button>
     </div>
   );

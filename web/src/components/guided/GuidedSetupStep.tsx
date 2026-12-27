@@ -753,6 +753,8 @@ export interface SetupReadinessReport {
   input: SetupReadinessInput;
   /** Loading, scanning, or another action of this step is still running. */
   checking: boolean;
+  waiting?: 'settings' | 'folder' | 'tools';
+  signal?: AbortSignal;
   /** Reads the folder and scans the tools again; null when that check failed (the step shows why), undefined when it was replaced. */
   recheck(mode?: 'launch'): Promise<SetupReadinessInput | null | undefined>;
 }
@@ -1065,7 +1067,8 @@ function GuidedSetupBody({
   const presetTarget = providersOnly || apiMode === null || !workspaceSaved ? null : workspace;
   const { data: worktreePresets, save: savePresets } = useWorktreePresets(api, presetTarget, presetRound);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
-  const [busy, setActivity] = useState<string | null>('load');  // The first load is due from the start.
+  const [busy, setActivity] = useState<string | null>('load');
+  const [signal, setSignal] = useState<AbortSignal>();
   const [entering, setEntering] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
   const activeRun = useRef<{ key: string } | null>(null);
@@ -1086,6 +1089,7 @@ function GuidedSetupBody({
     if (read || key === 'launch') {
       checkRead.current?.abort();
       checkRead.current = read;
+      setSignal(read?.signal);
       scanGeneration.current += 1;
       scanInFlight.current = null;
       setScanning(false);
@@ -1560,7 +1564,12 @@ function GuidedSetupBody({
   const scan = (repoPath?: string) => {
     if (loaded.current && (activeRun.current?.key === 'check' || activeRun.current?.key === 'launch')) return;
     if (retryCheck) return retryCheck();
-    return loaded.current ? run('scan', () => scanRegistry(repoPath, true)) : recheck();
+    if (!loaded.current) return recheck();
+    if (onReadiness && (!checkRead.current || checkRead.current.signal.aborted)) {
+      checkRead.current = new AbortController();
+      setSignal(checkRead.current.signal);
+    }
+    return run('scan', () => scanRegistry(repoPath, true, true, onReadiness ? checkRead.current?.signal : undefined));
   };
 
   const saveLastUsed = async ({ roles, model_overrides }: RecommendedLineup) => api.saveLastUsedLineup?.({
@@ -1602,10 +1611,13 @@ function GuidedSetupBody({
   }, [readyCount]);
   const visibleDrivers = filterDrivers(drivers, entries, driverFilter);
 
+  const waiting = entering || !signal || signal.aborted ? undefined
+    : busy === 'check' || busy === 'load' ? scanning ? 'tools' : loaded.current ? 'folder' : 'settings'
+    : scanning && (busy === 'scan' || busy === 'deferred') ? 'tools' : undefined;
   const checking = isBusy || deferredScan !== null;
   useEffect(() => {
-    onReadiness?.({ input: readinessInput, checking, recheck });
-  }, [checking, onReadiness, readinessInput, recheck]);
+    onReadiness?.({ input: readinessInput, checking, recheck, waiting, signal });
+  }, [checking, onReadiness, readinessInput, recheck, waiting, signal]);
 
   // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {
@@ -1783,12 +1795,12 @@ function GuidedSetupBody({
       </section>}
 
       {!providersOnly && readyCount > 0 ? (
-        <CliSummaryBar scan={scanResult} scanning={isBusy} onScan={() => void scan(workspace?.path)}
+        <CliSummaryBar scan={scanResult} scanning={scanning} busy={isBusy} onScan={() => void scan(workspace?.path)}
           onOpenDetails={() => setDetailsOpen(true)} detailsOpen={showDrivers}
           onCloseDetails={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} />
       ) : null}
       <ProviderTools locale={locale} showDrivers={showDrivers} readyCount={readyCount} total={drivers.length}
-        isBusy={isBusy} scanning={scanning || busy === 'load'} onScan={() => void scan(workspace?.path)}
+        isBusy={isBusy} scanning={scanning} onScan={() => void scan(workspace?.path)}
         onSyncModels={syncModels}
         syncingModels={busy === 'syncModels'}
         onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} providersOnly={providersOnly}
