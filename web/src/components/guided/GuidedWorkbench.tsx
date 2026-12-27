@@ -1057,6 +1057,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     };
   }, [childBusy, flushSession, hasSession]);
   const [setupReport, setSetupReport] = useState<SetupReadinessReport | null>(null);
+  const reportSetup = useCallback((report: SetupReadinessReport) => setSetupReport(report), [sessionAttempt]);
   const [setupOpen, setSetupOpen] = useState(false);
   const [toolChecks, setToolChecks] = useState(0);
   const [recheckFailed, setRecheckFailed] = useState(false);
@@ -1326,16 +1327,19 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     else if (needsSetup && active && !landingPending && !hasActiveOverlay()) setSetupOpen(true);
   }, [needsSetup, setupConflict]);
   // A delayed receipt must not dismiss a tool panel the user opened during the save.
-  const confirmEntry = enteringBlueprint && !setupOpen && !hydratingSession && !workspaceSwitchPending && !resetBusy
+  const confirmEntry = enteringBlueprint && !setupReport?.workspacePending && !setupReport?.checking
+    && readiness && readiness.state !== 'blocked' && !checkFailed
+    && !setupOpen && !setupConflict && !hydratingSession && !workspaceSwitchPending && !resetBusy
     && guidedSession.canSave !== false && !guidedSession.saving && !guidedSession.error;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!confirmEntry) return;
+    const round = recheckRound.current;
     let current = true;
     void flushSession().then(saved => {
-      if (current && saved.active_stage === 'blueprint') setStep(nextStep('setup'));
+      if (current && round === recheckRound.current && saved.active_stage === 'blueprint') setStep(nextStep('setup'));
     }).catch(() => {});
     return () => { current = false; };
-  }, [confirmEntry, flushSession]);
+  }, [confirmEntry, flushSession, setupReport]);
   useLayoutEffect(() => {
     if (!launchActive && crossReview.confirmation.status === 'confirming') dispatchCrossReview({ type: 'cancel' });
   }, [launchActive, crossReview.confirmation.status]);
@@ -2661,7 +2665,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             <span className="guided-workbench__error">{setupConflict ? copy.m3.launch.sessionConflict
               : localizeGuidedError(guidedSession.error, locale)}</span>
             <button type="button" className="guided-workbench__button" onClick={() => {
-              setSetupReport(null);  // the wizard mounts again with the session and checks from the start
+              setSetupReport(null);  // Request a fresh report even if the wizard stays mounted through reload.
               setSessionAttempt((attempt) => attempt + 1);
             }}>
               {copy.m3.brainstorm.reload}
@@ -2718,7 +2722,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 onConfigureManually={() => setEditorRequested(true)}
                 initialRoles={lineup?.roles ?? null}
                 initialModelOverrides={lineup?.model_overrides ?? null}
-                onReadiness={setSetupReport}
+                onReadiness={reportSetup}
                 retryCheck={checkFailed && setupReport ? () => recheckSetup(setupReport, true) : undefined}
                 deferInitialScan={landingPending}
                 autoContinue={!landingPending && shownStep === 'setup' && setupReady && !guidedSession.error && !setupConflict

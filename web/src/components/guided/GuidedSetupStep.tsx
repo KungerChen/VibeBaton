@@ -753,6 +753,7 @@ export interface SetupReadinessReport {
   input: SetupReadinessInput;
   /** Loading, scanning, or another action of this step is still running. */
   checking: boolean;
+  workspacePending?: boolean;
   /** Reads the folder and scans the tools again; null when that check failed (the step shows why), undefined when it was replaced. */
   recheck(): Promise<SetupReadinessInput | null | undefined>;
 }
@@ -1039,7 +1040,7 @@ function GuidedSetupBody({
     path: string | undefined; generation: number; force: boolean; promise: Promise<CliRegistryScanResponse | undefined>;
   } | null>(null);
   const scanGeneration = useRef(0);
-  const credentialVersion = useRef(0);
+  const toolVersion = useRef(0);
   const mounted = useRef(true);
   // An external switch can win before React unmounts the old workbench.
   const workspaceEpoch = useRef(0);
@@ -1049,7 +1050,7 @@ function GuidedSetupBody({
   const loaded = useRef(false);
   const loadRound = useRef(0);
   const signInRefresh = useRef<{ driverId: string; state: 'starting' | 'waiting' | 'requested' } | null>(null);
-  const installInFlight = useRef(false);
+  const writeInFlight = useRef(false);
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
   const [workspaceFeedback, setWorkspaceFeedback] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -1058,12 +1059,11 @@ function GuidedSetupBody({
   const { data: worktreePresets, save: savePresets } = useWorktreePresets(api, presetTarget, presetRound);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
   const [busy, setActivity] = useState<string | null>('load');  // The first load is due from the start.
-  const [entering, setEntering] = useState<string | null>(null);
+  const [pendingWrite, setPendingWrite] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
   const activeRun = useRef<{ key: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
-  const entryInFlight = useRef(false);
   const autoContinued = useRef(false);
 
   const loadProps = {
@@ -1073,13 +1073,16 @@ function GuidedSetupBody({
   latest.current = loadProps;
 
   const run = useCallback(async <T,>(key: string, task: (current: () => boolean) => Promise<T>, install = false) => {
+    // Refreshes can replace other checks, but not a confirmed install or an entry write.
+    const writing = install || key === 'accept' || key === 'manual' || key === 'continue' || key === 'auto';
+    if (writing && writeInFlight.current) return;
     const operation = { key };
-    // A refresh can replace another check, never a pending entry write.
-    const entry = key === 'accept' || key === 'manual' || key === 'continue' || key === 'auto';
-    const setBusy = entry ? setEntering : setActivity;
-    if (!entry) activeRun.current = operation;
+    if (writing) writeInFlight.current = true;
+    else activeRun.current = operation;
+    if (install) setInstallError(null);
+    const setBusy = writing ? setPendingWrite : setActivity;
     const epoch = workspaceEpoch.current;
-    const current = () => mounted.current && epoch === workspaceEpoch.current && (entry || operation === activeRun.current);
+    const current = () => mounted.current && epoch === workspaceEpoch.current && (writing || operation === activeRun.current);
     const showError = install ? setInstallError : key === 'create' ? setCreateError : setError;
     setBusy(key);
     setError(null);
@@ -1093,8 +1096,9 @@ function GuidedSetupBody({
       else showError(localizeGuidedError(failure, latest.current.locale));
       return null;
     } finally {
+      if (writing) writeInFlight.current = false;
       if (current()) {
-        if (!entry) activeRun.current = null;
+        if (!writing) activeRun.current = null;
         setBusy(null);
       }
     }
@@ -1132,11 +1136,11 @@ function GuidedSetupBody({
     setScanning(true);
     const current = () => mounted.current && generation === scanGeneration.current;
     const probe = async (): Promise<CliRegistryScanResponse | undefined> => {
-      const version = credentialVersion.current;
+      const version = toolVersion.current;
       const result = await (force ? api.scanCliRegistry(repoPath, true) : api.scanCliRegistry(repoPath));
       if (!current()) return;
       // Changes made during the POST require a newer snapshot, shared by all callers of this check.
-      if (version !== credentialVersion.current) return probe();
+      if (version !== toolVersion.current) return probe();
       applyScan(result, refreshCatalog);
       return result;
     };
@@ -1403,29 +1407,22 @@ function GuidedSetupBody({
     if (await savePresets(true)) setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
   });
 
-  /** Runs one confirmed install at a time; a failure stays in its open confirmation. */
-  const runConfirmedInstall = async (key: string, task: () => Promise<void>) => {
-    if (installInFlight.current || isBusy) return;
-    installInFlight.current = true;
-    setInstallError(null);
-    await run(key, task, true);
-    installInFlight.current = false;
-  };
-
   const install = (driver: CliDriver) => {
     const currentEntry = entries[driver.id];
-    if (installOpen !== driver.id || !canInstall(currentEntry, true)) return;
-    void runConfirmedInstall(`install:${driver.id}`, async () => {
+    if (isBusy || installOpen !== driver.id || !canInstall(currentEntry, true)) return;
+    void run(`install:${driver.id}`, async current => {
       await installWithConsent(api, currentEntry, true);
-      if (!mounted.current) return;
+      if (!current()) return;
       setInstallOpen(null);
-      // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
-      // nothing from it is used and the row waits for sign-in as before, until the next scan.
+      // A concurrent check repeats its probe after the install. A standalone probe only detects missing keys.
       const generation = scanGeneration.current;
-      const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
-      if (!mounted.current) return;
-      if (fresh && generation === scanGeneration.current
-        && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
+      const applicable = () => current() && generation === scanGeneration.current;
+      toolVersion.current += 1;
+      const shared = await scanInFlight.current?.promise.catch(() => undefined);
+      if (!applicable() || shared?.scan.drivers.some(item => item.id === driver.id && item.status === 'ready')) return;
+      const fresh = shared ?? await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
+      if (!applicable()) return;
+      if (fresh?.scan.drivers.find(item => item.id === driver.id)?.keys_needed?.length) {
         applyScan(fresh, false);
         return;
       }
@@ -1434,22 +1431,23 @@ function GuidedSetupBody({
         ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
       } : current);
       setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
-    });
+    }, true);
   };
 
   const installPrereq = (driverId: string, prereqId: string) => {
-    if (prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
-    void runConfirmedInstall(`prereq:${prereqId}`, async () => {
+    if (isBusy || prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
+    void run(`prereq:${prereqId}`, async current => {
       await runInstall(api, { prereq: prereqId, confirmed: true });
-      if (!mounted.current) return;
+      if (!current()) return;
       setPrereqOpen(null);
+      toolVersion.current += 1;
       const result = await rescanOrShowError(false);  // An install does not change the model catalog.
-      if (!mounted.current) return;
+      if (!current()) return;
       // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
       if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
         setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
       }
-    });
+    }, true);
   };
 
   const login = (driver: CliDriver) => run(`login:${driver.id}`, async () => {
@@ -1521,7 +1519,7 @@ function GuidedSetupBody({
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
   const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;
   const lineupWithStatus = effectiveLineup ? { ...effectiveLineup, customized: lineupCustomized } : null;
-  const isBusy = entering !== null || busy !== null || scanning;
+  const isBusy = pendingWrite !== null || busy !== null || scanning;
   const sessionUnavailable = Boolean(guidedSession && !guidedSession.session);
 
   const matchedProfile = useMemo(() => matchSavedProfile(profiles?.profiles ?? [], effectiveLineup), [effectiveLineup, profiles]);
@@ -1556,7 +1554,7 @@ function GuidedSetupBody({
     return { ...data, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
   }), [loadSetup, readWorkspace, run, scanRegistry]);
   const credentialsSaved = () => {
-    credentialVersion.current += 1;
+    toolVersion.current += 1;
     void scan(workspacePath.current);
   };
   const scan = (repoPath?: string) => {
@@ -1571,8 +1569,7 @@ function GuidedSetupBody({
 
   // All entry paths flush the same session. Only explicit acceptance persists the first recommendation.
   const confirm = (action: 'auto' | 'continue' | 'accept' | 'manual') => {
-    if (!lineupWithStatus?.ready || cannotContinue || entryInFlight.current || firstUse === 'loading') return;
-    entryInFlight.current = true;
+    if (!lineupWithStatus?.ready || cannotContinue || firstUse === 'loading') return;
     setRecommendationError(null);
     void run(action, async current => {
       if (!await rememberWorkspace(workspace) || !current()) return;
@@ -1581,7 +1578,7 @@ function GuidedSetupBody({
       if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
       if (current()) setHandoff({ action, team: lineupWithStatus, workspace, current });
-    }).finally(() => { entryInFlight.current = false; });
+    });
   };
 
   // Both the save and the latest check must finish before handing the original choice to the workbench.
@@ -1597,22 +1594,19 @@ function GuidedSetupBody({
   }, [handoff, isBusy, canContinue, cannotContinue, workspace, workspaceSettled, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
-  const previousReadyCount = useRef(0);
-  useEffect(() => {
-    if (readyCount === 0 || previousReadyCount.current === 0) setDetailsOpen(false);
-    previousReadyCount.current = readyCount;
-  }, [readyCount]);
+  const hasReadyTools = readyCount > 0;
+  useEffect(() => setDetailsOpen(false), [hasReadyTools]);
   const visibleDrivers = filterDrivers(drivers, entries, driverFilter);
 
   const checking = isBusy || deferredScan !== null;
   useEffect(() => {
-    onReadiness?.({ input: readinessInput, checking, recheck });
-  }, [checking, onReadiness, readinessInput, recheck]);
+    onReadiness?.({ input: readinessInput, checking, workspacePending: !workspaceSettled, recheck });
+  }, [checking, workspaceSettled, onReadiness, readinessInput, recheck]);
 
   // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {
     if (!autoContinue) autoContinued.current = false;
-    if (!autoContinue || firstUseActive || firstUse === 'loading' || entryInFlight.current) return;
+    if (!autoContinue || firstUseActive || firstUse === 'loading' || writeInFlight.current) return;
     if (handoff || autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
     autoContinued.current = true;
     confirm('auto');
@@ -1620,7 +1614,7 @@ function GuidedSetupBody({
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';
-  const showDrivers = providersOnly || readyCount === 0 || detailsOpen;
+  const showDrivers = providersOnly || !hasReadyTools || detailsOpen;
   const lineupReady = effectiveLineup?.ready && canContinue && workspaceSettled;
   const primaryDriver = showDrivers && historyState === 'ready' ? visibleDrivers.find((driver) => {
     const status = entries[driver.id]?.status;
@@ -1637,7 +1631,7 @@ function GuidedSetupBody({
         data-primary={primaryTarget === 'continue' ? 'true' : undefined}
         disabled={cannotContinue || firstUse === 'loading'}
         onClick={() => confirm(firstUseActive ? 'accept' : 'continue')}>
-        {firstUseActive ? (entering === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
+        {firstUseActive ? (pendingWrite === 'accept' ? lineupCopy.firstUse.saving : lineupCopy.firstUse.accept)
           : continueLabel ?? copy.useLineup}
       </button>
       {firstUseActive && <button type="button" className="guided-setup__button"
@@ -1784,7 +1778,7 @@ function GuidedSetupBody({
         ) : null}
       </section>}
 
-      {!providersOnly && readyCount > 0 ? (
+      {!providersOnly && hasReadyTools ? (
         <CliSummaryBar scan={scanResult} scanning={isBusy} onScan={() => void scan(workspace?.path)}
           onOpenDetails={() => setDetailsOpen(true)} detailsOpen={showDrivers}
           onCloseDetails={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} />
@@ -1805,13 +1799,13 @@ function GuidedSetupBody({
             {visibleDrivers.map((driver) => (
               <GuidedDriverRow key={driver.id} locale={locale} driver={driver} entry={entries[driver.id]}
                 primary={primaryTarget === 'provider' && driver.id === primaryDriver?.id}
-                busy={isBusy} activeAction={busy}
+                busy={isBusy} activeAction={pendingWrite ?? busy}
                 needsApiKey={pendingApiKeyByDriver[driver.id] ?? null} login={logins[driver.id] ?? null}
                 installOpen={installOpen === driver.id}
                 installError={installOpen === driver.id || prereqOpen?.driverId === driver.id ? installError : null}
                 highlightSignIn={highlightSignIn[driver.id] === true}
                 onOpenInstall={() => { setInstallError(null); setPrereqOpen(null); setInstallOpen(driver.id); }}
-                onCancelInstall={() => { if (!installInFlight.current) { setInstallOpen(null); setPrereqOpen(null); } }}
+                onCancelInstall={() => { if (!writeInFlight.current) { setInstallOpen(null); setPrereqOpen(null); } }}
                 onInstall={() => install(driver)} onLogin={() => void login(driver)}
                 prereqs={prereqOffers(entries[driver.id], registryPrereqs, scanPrereqs, installedPrereqs)}
                 prereqInstallOpen={prereqOpen?.driverId === driver.id ? prereqOpen.prereqId : null}
