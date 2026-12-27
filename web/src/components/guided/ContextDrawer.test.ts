@@ -240,22 +240,17 @@ describe('node and overview panels', () => {
     expect(leanHtml).toContain(`<dd data-field="model">${MESSAGES.zh.guided.relay.node.skippedInLean}</dd>`);
     expect(leanHtml).toContain(`<dd data-field="cost">${MESSAGES.zh.guided.relay.node.notCalled}</dd>`);
 
-    const billedHtml = renderToStaticMarkup(createElement(RelayNodePanel, {
-      node: node('live-planner'), state: 'passed', locale: 'en',
+    const plannerHtml = (locale: Locale, cost_usd: number | null) => renderToStaticMarkup(createElement(RelayNodePanel, {
+      node: node('live-planner'), state: 'passed', locale,
       models: [{
         actor: 'tactical_planner:sonnet', role: 'tactical_planner', provider: 'claude_sub', display_provider: 'Claude Code', model: 'sonnet',
-        calls: 1, duration_sec: 90, avg_sec: 90, share_pct: 100, estimated: false, cost_usd: 0.125,
+        calls: 1, duration_sec: 90, avg_sec: 90, share_pct: 100, estimated: false, cost_usd,
       }],
     }));
+    const billedHtml = plannerHtml('en', 0.125);
     expect(billedHtml).toContain('<dd data-field="cost">$0.1250</dd>');
 
-    const unbilledHtml = renderToStaticMarkup(createElement(RelayNodePanel, {
-      node: node('live-planner'), state: 'passed', locale: 'zh',
-      models: [{
-        actor: 'tactical_planner:sonnet', role: 'tactical_planner', provider: 'claude_sub', display_provider: 'Claude Code', model: 'sonnet',
-        calls: 1, duration_sec: 90, avg_sec: 90, share_pct: 100, estimated: false, cost_usd: null,
-      }],
-    }));
+    const unbilledHtml = plannerHtml('zh', null);
     expect(unbilledHtml).toContain(`<dd data-field="cost">${MESSAGES.zh.inspector.billingNotReported}</dd>`);
     expect(unbilledHtml).not.toContain('$0.00');
   });
@@ -347,6 +342,8 @@ describe('run controls and run decisions name their run', () => {
   const windowEvents = (firstId: number) =>
     Array.from({ length: LIVE_EVENT_LIMIT }, (_, index) => ({ id: index + firstId, kind: 'task_started' }));
 
+  const deferral = (id: number) => ({ id, kind: 'scope_deferred', payload: { deferral_id: `d${id}` } });
+
   async function probe<P>(component: (props: P) => ReactNode, props: P) {
     let view: ReactNode;
     let current = props;
@@ -370,6 +367,13 @@ describe('run controls and run decisions name their run', () => {
       field: () => elements(view).find((node) => node.type === 'textarea'),
       inputs: () => elements(view).filter((node) => node.type === 'input'),
       component: (type: unknown) => elements(view).find((node) => node.type === type),
+      /** Picks gates in the open policy editor; returns the props the picker had before that. */
+      async pickGates(gates: ApprovalPolicySnapshot['gates']) {
+        const picker = elements(view).find((node) => node.type === ApprovalPolicyPicker);
+        assert(picker);
+        await act(async () => { (picker.props.onChange as (next: typeof gates) => void)(gates); });
+        return picker.props;
+      },
       html: () => renderToStaticMarkup(view),
     };
   }
@@ -433,14 +437,10 @@ describe('run controls and run decisions name their run', () => {
       busy: false, onDecide });
     const field = () => { const node = panel.field(); assert(node); return node; };
     await act(async () => { (field().props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep tests' } }); });
-    const reject = panel.button(copy.rejectRun);
-    assert(reject);
-    await act(async () => { await (reject.props.onClick as () => Promise<void>)(); });
+    await panel.click(copy.rejectRun);
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', 'Keep tests');
     expect(field().props.value).toBe('Keep tests');
-    const approve = panel.button(copy.approveRun);
-    assert(approve);
-    await act(async () => { await (approve.props.onClick as () => Promise<void>)(); });
+    await panel.click(copy.approveRun);
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', 'Keep tests');
     expect(field().props.value).toBe('');
     unmountAll();
@@ -473,13 +473,9 @@ describe('run controls and run decisions name their run', () => {
     expect(panel.html()).toContain(approvalCopy.version(1));
     await panel.click(approvalCopy.changeForRun);
 
-    const picker = panel.component(ApprovalPolicyPicker);
-    assert(picker);
-    expect(picker.props.scope).toBe('run');
-    expect(picker.props.gates).toEqual(POLICY.gates);
-    await act(async () => {
-      (picker.props.onChange as (gates: ApprovalPolicySnapshot['gates']) => void)(['final_merge']);
-    });
+    const picker = await panel.pickGates(['final_merge']);
+    expect(picker.scope).toBe('run');
+    expect(picker.gates).toEqual(POLICY.gates);
     await panel.click(approvalCopy.save);
 
     expect(fetchImpl).toHaveBeenCalledOnce();
@@ -617,7 +613,6 @@ describe('run controls and run decisions name their run', () => {
   });
 
   test('the overview reads only its own events and never shows another client\'s history', async () => {
-    const deferral = (id: number) => ({ id, kind: 'scope_deferred', payload: { deferral_id: `d${id}` } });
     const events = windowEvents(9);
     const shown = { ...base, events };
     const reader = () => ({ getRun: vi.fn<BatonApiClient['getRun']>(), getRunOverviewEvents: vi.fn<BatonApiClient['getRunOverviewEvents']>() });
@@ -643,6 +638,42 @@ describe('run controls and run decisions name their run', () => {
     await panel.render(overview(shown, { client: second }));
     expect(panel.html()).toContain(approvalCopy.openDeferrals(2));
     for (const { getRun } of [first, second, offline]) expect(getRun).not.toHaveBeenCalled();
+  });
+
+  test('the overview reads again after a gap between windows, while plain progress keeps the result or the pending read', async () => {
+    const reads = Array.from({ length: 4 }, () => deferred<Pick<RunSnapshot, 'events'>>());
+    const getRunOverviewEvents = vi.fn<BatonApiClient['getRunOverviewEvents']>();
+    for (const { promise } of reads) getRunOverviewEvents.mockReturnValueOnce(promise);
+    const client = { getRun: vi.fn<BatonApiClient['getRun']>(), getRunOverviewEvents };
+    const show = (events: RunSnapshot['events']) => overview({ ...base, events }, { client });
+    const settle = (index: number, events?: RunSnapshot['events']) => act(async () => {
+      if (events) reads[index].resolve({ events }); else reads[index].reject(new Error('offline'));
+    });
+    const panel = await probe(RunOverviewPanel, show([deferral(1), ...windowEvents(2).slice(1)]));
+    // The deferral scrolls out of the window while the first read is pending.
+    await panel.render(show(windowEvents(LIVE_EVENT_LIMIT)));
+    expect(panel.html()).not.toContain('data-field="open-deferrals"');
+    await settle(0, [deferral(1)]);
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
+    // The last event of one window is the first of the next, so nothing was missed.
+    await panel.render(show(windowEvents(2 * LIVE_EVENT_LIMIT - 1)));
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
+    expect(getRunOverviewEvents).toHaveBeenCalledOnce();
+
+    // Neither window shows what happened in between.
+    await panel.render(show(windowEvents(1000)));
+    expect(getRunOverviewEvents).toHaveBeenCalledTimes(2);
+    expect(panel.html()).not.toContain('data-field="open-deferrals"');
+    await panel.render(show(windowEvents(2000)));
+    await settle(2, [deferral(1), deferral(900)]);
+    await settle(1);
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(2));
+
+    await panel.render(show([...windowEvents(3000).slice(1), deferral(4000)]));
+    await settle(3);
+    expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
+    expect(getRunOverviewEvents).toHaveBeenCalledTimes(4);
+    expect(client.getRun).not.toHaveBeenCalled();
   });
 
   describe('plan check in the run overview', () => {
@@ -841,12 +872,7 @@ describe('run controls and run decisions name their run', () => {
       decisionId: 'signoff', decisionKind: 'milestone_signoff', approvalPolicy: initial, openDecisions, client, onDecide,
     });
     await panel.click(approvalCopy.changeForRun);
-    const picker = panel.component(ApprovalPolicyPicker);
-    assert(picker);
-    expect(picker.props.scope).toBe('run');
-    await act(async () => {
-      (picker.props.onChange as (gates: ApprovalPolicySnapshot['gates']) => void)(NEXT_POLICY.gates);
-    });
+    expect((await panel.pickGates(NEXT_POLICY.gates)).scope).toBe('run');
     expect(panel.html().match(/data-primary="true"/g)).toHaveLength(1);
     await panel.click(approvalCopy.save);
 
@@ -934,31 +960,13 @@ describe('run controls and run decisions name their run', () => {
     });
 
   test('appends localized domain label to the RunOverviewPanel task list row when task has a domain', () => {
+    const task = (id: string, title: string, status: string, domain: string) => ({
+      id, milestone_id: 'M1', title, status, tier: 'routine', assignee_role: 'bulk_worker', spec_json: JSON.stringify({ id, domain }),
+    });
     const snap: LiveRunSnapshot = {
-      run: { id: RUN, status: 'RUNNING' },
+      ...base,
       milestones: [{ id: 'M1', idx: 0, title: 'UI', status: 'RUNNING' }],
-      tasks: [
-        {
-          id: 'M1-T1',
-          milestone_id: 'M1',
-          title: 'Build offer',
-          status: 'RUNNING',
-          tier: 'routine',
-          assignee_role: 'bulk_worker',
-          spec_json: JSON.stringify({ id: 'M1-T1', domain: 'frontend' }),
-        },
-        {
-          id: 'M1-T2',
-          milestone_id: 'M1',
-          title: 'Write copy',
-          status: 'PENDING',
-          tier: 'routine',
-          assignee_role: 'bulk_worker',
-          spec_json: JSON.stringify({ id: 'M1-T2', domain: 'copy' }),
-        },
-      ],
-      events: [],
-      quotas: [],
+      tasks: [task('M1-T1', 'Build offer', 'RUNNING', 'frontend'), task('M1-T2', 'Write copy', 'PENDING', 'copy')],
     };
     const enHtml = overviewHtml(snap);
     expect(enHtml).toContain('· Frontend</span>');
@@ -981,10 +989,8 @@ describe('run controls and run decisions name their run', () => {
     const runA = 'run-apply-A';
     const runB = 'run-apply-B';
     const pendingA = deferred<{ run_id: string; decision: 'approve'; daemon_pid: null }>();
-    const resolveRun = vi.fn<BatonApiClient['resolveRun']>((id) => {
-      if (id === runA) return pendingA.promise;
-      return Promise.resolve({ run_id: id, decision: 'approve' as const, daemon_pid: null });
-    });
+    const resolveRun = vi.fn<BatonApiClient['resolveRun']>((id) => id === runA ? pendingA.promise
+      : Promise.resolve({ run_id: id, decision: 'approve' as const, daemon_pid: null }));
     const makeProps = (runId: string, decisionId: string) => {
       const snap: RunSnapshot = {
         ...base,
@@ -1032,14 +1038,8 @@ describe('run controls and run decisions name their run', () => {
     const runB = 'run-save-B';
     const pendingSaveA = deferred<UpdateRunApprovalPolicyResult>();
     const pendingFailA = deferred<UpdateRunApprovalPolicyResult>();
-    let callCount = 0;
-    const updateRunApprovalPolicy = vi.fn<BatonApiClient['updateRunApprovalPolicy']>((id) => {
-      if (id === runA) {
-        callCount += 1;
-        return callCount === 1 ? pendingSaveA.promise : pendingFailA.promise;
-      }
-      return Promise.resolve({ ...NEXT_POLICY, open_decisions: [], newly_exempt_decision_ids: [] });
-    });
+    const updateRunApprovalPolicy = vi.fn<BatonApiClient['updateRunApprovalPolicy']>()
+      .mockReturnValueOnce(pendingSaveA.promise).mockReturnValueOnce(pendingFailA.promise);
     const onPolicyUpdated = vi.fn();
     const makeElement = (runId: string) => {
       const snap: RunSnapshot = {
@@ -1053,14 +1053,20 @@ describe('run controls and run decisions name their run', () => {
 
     const mounted = await mount(makeElement(runA));
     const findButton = (label: string) => mounted.container.find('button', (el) => el.textContent === label);
+    const findEditor = () => mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'));
+    const openEditor = () => act(async () => { (propsOf(findButton(approvalCopy.changeForRun)!).onClick as () => void)(); });
+    async function startSave() {
+      await openEditor();
+      let saving: Promise<void> | undefined;
+      await act(async () => {
+        saving = (propsOf(findButton(approvalCopy.save)!).onClick as () => Promise<void>)();
+        await Promise.resolve();
+      });
+      return { saving };
+    }
 
     // Open editor and start saving on Run A.
-    await act(async () => { (propsOf(findButton(approvalCopy.changeForRun)!).onClick as () => void)(); });
-    let savePromiseA: Promise<void> | undefined;
-    await act(async () => {
-      savePromiseA = (propsOf(findButton(approvalCopy.save)!).onClick as () => Promise<void>)();
-      await Promise.resolve();
-    });
+    const { saving: savePromiseA } = await startSave();
     expect(propsOf(findButton(approvalCopy.changeForRun)!).disabled).toBe(true);
 
     // Switch to Run B while Run A's save is in flight: Run B is not disabled.
@@ -1070,9 +1076,8 @@ describe('run controls and run decisions name their run', () => {
     expect(propsOf(changeBtnB).disabled).toBe(false);
 
     // Open Run B's policy editor and place focus elsewhere (not on "Change for run").
-    await act(async () => { (propsOf(changeBtnB).onClick as () => void)(); });
-    const editorB = mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'));
-    assert(editorB);
+    await openEditor();
+    assert(findEditor());
     mounted.doc.activeElement = mounted.doc.body;
 
     // Resolve Run A's save: Run B's editor stays open, version stays v1, focus is NOT stolen.
@@ -1081,7 +1086,7 @@ describe('run controls and run decisions name their run', () => {
       pendingSaveA.resolve(updatedA);
       await savePromiseA;
     });
-    expect(mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'))).toBeDefined();
+    expect(findEditor()).toBeDefined();
     expect(mounted.container.textContent).toContain(approvalCopy.version(1));
     expect(mounted.doc.activeElement).toBe(mounted.doc.body);
     expect(mounted.doc.activeElement).not.toBe(findButton(approvalCopy.changeForRun));
@@ -1089,16 +1094,11 @@ describe('run controls and run decisions name their run', () => {
 
     // Now start a second save on Run A that will reject with 409 conflict after switching back to Run B.
     await mounted.render(makeElement(runA));
-    await act(async () => { (propsOf(findButton(approvalCopy.changeForRun)!).onClick as () => void)(); });
-    let failPromiseA: Promise<void> | undefined;
-    await act(async () => {
-      failPromiseA = (propsOf(findButton(approvalCopy.save)!).onClick as () => Promise<void>)();
-      await Promise.resolve();
-    });
+    const { saving: failPromiseA } = await startSave();
 
     await mounted.render(makeElement(runB));
-    await act(async () => { (propsOf(findButton(approvalCopy.changeForRun)!).onClick as () => void)(); });
-    expect(mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'))).toBeDefined();
+    await openEditor();
+    expect(findEditor()).toBeDefined();
 
     const conflict = new ApiError(409, 'Approval policy version has changed', {
       code: 'RUN_STATE_CONFLICT', policy_version: 3, approval_policy: { ...NEXT_POLICY, version: 3 }, open_decisions: [],
@@ -1109,19 +1109,15 @@ describe('run controls and run decisions name their run', () => {
     });
 
     // Run B's draft is preserved with no error alert from Run A and no focus hijack.
-    expect(mounted.container.find('div', (el) => el.className.includes('context-drawer__policy-editor'))).toBeDefined();
+    expect(findEditor()).toBeDefined();
     expect(mounted.container.find('p', (el) => el.className.includes('context-drawer__policy-error'))).toBeUndefined();
     expect(mounted.container.textContent).toContain(approvalCopy.version(1));
   });
 
   test('overview falls back to drawer events when full-history getRun rejects', async () => {
-    const deferral = { id: 2, kind: 'scope_deferred', payload: { deferral_id: 'in-window' } };
-    const filler = Array.from({ length: LIVE_EVENT_LIMIT - 1 }, (_, index) => ({ id: index + 3, kind: 'task_started' }));
-    const shown: RunSnapshot = { ...base, events: [deferral, ...filler] };
+    const shown: RunSnapshot = { ...base, events: [deferral(2), ...windowEvents(2).slice(1)] };
     const getRun = vi.fn<BatonApiClient['getRun']>().mockRejectedValueOnce(new Error('Network down'));
-    const panel = await probe(RunOverviewPanel, {
-      snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en', client: { getRun },
-    });
+    const panel = await probe(RunOverviewPanel, overview(shown, { client: { getRun } }));
     expect(getRun).toHaveBeenCalledWith(RUN);
     expect(panel.html()).toContain(approvalCopy.openDeferrals(1));
     expect(panel.html()).toContain(MESSAGES.en.guided.relay.overview.planLint.noRecord);
