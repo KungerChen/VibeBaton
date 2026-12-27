@@ -985,11 +985,11 @@ function GuidedSetupBody({
   const copy = MESSAGES[locale].guided.setup;
   const lineupCopy = MESSAGES[locale].guided.m3.lineup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const sameFolder = (a: WorkspaceInfo | null, b: WorkspaceInfo) => a?.path === b.path && a.generation === b.generation;
   // The assistant can initialize Git for this workspace; reread its readiness instead of waiting for a recheck.
   useEffect(() => subscribeWorkspaceReadinessChanged(() => {
     void api.getWorkspaceInfo()
-      .then((info) => setWorkspace(current =>
-        current?.path === info.path && current.generation === info.generation ? info : current))
+      .then((info) => setWorkspace(current => sameFolder(current, info) ? info : current))
       .catch(() => {});
   }), [api]);
   const [pathInput, setPathInput] = useState('');
@@ -1052,6 +1052,7 @@ function GuidedSetupBody({
   const busyGeneration = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
+  const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
   const entryInFlight = useRef(false);
   const autoContinued = useRef(false);
 
@@ -1537,14 +1538,25 @@ function GuidedSetupBody({
       autoContinued.current = action !== 'auto' || mayAutoContinue.current;
       if (!autoContinued.current) return;
       if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
-      else if (action === 'manual') onConfigureManually?.(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
-      if (current()) confirmLineup(lineupWithStatus, onReady);
+      if (current()) setHandoff({ action, team: lineupWithStatus, workspace, current });
     }).finally(() => {
       entryInFlight.current = false;
       setConfirming(undefined);
     });
   };
+
+  // A newer tool check may have blocked entry while the confirmed choice was being saved.
+  useEffect(() => {
+    if (!handoff || isBusy) return;
+    const owned = handoff.current() && workspace && sameFolder(handoff.workspace, workspace);
+    if (handoff.action !== 'auto' && owned && (!workspaceSettled || error || !canContinue)) return;
+    setHandoff(undefined);
+    if (!owned || cannotContinue || error || (handoff.action === 'auto' && !mayAutoContinue.current)) return;
+    autoContinued.current = true;
+    if (handoff.action === 'manual') onConfigureManually?.(handoff.team);
+    confirmLineup(handoff.team, onReady);
+  }, [handoff, isBusy, canContinue, cannotContinue, workspace, workspaceSettled, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
   const previousReadyCount = useRef(0);
@@ -1563,10 +1575,10 @@ function GuidedSetupBody({
   useEffect(() => {
     if (!autoContinue) autoContinued.current = false;
     if (!autoContinue || firstUseActive || firstUse === 'loading' || entryInFlight.current) return;
-    if (autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
+    if (handoff || autoContinued.current || readiness?.state !== 'ready' || cannotContinue) return;
     autoContinued.current = true;
     confirm('auto');
-  }, [autoContinue, firstUseActive, firstUse, readiness?.state, cannotContinue]);
+  }, [autoContinue, firstUseActive, firstUse, handoff, readiness?.state, cannotContinue]);
 
   const historyState = workspaceHistoryState(workspace);
   const needsGit = historyState === 'missing' || historyState === 'no-commits';

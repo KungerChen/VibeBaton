@@ -207,6 +207,15 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
   const resetting = useRef(false);
   const generation = useRef(0);
 
+  // Compare unacknowledged edits to the saved version when this workspace is next loaded.
+  const keepEdits = useCallback(() => {
+    const source = workspaceRef.current;
+    if (!preserveDraft || !source) return;
+    const draft: BlueprintDraft = {};
+    for (const write of [inFlightWrite.current, ...queue.current, ...resetQueue.current]) Object.assign(draft, write?.edits);
+    if (Object.keys(draft).length) preserveDraft(source, draft);
+  }, [preserveDraft]);
+
   useEffect(() => {
     let current = true;
     const currentGeneration = ++generation.current;
@@ -236,14 +245,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       mounted.current = false;
       if (generation.current === currentGeneration) generation.current += 1;
       clearTimeout(timer.current);
-      const source = workspaceRef.current;
-      if (preserveDraft && source) {
-        // A pending write may already be on disk. Preserve the latest edit even when it
-        // returns to the last acknowledged value, and compare it after reloading the workspace.
-        const draft: BlueprintDraft = {};
-        for (const write of [inFlightWrite.current, ...queue.current, ...resetQueue.current]) Object.assign(draft, write?.edits);
-        if (Object.keys(draft).length) preserveDraft(source, draft);
-      }
+      keepEdits();
       queue.current = [];
       resetQueue.current = [];
       sessionRef.current = null;
@@ -255,7 +257,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       launchKeyPromise.current = null;
       resetting.current = false;
     };
-  }, [api, preserveDraft]);
+  }, [api, keepEdits]);
 
   const flush = useCallback(async (): Promise<GuidedSession> => {
     const currentGeneration = generation.current;
@@ -290,6 +292,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
         } catch (reason) {
           if (generation.current === currentGeneration) {
             if (isSessionConflictError(reason)) {
+              keepEdits();
               queue.current = [];
               sessionConflictRef.current = true;
               setSessionConflict(true);
@@ -341,7 +344,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
       if (inFlight.current === operation) inFlight.current = null;
       if (mounted.current && generation.current === currentGeneration && !resetting.current) setSaving(false);
     }
-  }, [api]);
+  }, [api, keepEdits]);
 
   const syncRevision = useCallback((revision: number | undefined) => {
     if (typeof revision === 'number') {
@@ -431,8 +434,8 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     }
   }, [api]);
 
-  const pendingInput = inFlightWrite.current?.edits.guided_input !== undefined
-    || queue.current.some(write => write.edits.guided_input !== undefined);
+  const pendingInput = [inFlightWrite.current, ...queue.current, ...resetQueue.current]
+    .some(write => write?.edits.guided_input !== undefined);
   return { session, workspace, loading, saving, pendingInput, error, needsLaunchCheck, sessionConflict,
     canSave: Boolean(session && !isResetting && !needsLaunchCheck && !sessionConflict),
     syncRevision, save, flush, ensureLaunchRequestId, reset };

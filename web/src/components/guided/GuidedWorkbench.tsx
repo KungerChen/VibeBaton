@@ -76,7 +76,7 @@ import { manualModelDisplay, nodeModelChoice, NodeModelEditor } from './NodeMode
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
-import { blueprintEdits, isSessionConflictError, openRfcEditor, useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
+import { blueprintEdits, openRfcEditor, useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
 import { Badge } from '../ui/badge';
 import { MarkdownInline } from '../ui/MarkdownView';
 
@@ -1266,7 +1266,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     // The receipt can arrive while history is covering the setup screen.
     if (engaged && guidedSession.sessionConflict && loadedWorkspace) preserveDraft(loadedWorkspace, { guided_input: goal });
   }, [engaged, goal, guidedSession.sessionConflict, loadedWorkspace, preserveDraft]);
-  const protectInput = guidedSession.pendingInput || (engaged && (guidedSession.sessionConflict
+  const protectInput = restoreText || ((!session || guidedSession.sessionConflict)
+    && Array.from(draftRecovery?.values() ?? []).some(draft => draft.guided_input !== undefined))
+    || guidedSession.pendingInput || (engaged && (guidedSession.sessionConflict
     || (enteringBlueprint && (guidedSession.saving || !!guidedSession.error))));
   useLayoutEffect(() => {
     if (!protectInput) return;
@@ -2678,7 +2680,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <button type="button" className="guided-workbench__button" disabled={workspaceSwitchPending || resetBusy || childBusy}
             onClick={() => {
               if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
-              const kept = { ...recoveredDraft };
               const changes = Object.fromEntries(unsaved);
               if (changes.guided_input !== undefined && recoveredDraft?.guided_carried_draft_token !== undefined) {
                 changes.guided_carried_draft_token = recoveredDraft.guided_carried_draft_token;
@@ -2690,10 +2691,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
               } else saveBlueprint({ brainstorm: changes });
               draftRecovery?.delete(loadedWorkspace.path);
               setRestoredDraftVersion((value) => value + 1);
-              void flushSession().catch((failure: unknown) => {
-                // A conflict drops the queued edits; offer them again once the session has been reloaded.
-                if (isSessionConflictError(failure)) preserveDraft(loadedWorkspace, kept);
-              });
+              void flushSession().catch(() => {});
             }}>
             {!restoreModel ? copy.m3.session.restoreDraft
               : restoreText ? copy.m3.session.restoreDraftAndModel : copy.m3.session.restoreModel}

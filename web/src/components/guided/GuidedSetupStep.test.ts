@@ -50,6 +50,8 @@ import {
   type SetupReadinessReport,
 } from './GuidedSetupStep';
 
+const { getEventListeners } = await vi.importActual<{ getEventListeners(target: EventTarget, type: string): unknown[] }>('node:events');
+
 const dsh: CliDriver = {
   id: 'dsh', name: 'DeepSeek Harness', tier: 'official', binary: 'dsh',
   summary_en: 'DeepSeek Harness runs headless sessions through a DeepSeek-hosted OpenCode Go profile.', summary_zh: 'DeepSeek Harness zh',
@@ -693,9 +695,9 @@ function scanResponse(statuses: [CliScanEntry['status'], CliScanEntry['status']]
     lineup: { ...lineup(ready), roles: ready ? sixRoles : {} },
   };
 }
-function setupApi(statuses: [CliScanEntry['status'], CliScanEntry['status']]) {
+function setupApi(statuses: Parameters<typeof scanResponse>[0], workspace: WorkspaceInfo = repo) {
   return {
-    getWorkspaceInfo: vi.fn().mockResolvedValue(repo),
+    getWorkspaceInfo: vi.fn().mockResolvedValue(workspace),
     selectWorkspace: vi.fn(async (path: string) => ({ ...repo, path })),
     initGitWorkspace: vi.fn().mockResolvedValue({ ...repo, created: true }),
     getCliRegistry: vi.fn().mockResolvedValue({ schema_version: 1, drivers: [dsh, claudeDriver], tags: [] }),
@@ -760,23 +762,14 @@ function refuseLogin(api: ReturnType<typeof setupApi>) {
 }
 
 async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<GuidedSetupStepProps> = {}, strict = false) {
-  const focusListeners = new Set<EventListenerOrEventListenerObject>();
   const elementFor = (override: Partial<GuidedSetupStepProps> = {}) => {
-    const content = createElement(I18nProvider, {
-      children: createElement(GuidedSetupStep, { locale: 'en', api, ...extra, ...override, onReady }),
-    });
+    const step = createElement(GuidedSetupStep, { locale: 'en', api, ...extra, ...override, onReady });
+    const content = createElement(I18nProvider, null, step);
     return strict ? createElement(StrictMode, null, content) : content;
   };
-  const { container, render, unmount, win } = await mount(elementFor(), { setup: ({ doc, win }) => {
+  const { container, render, unmount, win } = await mount(elementFor(), { setup: ({ doc }) => {
     // Without a body the install popover renders in place, so each card holds its own dialog.
     Object.assign(doc, { body: undefined });
-    for (const [method, track] of [['addEventListener', 'add'], ['removeEventListener', 'delete']] as const) {
-      const forward = win[method].bind(win);
-      win[method] = (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
-        if (type === 'focus' && listener) focusListeners[track](listener);
-        forward(type, listener, options);
-      };
-    }
   } });
   function button(label: string, within: TestElement = container): TestElement {
     const node = within.find('button', (item) => item.textContent === label);
@@ -792,7 +785,7 @@ async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), e
     container, button, click, onReady, unmount,
     rerender: (override: Partial<GuidedSetupStepProps>) => render(elementFor(override)),
     focus() { win.dispatchEvent(new Event('focus')); },
-    focusListenerCount: () => focusListeners.size,
+    focusListenerCount: () => getEventListeners(win, 'focus').length,
   };
 }
 
@@ -802,8 +795,7 @@ afterEach(() => {
 });
 
 type Screen = Awaited<ReturnType<typeof mountSetup>>;
-const pathField = (screen: Screen) => screen.container.find('*', (node) => node.tagName === 'INPUT'
-  && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+const pathField = (screen: Screen) => screen.container.find('input', node => propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
 const typePath = (screen: Screen, value: string) => act(async () => {
   (propsOf(pathField(screen)).onChange as (event: object) => void)({ target: { value } });
 });
@@ -947,14 +939,13 @@ function sessionFor(path: string, draft: string): GuidedSession {
 }
 
 function sessionBackedApi(generation?: number) {
-  const api = setupApi(['missing', 'ready']);
   let currentPath = '/repo';
   const sessions = new Map<string, GuidedSession>([
     ['/repo', sessionFor('/repo', '# Old draft')],
     ['/next', sessionFor('/next', '# Existing next draft')],
   ]);
   const calls: string[] = [];
-  const client = Object.assign(api, {
+  const client = Object.assign(setupApi(['missing', 'ready']), {
     getGuidedSession: vi.fn(async () => structuredClone(sessions.get(currentPath)!)),
     saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
       calls.push(`save:${currentPath}:${patch.workspace_path}`);
@@ -1221,10 +1212,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('preserves the existing initial role and model overrides when continuing', async () => {
-    const api = setupApi(['ready', 'ready']);
     const roles = { tactical_planner: 'dsh_opencode' };
     const overrides = { tactical_planner: 'dsh_opencode:deepseek-v4.1-flash@max' };
-    const screen = await mountSetup(api, vi.fn(), { initialRoles: roles, initialModelOverrides: overrides });
+    const screen = await mountSetup(setupApi(['ready', 'ready']), vi.fn(), { initialRoles: roles, initialModelOverrides: overrides });
     await screen.click(screen.button(setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
     expect(screen.onReady.mock.calls[0][0]).toMatchObject({ roles, model_overrides: overrides });
@@ -1235,8 +1225,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(screen.container.textContent).not.toContain(MESSAGES.en.unattended.create);
     await screen.unmount();
     const createWorkspace = vi.fn();
-    const legacyApi = { ...api, createWorkspace };
-    const legacy = await mountSetup(legacyApi);
+    const legacy = await mountSetup(Object.assign({}, api, { createWorkspace }));
     expect(legacy.container.textContent).not.toContain(MESSAGES.en.unattended.create);
     await legacy.click(legacy.button(setup.applyPath));
     expect(api.selectWorkspace).toHaveBeenCalledWith(repo.path);
@@ -1245,8 +1234,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
 
   test('creation reports server failures, preserves the path and never falls back to opening or initializing', async () => {
     const createWorkspace = vi.fn().mockRejectedValue(new ApiError(409, 'Folder contains hidden files'));
-    const api = { ...setupApi(['missing', 'ready']), createWorkspace };
-    api.getWorkspaceInfo.mockResolvedValue({ ...repo, generation: 1 });
+    const api = { ...setupApi(['missing', 'ready'], { ...repo, generation: 1 }), createWorkspace };
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(api, vi.fn(), { onWorkspaceChanged });
     const { create, createHint } = MESSAGES.en.unattended;
@@ -1320,14 +1308,12 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     ['handoff', '/repo', 2],
   ] as const)('%s with saved path %s writes through the session that owns the folder (generation %i)', async (action, saved, generation) => {
     const client = projectSession({ ...sessionFor('/repo', '# Draft'), workspace_path: saved, revision: 2 }, generation);
-    const { accept, manual } = MESSAGES.en.guided.m3.lineup.firstUse;
+    const first = action === 'accept' || action === 'manual';
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(client, vi.fn(), {
-      onWorkspaceChanged, workspaceHandoff: action === 'handoff', autoContinue: action === 'auto', firstUse: action === 'accept' || action === 'manual' ? 'first' : 'configured',
+      onWorkspaceChanged, workspaceHandoff: action === 'handoff', autoContinue: action === 'auto', firstUse: first ? 'first' : 'configured',
     });
-    const label = { auto: null, accept, manual, continue: MESSAGES.en.guided.setup.useLineup,
-      handoff: MESSAGES.en.guided.setup.useLineup }[action];
-    if (label) await screen.click(screen.button(label));
+    if (action !== 'auto') await screen.click(screen.button(first ? MESSAGES.en.guided.m3.lineup.firstUse[action] : setup.useLineup));
     // A host that remounts takes over a folder this session does not own: nothing is saved or continued for it.
     expect(onWorkspaceChanged).toHaveBeenCalledTimes(action === 'handoff' ? 1 : 0);
     expect(screen.onReady).toHaveBeenCalledTimes(action === 'handoff' ? 0 : 1);
@@ -1433,8 +1419,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('a typed path that is not open yet holds every action on the current project', async () => {
-    const { api, screen } = await openSetup(['missing', 'ready'],
-      mock => mock.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' }));
+    const { api, screen } = await openSetup(['missing', 'ready']);
     await typePath(screen, '/next');
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
     expect(propsOf(screen.button(setup.applyPath))['data-primary']).toBe('true');
@@ -1714,8 +1699,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(noTeam.onReady).not.toHaveBeenCalled();
     await noTeam.unmount();
 
-    const api = setupApi(['missing', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValue({ ...noHistory });
+    const api = setupApi(['missing', 'ready'], { ...noHistory });
     const noGit = await mountSetup(api, vi.fn(), { autoContinue: true });
     expect(noGit.onReady).not.toHaveBeenCalled();
   });
@@ -1832,8 +1816,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
     const initGate = deferred<WorkspaceInfo & { created: boolean }>();
     const nonGit: WorkspaceInfo = { ...noHistory, generation: 1 };
-    const api = setupApi(['ready', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValue(nonGit);
+    const api = setupApi(['ready', 'ready'], nonGit);
     api.initGitWorkspace.mockReturnValue(initGate.promise);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
