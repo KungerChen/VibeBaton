@@ -853,7 +853,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
   onPaletteTargetsChange, onWorkspaceLoaded, onBlueprintPending, onSelectedTaskChange }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>,
-  upgradeSession?: ModelUpgradeSession) {
+  upgradeSession?: ModelUpgradeSession,
+  /** Only from the keyed host: the workspace this mount was opened for, null before any switch. */
+  selectedWorkspace?: WorkspaceIdentity | null) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
   const [firstUse, setFirstUse] = useState<FirstUseState>('loading');
@@ -1058,14 +1060,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [toolChecks, setToolChecks] = useState(0);
   const [recheckFailed, setRecheckFailed] = useState(false);
   const entryChecked = useRef(false);
-  // Older hosts may still return a workspace without a generation.
-  const handleWorkspaceChanged = useCallback((path: string) => {
-    restoredSession.current = false;
-    entryChecked.current = false;
+  function returnToSetup() {
     setSetupOpen(false);
-    setWorkspacePath(path);
-    setWorkspaceInfo(null);
-    setWorkspaceGeneration((generation) => generation + 1);
     setCarriedDraft(undefined);
     setLineup(null);
     setFirstUse('loading');
@@ -1074,7 +1070,16 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     setLaunchWarnings(null);
     setViewedRunId(null);
     setStep('setup');
-  }, []);
+  }
+  // Older hosts may still return a workspace without a generation.
+  function handleWorkspaceChanged(path: string) {
+    restoredSession.current = false;
+    entryChecked.current = false;
+    setWorkspacePath(path);
+    setWorkspaceInfo(null);
+    setWorkspaceGeneration((generation) => generation + 1);
+    returnToSetup();
+  }
   const checkedVersion = useRef(providersVersion);
   useEffect(() => {
     if (!setupReport || checkedVersion.current === providersVersion) return;
@@ -1246,6 +1251,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     if (restoredLineup) setLineup(restoredLineup);
     const loadedPath = loadedWorkspace?.path ?? session.workspace_path;
     if (loadedPath) setWorkspacePath(loadedPath);
+    if (selectedWorkspace && sameWorkspace(selectedWorkspace, loadedWorkspace ?? null)
+      && session.workspace_path !== selectedWorkspace.path) {
+      // The panel that asked for this workspace is gone. Its path goes ahead of every edit made here.
+      rawSaveSession({ workspace_path: selectedWorkspace.path });
+      void flushSession().catch(() => {});
+    }
     const pending = pendingReplanFromSession(session);
     if (pending && pending.runId === session.active_run_id) {
       setRunId(pending.runId);
@@ -1990,6 +2001,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     if (!settling || !runId || settling.run_id !== runId) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (replaced: boolean) => {
+      if (replaced) setStaleRunId(runId);
+      setSettling(null);
+      setStopBusy(false);
+      setStopPending(false);
+      stopInFlight.current = false;
+    };
     const check = async () => {
       try {
         const current = await runClient.getRun(runId);
@@ -2000,36 +2018,18 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           const latestSession = await client.getGuidedSession();
           guidedSession.syncRevision?.(latestSession.revision);
           if (!active) return;
-          if (latestSession.active_run_id !== runId || latestSession.active_stage !== 'blueprint') {
-            setStaleRunId(runId);
-            setSettling(null);
-            setStopBusy(false);
-            setStopPending(false);
-            stopInFlight.current = false;
-            return;
-          }
+          if (latestSession.active_run_id !== runId || latestSession.active_stage !== 'blueprint') return settle(true);
           // Run-keyed values cannot overwrite another run's pending stop or context.
           saveSession({ replan_pending: { [runId]: null },
             brainstorm: { replan_contexts: { [runId]: JSON.stringify(settling) } } });
           const saved = await flushSession();
           if (!active) return;
-          if (saved.active_run_id !== runId || saved.active_stage !== 'blueprint') {
-            setStaleRunId(runId);
-            setSettling(null);
-            setStopBusy(false);
-            setStopPending(false);
-            stopInFlight.current = false;
-            return;
-          }
+          if (saved.active_run_id !== runId || saved.active_stage !== 'blueprint') return settle(true);
           setSelection(null);
           setRunId(null);
           setStep('brainstorm');
-          setSettling(null);
-          setStopBusy(false);
-          setStopPending(false);
           setStopError(null);
-          stopInFlight.current = false;
-          return;
+          return settle(false);
         }
         setStopError(null);
       } catch (failure) {
@@ -2274,19 +2274,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       if (workspacePath && typeof window !== 'undefined') {
         try { clearBrainstorm(window.localStorage, workspacePath); } catch { /* Storage may be unavailable. */ }
       }
-      setCarriedDraft(undefined);
-      setRunId(null);
-      setViewedRunId(null);
-      setLineup(null);
-      setFirstUse('loading');
-      setEditorRequested(false);
+      returnToSetup();
       setSelection(null);
       setResolvedDecisionKey(null);
       setLastSignOff(null);
       setStaleRunId(null);
-      setLaunchWarnings(null);
-      setStep('setup');
-      setSetupOpen(false);
       setConfirmReset(false);
       onResetSession?.();
       return true;
@@ -2688,6 +2680,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 apiMode={apiMode}
                 onToast={onToast}
                 guidedSession={session && !resetBusy ? guidedSession : undefined}
+                workspaceHandoff={selectedWorkspace !== undefined}
                 onWorkspaceChanged={({ path, generation }, saveError) => {
                   if (saveError) onToast?.(saveError, 'err');
                   if (generation === undefined) handleWorkspaceChanged(path);
@@ -3124,11 +3117,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   );
 }
 
-function WorkspaceWorkbench({ draftRecovery, upgradeSession, ...props }: GuidedWorkbenchProps & {
+function WorkspaceWorkbench({ draftRecovery, upgradeSession, selectedWorkspace, ...props }: GuidedWorkbenchProps & {
   draftRecovery: Map<string, BlueprintDraft>;
   upgradeSession: ModelUpgradeSession;
+  selectedWorkspace: WorkspaceIdentity | null;
 }) {
-  return useGuidedWorkbenchView(props, draftRecovery, upgradeSession);
+  return useGuidedWorkbenchView(props, draftRecovery, upgradeSession, selectedWorkspace);
 }
 
 export function GuidedWorkbench(props: GuidedWorkbenchProps) {
@@ -3146,5 +3140,5 @@ export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   useEffect(() => subscribeWorkspaceChanged(setWorkspace), []);
   // A new workspace starts with its own session, readiness and run selection.
   return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : undefined}
-    {...props} draftRecovery={draftRecovery} upgradeSession={props.upgradeSession ?? localUpgradeSession} />;
+    {...props} selectedWorkspace={workspace} draftRecovery={draftRecovery} upgradeSession={props.upgradeSession ?? localUpgradeSession} />;
 }

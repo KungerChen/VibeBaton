@@ -946,6 +946,8 @@ export interface GuidedSetupStepProps {
   guidedSession?: GuidedSessionState;
   /** Reports the active workspace and any failure to save the selected path. */
   onWorkspaceChanged?(workspace: WorkspaceInfo, saveError?: string): void;
+  /** The host remounts by path and generation, and the remounted session saves the path it was opened for. */
+  workspaceHandoff?: boolean;
   /** Receives what readiness is computed from whenever it changes. */
   onReadiness?(report: SetupReadinessReport): void;
   /** Continue by itself once the workspace is ready, exactly as the Continue button would. */
@@ -992,7 +994,7 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
-  api, guidedSession, onWorkspaceChanged,
+  api, guidedSession, onWorkspaceChanged, workspaceHandoff = false,
   onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast, openCode, custom,
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
@@ -1284,19 +1286,25 @@ function GuidedSetupBody({
     setWorktreePresets(info);
   }, [api, providersOnly]);
 
-  const rememberWorkspace = async (target: WorkspaceInfo | null) => {
-    if (!guidedSession || !target?.path) return;
+  /** Resolves false once a keyed host has taken the target over: this form must not save or continue for it. */
+  const rememberWorkspace = async (target: WorkspaceInfo | null): Promise<boolean> => {
+    if (!guidedSession || !target?.path) return true;
     const { path, generation } = target;
     const patch = { workspace_path: path };
     const owned = isWorkspaceIdentity(target) && sameWorkspace(target, guidedSession.workspace ?? null);
+    if (workspaceHandoff && !owned && guidedSession.workspace && isWorkspaceIdentity(target)) {
+      onWorkspaceChanged?.(target);
+      return false;
+    }
     if (!owned && generation !== undefined && api.saveGuidedSession) {
       // The setup form can already show the selected folder while the session owner still belongs to the source.
       await api.saveGuidedSession(patch, { path, generation });
-      return;
+      return true;
     }
     // Only the session owner may write its own workspace: a write beside it leaves its revision behind.
     if (!owned || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
     await guidedSession.flush();
+    return true;
   };
 
   const applyWorkspace = async (info: WorkspaceInfo, epoch: number) => {
@@ -1319,7 +1327,7 @@ function GuidedSetupBody({
     setDetailsOpen(false);
     signInRefresh.current = null;
     try {
-      await rememberWorkspace(info);
+      if (!await rememberWorkspace(info)) return;
     } catch (failure) {
       if (!currentSwitch()) return;
       const current = await api.getWorkspaceInfo().catch(() => info);
@@ -1390,41 +1398,46 @@ function GuidedSetupBody({
     setWorkspaceFeedback(MESSAGES[locale].projectDefaults.worktreePresets.applySuccess);
   });
 
-  const install = (driver: CliDriver) => {
-    if (installOpen !== driver.id || installInFlight.current || busy !== null || scanning) return;
-    const currentEntry = entries[driver.id];
-    if (!canInstall(currentEntry, true)) return;
+  /** Runs one install at a time; its failure stays in the open confirmation. */
+  const runInstallTask = async (key: string, task: () => Promise<void>) => {
+    if (installInFlight.current || busy !== null || scanning) return;
     installInFlight.current = true;
     setInstallError(null);
-    setBusy(`install:${driver.id}`);
-    void (async () => {
-      try {
-        await installWithConsent(api, currentEntry, true);
-        if (!mounted.current) return;
-        setInstallOpen(null);
-        // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
-        // nothing from it is used and the row waits for sign-in as before, until the next scan.
-        const generation = scanGeneration.current;
-        const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
-        if (!mounted.current) return;
-        if (fresh && generation === scanGeneration.current
-          && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
-          applyScan(fresh, false);
-          return;
-        }
-        const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
-        setEntries((current) => ({ ...current, [driver.id]: installed }));
-        setScanResult((current) => current ? {
-          ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
-        } : current);
-        setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
-      } catch (failure) {
-        if (mounted.current) setInstallError(errorText(failure, locale));
-      } finally {
-        installInFlight.current = false;
-        if (mounted.current) setBusy(null);
+    setBusy(key);
+    try {
+      await task();
+    } catch (failure) {
+      if (mounted.current) setInstallError(errorText(failure, locale));
+    } finally {
+      installInFlight.current = false;
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  const install = (driver: CliDriver) => {
+    const currentEntry = entries[driver.id];
+    if (installOpen !== driver.id || !canInstall(currentEntry, true)) return;
+    void runInstallTask(`install:${driver.id}`, async () => {
+      await installWithConsent(api, currentEntry, true);
+      if (!mounted.current) return;
+      setInstallOpen(null);
+      // Rescan once, without the model catalog. Only a tool that still needs a key takes that scan; otherwise
+      // nothing from it is used and the row waits for sign-in as before, until the next scan.
+      const generation = scanGeneration.current;
+      const fresh = await api.scanCliRegistry(workspacePath.current, true).catch(() => undefined);
+      if (!mounted.current) return;
+      if (fresh && generation === scanGeneration.current
+        && fresh.scan.drivers.find((item) => item.id === driver.id)?.keys_needed?.length) {
+        applyScan(fresh, false);
+        return;
       }
-    })();
+      const installed = { ...currentEntry!, status: 'installed_unauthenticated' as const, reason_en: '', reason_zh: '' };
+      setEntries((current) => ({ ...current, [driver.id]: installed }));
+      setScanResult((current) => current ? {
+        ...current, drivers: current.drivers.map((item) => item.id === driver.id ? installed : item),
+      } : current);
+      setHighlightSignIn((current) => ({ ...current, [driver.id]: true }));
+    });
   };
 
   /** One fresh scan after an install, without re-reading the model catalog; a failure shows as the step's error. */
@@ -1435,28 +1448,17 @@ function GuidedSetupBody({
 
   const installPrereq = (driverId: string, prereqId: string) => {
     if (prereqOpen?.driverId !== driverId || prereqOpen.prereqId !== prereqId) return;
-    if (installInFlight.current || busy !== null || scanning) return;
-    installInFlight.current = true;
-    setInstallError(null);
-    setBusy(`prereq:${prereqId}`);
-    void (async () => {
-      try {
-        await runInstall(api, { prereq: prereqId, confirmed: true });
-        if (!mounted.current) return;
-        setPrereqOpen(null);
-        const result = await rescanAfterInstall();
-        if (!mounted.current) return;
-        // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
-        if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
-          setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
-        }
-      } catch (failure) {
-        if (mounted.current) setInstallError(errorText(failure, locale));
-      } finally {
-        installInFlight.current = false;
-        if (mounted.current) setBusy(null);
+    void runInstallTask(`prereq:${prereqId}`, async () => {
+      await runInstall(api, { prereq: prereqId, confirmed: true });
+      if (!mounted.current) return;
+      setPrereqOpen(null);
+      const result = await rescanAfterInstall();
+      if (!mounted.current) return;
+      // Only a rescan that still lacks it calls for a restart; a failed rescan shows its own error instead.
+      if (result?.scan.drivers.some((entry) => entry.prereq_missing.includes(prereqId))) {
+        setInstalledPrereqs((current) => current.includes(prereqId) ? current : [...current, prereqId]);
       }
-    })();
+    });
   };
 
   const login = (driver: CliDriver) => run(`login:${driver.id}`, async () => {
@@ -1574,7 +1576,7 @@ function GuidedSetupBody({
   const handleConfirmLineup = () => {
     if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSettled) return;
     void run('continue', async () => {
-      await rememberWorkspace(workspace);
+      if (!await rememberWorkspace(workspace)) return;
       // Standalone setup owns persistence. The workbench saves on acceptance or launch.
       if (firstUse === undefined) void saveLastUsed(effectiveLineup).catch(() => {});
       // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
@@ -1593,7 +1595,7 @@ function GuidedSetupBody({
     setError(null);
     void (async () => {
       try {
-        await rememberWorkspace(workspace);
+        if (!await rememberWorkspace(workspace)) return;
         if (accept) await (onAcceptRecommendation ?? saveLastUsed)(chosen);
         if (!mounted.current) return;
         autoContinued.current = true;
