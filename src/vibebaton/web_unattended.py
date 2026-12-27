@@ -99,10 +99,13 @@ def outlier(server, rid: str) -> dict:
         if chain[-1]["archived_at"] is not None:
             raise web.RunTerminalError(rid, "ARCHIVED")
         runs = project_history(conn, server.repo_path)
+        if rid not in runs or root not in runs:
+            raise web._BadRequest("Run does not belong to this workspace")
         # Compare both outcomes at sign-off without making the pending run a completed sample.
         if runs[rid].status == "READY_FOR_FINAL_GATE":
             runs[rid] = replace(runs[rid], status="COMPLETED", finished_at=web.time.time())
-        size = latest_payload(conn, root, "guided_launch_selection").get("lineup", {}).get("size")
+        lineup = latest_payload(conn, root, "guided_launch_selection").get("lineup")
+        size = lineup.get("size") if isinstance(lineup, dict) else None
 
         def lines():
             limits = recommend(runs, size).limits

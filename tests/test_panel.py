@@ -359,6 +359,11 @@ class TestRunPanelPhase(unittest.TestCase):
             self.assertIn("Build the thing.", call["prompt"])
             self.assertNotIn("{{", call["prompt"])
 
+    def test_specialist_cancelled_error_propagates(self) -> None:
+        invoke = make_fake_invoke_provider({"visual": asyncio.CancelledError("cancelled")})
+        with self.assertRaises(asyncio.CancelledError):
+            self._run(invoke)
+
     def test_single_member_failure_is_recorded_without_raising(self) -> None:
         bad = CLIResult(status="error", exit_code=1, stdout="", stderr="boom", duration_sec=0.1, command=["x"])
         invoke = make_fake_invoke_provider({"visual": RuntimeError("down")})

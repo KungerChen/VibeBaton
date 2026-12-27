@@ -118,6 +118,23 @@ class StudioTests(GuidedApiTestCase):
         self.assertEqual(self._post(path + "/outlier" + self.query), (200, diff))
         self.assertEqual(self.store.get_events(rid, limit=-1), before)
 
+    def test_outlier_handles_null_lineup(self):
+        rid = self.launch()
+        self.store.log_event(rid, "guided_launch_selection", payload={"lineup": None})
+        status, diff = self._post(f"/api/runs/{rid}/outlier" + self.query)
+        self.assertEqual(status, 200, diff)
+        self.assertIn("before", diff)
+        self.assertIn("after", diff)
+
+    def test_outlier_rejects_cross_workspace_run(self):
+        rid = self.launch()
+        with self.store._connect() as conn:
+            conn.execute("UPDATE runs SET repo_path=? WHERE id=?", (str((self.repo / "other").resolve()), rid))
+        with patch.object(self.server.store, "workspace", None):
+            status, error = self._post(f"/api/runs/{rid}/outlier" + self.query)
+        self.assertEqual(status, 400, error)
+        self.assertIn("workspace", str(error).lower())
+
     def test_config_and_reconfirmation(self):
         legacy = dict(max_invocations=2, max_model_minutes=1.5, max_reported_cost_usd=2.0)
         self.assertEqual(self.send_json("/api/config/limits", legacy, "PUT")[2]["limits"], legacy)

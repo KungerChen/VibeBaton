@@ -50,7 +50,7 @@ HEAVY = frozenset("""
     test_assistant_cards_api test_wave1_engine_git_db test_engine_lineage
     test_wave1_cli_sandbox test_engine_notifications test_failure_diagnosis_web
     test_final_gate_background test_gates test_conflict_resolver_engine
-    test_conflict_resolver_merge
+    test_conflict_resolver_gate test_conflict_resolver_merge
     test_lineage_e2e test_handoff_and_retry_model_engine test_node_models_engine
     test_approval_policy_milestone test_engine_lean_flow
 
@@ -65,6 +65,7 @@ HEAVY = frozenset("""
 """.split())
 # File size alone starts some of the longest modules late on a cold checkout.
 COLD_PRIORITY = {
+    "test_repair_distribution": 13, "test_web_fullstack": 12,
     "test_unattended_dispatch": 11, "test_run_recovery": 10,
     "test_repair_milestones": 9, "test_guided_session_api": 8,
     "test_unattended_engine": 7, "test_limited_repairs": 6,

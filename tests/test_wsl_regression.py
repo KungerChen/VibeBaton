@@ -470,8 +470,8 @@ class PlatformPlanTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, r"exited 2 with 0 metrics files[\s\S]*RuntimeError: boom"):
                     run_native(SHA, out, {NAME})
 
-    def test_dual_report_schedules_both_conflict_resolver_modules_on_full_run(self):
-        expected = {NAME, "test_conflict_resolver_merge.py"}
+    def test_dual_report_schedules_all_conflict_resolver_modules_on_full_run(self):
+        expected = {NAME, "test_conflict_resolver_gate.py", "test_conflict_resolver_merge.py"}
         manifest = dict(mode="standalone", gate=None, candidate=SHA, source_ref="HEAD",
                         diagnostic=False, backend="wsl2", enabled=True, expected=sorted(expected), executor={})
         seen_native = []
@@ -601,5 +601,5 @@ class NoWindowFlagTests(unittest.TestCase):
     def test_wsl_trial_default_workers_match_linux_cap(self):
         import wsl_trial
 
-        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(14, os.cpu_count() or 14))
+        self.assertEqual(wsl_trial.DEFAULT_WSL_JOBS, min(20, os.cpu_count() or 14))
 

@@ -8940,3 +8940,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`90b4c491`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 256/256 文件 **4,463/4,463 passed**、`vite build` 8.88s 0 警告。
   - Python 双平台独立全量（`b295f5de`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（351 模块，347 WSL2 + 18 Windows，**5,273 passed / 0 failed / 7 skipped**，总耗时首次跌破 2 分钟至 **119.4s**，累计较第 18 波提速 **232.4s / -66.1% / 2.95x**；回执 `b295f5de2ff8-a22d3230ed39`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-182900-opt-wave32-108s-regression-panel-unattended
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@d875f051`，代码提交 `19249017`..`6e57c1d2`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **WSL2 20 路并发与长尾拆分（`19249017`、`698cd3c2`）**：`scripts/wsl_trial.py` 将 WSL2 默认并发提升至已支持的 `min(20, os.cpu_count() or 14)` 上限，`scripts/run_tests_parallel.py` 将 `test_repair_distribution` / `test_web_fullstack` 加入 `COLD_PRIORITY` 顶层；将 WSL2 两大长尾模块 `test_run_recovery.py`（67.3s）与 `test_unattended_dispatch.py`（73.7s）均衡拆分为 4 个并行模块（123/123 用例与断言 100% 保留）。
+  - **Windows 补验精简与冲突引擎拆分（`1f4ff39e`）**：将 3 个跨平台模块中的 Windows 专属用例抽离至 `test_worktree_presets_windows.py`（6.9s）、`test_run_tests_parallel_windows.py`（0.8s）、`test_assistant_actions_workspace_windows.py`（3.4s），避免 Windows 重复跑 54 个已在 WSL2 通过的跨平台用例；拆分 `test_conflict_resolver_gate.py` 并行运行，Windows 关键路径降至 **27.7s**（累计较第 18 波 148.6s 提速 **81.4% / 5.36x**）。
+  - **评审面板与无人值守边界修复（`6e57c1d2`）**：`panel.py:run_panel_phase` 专家 `gather` 循环改为重新抛出非 `Exception` 的 `BaseException`（`CancelledError`/`KeyboardInterrupt`/`SystemExit`），不再误吞为失败专家结果；`web_unattended.py:outlier` 增加跨工作区归属检查（返回 400 而非 `KeyError` 500）与 `lineup: null` 判空。
+- **验证**：
+  - Python 双平台独立全量（`6e57c1d2`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（357 模块，353 WSL2 + 19 Windows，**5,276 passed / 0 failed / 7 skipped**，总耗时降至 **108.0s（1 分 48 秒）**，累计较第 18 波 351.8s 提速 **243.8s / -69.3% / 3.26x**；回执 `6e57c1d2a5b6-4800c2ba7670`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
