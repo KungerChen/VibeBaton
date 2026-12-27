@@ -76,7 +76,7 @@ import { manualModelDisplay, nodeModelChoice, NodeModelEditor } from './NodeMode
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
-import { blueprintEdits, openRfcEditor, useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
+import { blueprintEdits, isSessionConflictError, openRfcEditor, useGuidedSession, type BlueprintDraft, type GuidedSessionSwitchLock } from './useGuidedSession';
 import { Badge } from '../ui/badge';
 import { MarkdownInline } from '../ui/MarkdownView';
 
@@ -945,8 +945,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const restoreText = unsaved.some(([key]) => key !== 'selected_l0_model');
   const canRestoreDraft = restoreModel || restoreText;
   useEffect(() => {
-    if (loadedWorkspace && recoveredDraft && session && !canRestoreDraft) draftRecovery?.delete(loadedWorkspace.path);
-  }, [canRestoreDraft, draftRecovery, loadedWorkspace, recoveredDraft, session]);
+    if (loadedWorkspace && recoveredDraft && session && !canRestoreDraft && !guidedSession.sessionConflict) {
+      draftRecovery?.delete(loadedWorkspace.path);
+    }
+  }, [canRestoreDraft, draftRecovery, guidedSession.sessionConflict, loadedWorkspace, recoveredDraft, session]);
   useEffect(() => {
     if (loadedWorkspace) onWorkspaceLoaded?.(loadedWorkspace);
   }, [loadedWorkspace, onWorkspaceLoaded]);
@@ -1210,8 +1212,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   });
   const setupMounted = Boolean(session || apiMode === 'demo' || (apiMode === undefined && !guidedSession.loading));
   // A ready workspace still needs the wizard while the first team awaits consent.
-  const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error;
-  const needsSetup = shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first');
+  const setupConflict = shownStep === 'setup' && guidedSession.sessionConflict === true;
+  const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error && !setupConflict;
+  const needsSetup = shownStep === 'setup' && !setupConflict && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first');
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
@@ -1298,6 +1301,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   useEffect(() => {
     if (needsSetup && active && !landingPending && !hasActiveOverlay()) setSetupOpen(true);
   }, [needsSetup]);
+  // The reload notice is behind the wizard.
+  useEffect(() => {
+    if (setupConflict) setSetupOpen(false);
+  }, [setupConflict]);
   useLayoutEffect(() => {
     if (!launchActive && crossReview.confirmation.status === 'confirming') dispatchCrossReview({ type: 'cancel' });
   }, [launchActive, crossReview.confirmation.status]);
@@ -2618,6 +2625,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <button type="button" className="guided-workbench__button" disabled={workspaceSwitchPending || resetBusy || childBusy}
             onClick={() => {
               if (switchingWorkspace.current || resetInFlight.current || guidedSession.canSave === false) return;
+              const kept = { ...recoveredDraft };
               const changes = Object.fromEntries(unsaved);
               if (changes.guided_input !== undefined && recoveredDraft?.guided_carried_draft_token !== undefined) {
                 changes.guided_carried_draft_token = recoveredDraft.guided_carried_draft_token;
@@ -2629,16 +2637,23 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
               } else saveBlueprint({ brainstorm: changes });
               draftRecovery?.delete(loadedWorkspace.path);
               setRestoredDraftVersion((value) => value + 1);
-              void flushSession().catch(() => {});
+              void flushSession().catch((failure: unknown) => {
+                // A conflict drops the queued edits; offer them again once the session has been reloaded.
+                if (isSessionConflictError(failure)) preserveDraft(loadedWorkspace, kept);
+              });
             }}>
             {!restoreModel ? copy.m3.session.restoreDraft
               : restoreText ? copy.m3.session.restoreDraftAndModel : copy.m3.session.restoreModel}
           </button>
         </div> : null}
-        {apiMode !== null && apiMode !== 'demo' && !guidedSession.loading && !session && guidedSession.error ? (
+        {apiMode !== null && apiMode !== 'demo' && !guidedSession.loading && (setupConflict || (!session && guidedSession.error)) ? (
           <div className="guided-workbench__notice" role="alert">
-            <span className="guided-workbench__error">{localizeGuidedError(guidedSession.error, locale)}</span>
-            <button type="button" className="guided-workbench__button" onClick={() => setSessionAttempt((attempt) => attempt + 1)}>
+            <span className="guided-workbench__error">{setupConflict ? copy.m3.launch.sessionConflict
+              : localizeGuidedError(guidedSession.error, locale)}</span>
+            <button type="button" className="guided-workbench__button" onClick={() => {
+              setSetupReport(null);  // the wizard mounts again with the session and checks from the start
+              setSessionAttempt((attempt) => attempt + 1);
+            }}>
               {copy.m3.brainstorm.reload}
             </button>
           </div>
@@ -2646,7 +2661,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         {shownStep === 'setup' && !session && (guidedSession.loading || apiMode === null) ? (
           <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
         ) : null}
-        {shownStep === 'setup' && setupMounted && !setupShown ? (
+        {shownStep === 'setup' && setupMounted && !setupShown && !setupConflict ? (
           needsSetup ? (
             <section className="guided-workbench__start" aria-label={copy.workbench.setupNeededTitle}>
               <BrandMark size={44} />
@@ -2700,7 +2715,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   setSetupOpen(false);
                   setToolChecks((count) => count + 1);  // a tool that signed in here can bring in a role chosen in Settings
                   // During a run the wizard only fixes the folder and tools; the stage stays with the run.
-                  if (runId || resetBusy || resetInFlight.current) return;
+                  if (runId || resetBusy || resetInFlight.current || setupConflict) return;
                   if (blueprintCustomized) return;
                   setLineup(ready);
                   // A serialized value replaces the previous selection instead of recursively merging role maps.

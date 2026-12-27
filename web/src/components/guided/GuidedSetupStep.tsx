@@ -1063,8 +1063,7 @@ function GuidedSetupBody({
   const [error, setError] = useState<string | null>(null);
   const [acceptingRecommendation, setAcceptingRecommendation] = useState(false);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
-  const acceptInFlight = useRef(false);
-  const manualInFlight = useRef(false);
+  const firstUseInFlight = useRef(false);
   const autoContinued = useRef(false);
 
   const localeRef = useRef(locale);
@@ -1285,16 +1284,19 @@ function GuidedSetupBody({
     setWorktreePresets(info);
   }, [api, providersOnly]);
 
-  const rememberWorkspace = async ({ path, generation }: WorkspaceInfo) => {
-    if (!guidedSession) return;
+  const rememberWorkspace = async (target: WorkspaceInfo | null) => {
+    if (!guidedSession || !target?.path) return;
+    const { path, generation } = target;
     const patch = { workspace_path: path };
-    if (generation !== undefined && api.saveGuidedSession) {
+    const owned = isWorkspaceIdentity(target) && sameWorkspace(target, guidedSession.workspace ?? null);
+    if (!owned && generation !== undefined && api.saveGuidedSession) {
       // The setup form can already show the selected folder while the session owner still belongs to the source.
       await api.saveGuidedSession(patch, { path, generation });
-    } else {
-      guidedSession.save(patch);
-      await guidedSession.flush();
+      return;
     }
+    // Only the session owner may write its own workspace: a write beside it leaves its revision behind.
+    if (!owned || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
+    await guidedSession.flush();
   };
 
   const applyWorkspace = async (info: WorkspaceInfo, epoch: number) => {
@@ -1560,76 +1562,52 @@ function GuidedSetupBody({
     return fresh;
   }, [api, configuredProviders, drivers, run, scanRegistry]);
 
+  const saveLastUsed = async (selected: RecommendedLineup) => {
+    await api.saveLastUsedLineup?.({
+      roles: selected.roles,
+      model_overrides: selected.model_overrides ?? {},
+      profile_id: matchedProfile?.id ?? null,
+      profile_name: matchedProfile?.name ?? null,
+    });
+  };
+
   const handleConfirmLineup = () => {
     if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSettled) return;
     void run('continue', async () => {
-      if (workspace?.path) await rememberWorkspace(workspace);
+      await rememberWorkspace(workspace);
       // Standalone setup owns persistence. The workbench saves on acceptance or launch.
-      if (firstUse === undefined && api.saveLastUsedLineup) {
-        void api.saveLastUsedLineup({
-          roles: effectiveLineup.roles,
-          model_overrides: effectiveLineup.model_overrides ?? {},
-          profile_id: matchedProfile?.id ?? null,
-          profile_name: matchedProfile?.name ?? null,
-        }).catch(() => {});
-      }
+      if (firstUse === undefined) void saveLastUsed(effectiveLineup).catch(() => {});
       // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
       confirmLineup({ ...effectiveLineup, customized: lineupCustomized }, onReady);
     });
   };
 
-  const acceptRecommendedLineup = () => {
+  /** Leaves the first-use card: accept saves the recommended team, otherwise the lineup editor opens next. */
+  const finishFirstUse = (accept: boolean) => {
     const chosen = lineupWithStatus;
     if (!chosen || !chosen.ready || !canContinue || !workspaceSettled || sessionUnavailable || isBusy) return;
-    if (acceptInFlight.current) return;
-    acceptInFlight.current = true;
-    setAcceptingRecommendation(true);
+    if (firstUseInFlight.current) return;
+    firstUseInFlight.current = true;
+    setAcceptingRecommendation(accept);
     setRecommendationError(null);
     setError(null);
-    void (async (selected: RecommendedLineup) => {
+    void (async () => {
       try {
-        if (workspace?.path) await rememberWorkspace(workspace);
-        if (onAcceptRecommendation) {
-          await onAcceptRecommendation(selected);
-        } else if (typeof api.saveLastUsedLineup === 'function') {
-          await api.saveLastUsedLineup({
-            roles: selected.roles,
-            model_overrides: selected.model_overrides ?? {},
-            profile_id: matchedProfile?.id ?? null,
-            profile_name: matchedProfile?.name ?? null,
-          });
-        }
+        await rememberWorkspace(workspace);
+        if (accept) await (onAcceptRecommendation ?? saveLastUsed)(chosen);
         if (!mounted.current) return;
         autoContinued.current = true;
-        confirmLineup(selected, onReady);
-      } catch {
-        if (mounted.current) setRecommendationError(MESSAGES[locale].guided.m3.lineup.firstUse.failed);
+        if (!accept) onConfigureManually?.(chosen);
+        confirmLineup(chosen, onReady);
+      } catch (failure) {
+        if (!mounted.current) return;
+        if (accept) setRecommendationError(MESSAGES[locale].guided.m3.lineup.firstUse.failed);
+        else setError(errorText(failure, locale));
       } finally {
-        acceptInFlight.current = false;
+        firstUseInFlight.current = false;
         if (mounted.current) setAcceptingRecommendation(false);
       }
-    })(chosen);
-  };
-
-  const configureManually = () => {
-    const chosen = lineupWithStatus;
-    if (!chosen || !chosen.ready || !canContinue || !workspaceSettled || sessionUnavailable || isBusy) return;
-    if (manualInFlight.current || acceptInFlight.current) return;
-    manualInFlight.current = true;
-    setRecommendationError(null);
-    void (async (selected: RecommendedLineup) => {
-      try {
-        if (workspace?.path) await rememberWorkspace(workspace);
-        if (!mounted.current) return;
-        autoContinued.current = true;
-        onConfigureManually?.(selected);
-        confirmLineup(selected, onReady);
-      } catch (failure) {
-        if (mounted.current) setError(errorText(failure, locale));
-      } finally {
-        manualInFlight.current = false;
-      }
-    })(chosen);
+    })();
   };
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
@@ -1908,14 +1886,14 @@ function GuidedSetupBody({
                     <button type="button" className="guided-setup__button guided-setup__button--primary"
                       data-primary={primaryTarget === 'continue' ? 'true' : undefined}
                       disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
-                      onClick={acceptRecommendedLineup}>
+                      onClick={() => finishFirstUse(true)}>
                       {acceptingRecommendation
                         ? MESSAGES[locale].guided.m3.lineup.firstUse.saving
                         : MESSAGES[locale].guided.m3.lineup.firstUse.accept}
                     </button>
                     <button type="button" className="guided-setup__button"
                       disabled={acceptingRecommendation || isBusy || sessionUnavailable || !workspaceSettled || !canContinue}
-                      onClick={configureManually}>
+                      onClick={() => finishFirstUse(false)}>
                       {MESSAGES[locale].guided.m3.lineup.firstUse.manual}
                     </button>
                     {continueNote ? <p className="guided-setup__git" data-git={false}>{continueNote}</p> : null}

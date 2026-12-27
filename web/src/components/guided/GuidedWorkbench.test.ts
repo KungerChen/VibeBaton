@@ -428,12 +428,20 @@ describe('GuidedWorkbench live interactions', () => {
     return node;
   }
 
+  const press = (node: ReactElement<Record<string, unknown>>) => act(async () => { (node.props.onClick as () => void)(); });
+  const pressButton = (label: string) => press(find((node) => node.type === 'button' && node.props.children === label));
+
+  async function confirmStop() {
+    await act(async () => { (find((node) => node.type === GuidedFailedBanner).props.onStopAndReplan as () => void)(); });
+    await press(find((node) => node.type === 'button' && node.props.className === 'guided-workbench__button guided-workbench__button--primary'));
+  }
+
   async function mount(findTarget?: (selector: string) => Element | null) {
     function Probe() {
       const workbench = useGuidedWorkbenchView({
         locale: 'en', client: api, apiMode: mode, liveSnapshot: current, onFollowRun: follow, onResetSession: resetSpy,
         ...extra,
-      });
+      }, extra.draftRecovery);
       view = workbench;
       const ref = workbench.props.ref as RefObject<HTMLDivElement | null>;
       useLayoutEffect(() => {
@@ -493,15 +501,8 @@ describe('GuidedWorkbench live interactions', () => {
   }
 
   async function askReset() {
-    const startReset = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.session.reset);
-    await act(async () => { (startReset.props.onClick as () => void)(); });
+    await pressButton(MESSAGES.en.guided.m3.session.reset);
     return find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.session.confirmReset);
-  }
-
-  async function confirmStop() {
-    await act(async () => { (find((node) => node.type === GuidedFailedBanner).props.onStopAndReplan as () => void)(); });
-    const confirm = find((node) => node.type === 'button' && node.props.className === 'guided-workbench__button guided-workbench__button--primary');
-    await act(async () => { (confirm.props.onClick as () => void)(); });
   }
 
   async function land(hash: string, rerender: () => Promise<void>) {
@@ -1044,8 +1045,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     await confirmStop();
     expect(elements(view).some((node) => node.type === GuidedFailedBanner || node.type === GuidedDecisionDrawer)).toBe(false);
-    const back = find((node) => node.type === 'button' && node.props.children === 'Go to current run');
-    await act(async () => { (back.props.onClick as () => void)(); });
+    await pressButton('Go to current run');
     expect(follow).toHaveBeenLastCalledWith('r2');
     await act(async () => { vi.advanceTimersByTime(400); });
     expect(stored.active_run_id).toBe('r2');
@@ -1056,8 +1056,7 @@ describe('GuidedWorkbench live interactions', () => {
     api.getRun = vi.fn(async () => snapshot({ id: 'r2', status: 'RUNNING' }));
     await mount();
     stored.active_run_id = 'r2';
-    const back = find((node) => node.type === 'button' && node.props.children === 'Go to current run');
-    await act(async () => { (back.props.onClick as () => void)(); });
+    await pressButton('Go to current run');
     expect(api.getRun).toHaveBeenCalledWith('r2');
     expect(follow).toHaveBeenLastCalledWith('r2');
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
@@ -1069,8 +1068,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     const reading = deferred<GuidedSession>();
     api.getGuidedSession = vi.fn(() => reading.promise);
-    const back = find((node) => node.type === 'button' && node.props.children === 'Go to current run');
-    await act(async () => { (back.props.onClick as () => void)(); });
+    await pressButton('Go to current run');
     // The workbench is keyed by workspace, so a switch unmounts this instance.
     unmountAll();
     await act(async () => { reading.resolve({ ...structuredClone(stored), active_run_id: 'r2' }); });
@@ -1408,6 +1406,36 @@ describe('GuidedWorkbench live interactions', () => {
     expect(wizard()).toBeTruthy();
   });
 
+  test.each(['saving the stage', 'restoring a draft'])('a session conflict while %s stops the wizard until the session is reloaded', async (writing) => {
+    atStage('setup');
+    const workspace = { path: '/repo', generation: 7 };
+    api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), revision: 3, workspace }));
+    vi.mocked(api.saveGuidedSession).mockRejectedValueOnce(new ApiError(409, 'Session updated elsewhere', { code: 'SESSION_CONFLICT' }));
+    extra.draftRecovery = new Map([['/repo', { guided_input: 'Unsent notes' }]]);
+    await mount();
+    await report(readinessInput());
+    const { sessionConflict } = MESSAGES.en.guided.m3.launch;
+    const shows = (text: string) => elements(view).some((node) => node.props.children === text);
+    const ready = () => act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); });
+    await act(async () => { (capsule().props.onToggle as () => void)(); });
+    if (writing === 'saving the stage') await ready();
+    else await pressButton(MESSAGES.en.guided.m3.session.restoreDraft);
+    // Continuing again neither writes nor moves on, and nothing claims a check is still running.
+    await ready();
+    expect(api.saveGuidedSession).toHaveBeenCalledExactlyOnceWith(expect.anything(), workspace, 3);
+    expect([shownStep(), sheet().props.open, wizard().props.autoContinue]).toEqual(['setup', false, false]);
+    expect([shows(sessionConflict), shows(readinessCopy.checkingHint), shows(readinessCopy.openSetup)]).toEqual([true, false, false]);
+
+    await pressButton(MESSAGES.en.guided.m3.brainstorm.reload);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect([shows(sessionConflict), shows(readinessCopy.checkingHint)]).toEqual([false, true]);
+    expect(shows(MESSAGES.en.guided.m3.session.unsavedDraft)).toBe(true);
+    await report(readinessInput());
+    expect(wizard().props.autoContinue).toBe(true);
+    await ready();
+    expect([stored.active_stage, shownStep()]).toEqual(['blueprint', 'brainstorm']);
+  });
+
   test('shows launch warnings on the live build after a successful launch', async () => {
     atStage('blueprint');
     extra.onSelectRun = vi.fn();
@@ -1472,8 +1500,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.noGit);
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     expect(body().props['data-step']).toBe('brainstorm');
-    const hide = find((node) => node.type === 'button' && node.props.children === readinessCopy.hide);
-    await act(async () => { (hide.props.onClick as () => void)(); });
+    await pressButton(readinessCopy.hide);
     expect(sheet().props.open).toBe(false);
     expect(wizard()).toBeTruthy();
     await act(async () => { (brainstorm().props.onOpenSetup as () => void)(); });
@@ -2395,8 +2422,7 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { (topHistory()!.props.onSelect as (id: string) => void)(OLD); });
     expect(drafting.onSelectRun).toHaveBeenCalledWith(OLD);
     expect(body().props['data-step']).toBe('signoff');
-    const back = find((node) => node.type === 'button' && node.props.children === relayCopy.backToBlueprint);
-    await act(async () => { (back.props.onClick as () => void)(); });
+    await pressButton(relayCopy.backToBlueprint);
     expect(body().props['data-step']).toBe('brainstorm');
     expect(has((node) => node.props['data-viewing-run'] === OLD)).toBe(false);
   });
@@ -2650,8 +2676,7 @@ describe('GuidedWorkbench live interactions', () => {
     // A failed read offers a retry of the same run.
     extra = { ...extra, syncStatus: 'error' };
     await rerender();
-    const retry = find((node) => node.type === 'button' && node.props.children === relayCopy.retry);
-    await act(async () => { (retry.props.onClick as () => void)(); });
+    await pressButton(relayCopy.retry);
     expect(store.onSelectRun).toHaveBeenLastCalledWith(OLD);
 
     await act(async () => { vi.advanceTimersByTime(400); });
@@ -2660,8 +2685,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(follow).toHaveBeenCalledTimes(followed);
 
     extra = { ...extra, syncStatus: 'synced' };
-    const back = find((node) => node.type === 'button' && node.props.children === relayCopy.backToCurrent);
-    await act(async () => { (back.props.onClick as () => void)(); });
+    await pressButton(relayCopy.backToCurrent);
     expect(follow).toHaveBeenLastCalledWith('r1');
     expect(has((node) => node.props['data-viewing-run'] !== undefined)).toBe(false);
     expect(body().props['data-step']).toBe('live');
