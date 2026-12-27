@@ -103,11 +103,20 @@
   cursor: pointer;
 }
 
+.readiness-capsule__refresh[data-retry-wait] {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  padding: 0.25rem 0.6rem;
+  color: var(--text-strong);
+}
+
 .readiness-capsule__refresh:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
+[data-retry-wait]:focus-visible,
 .readiness-capsule__pill:focus-visible,
 .readiness-capsule__refresh:focus-visible {
   outline: 2px solid var(--ring);

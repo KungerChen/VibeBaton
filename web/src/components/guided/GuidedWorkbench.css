@@ -190,6 +190,14 @@
   box-shadow: var(--shadow-md);
 }
 
+@media (max-height: 520px) {
+  .guided-workbench__start:has(> [data-retry-wait=session]) {
+    margin-top: .75rem;
+    padding: 1rem;
+    gap: .5rem;
+  }
+}
+
 .guided-workbench__start h2 {
   margin: 0;
   color: var(--text-strong);
