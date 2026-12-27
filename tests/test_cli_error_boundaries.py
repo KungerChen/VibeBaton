@@ -233,6 +233,209 @@ class TestCliErrorBoundaries(unittest.TestCase):
         deep = ("[" * 12000 + "]" * 12000).encode("utf-8")
         self.assertIs(cli._parse_studio_health(200, deep), False)
 
+    # --- Item 1: cmd_resolve unhandled ValueError ---
+
+    def test_resolve_nonexistent_run_returns_error_exit_1(self) -> None:
+        code, out, err = self._run_cli(
+            "resolve", "--repo", str(self.repo), "--run-id", "nonexistent-run", "--decision", "approve",
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[error]", err)
+
+    def test_resolve_ready_for_final_gate_run_returns_error_exit_1(self) -> None:
+        run_id = self.store.create_run(self.repo, self.rfc)
+        with self.store._connect() as conn:
+            conn.execute(
+                "UPDATE runs SET status = ? WHERE id = ?",
+                (RunStatus.READY_FOR_FINAL_GATE.value, run_id),
+            )
+        code, out, err = self._run_cli(
+            "resolve", "--repo", str(self.repo), "--run-id", run_id, "--decision", "approve",
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[error]", err)
+
+    def test_resolve_resume_run_plain_value_error_returns_error_exit_1(self) -> None:
+        run_id = self._create_run(RunStatus.PAUSED)
+        with patch.object(StateStore, "resume_run", side_effect=ValueError("cannot resume now")):
+            code, out, err = self._run_cli(
+                "resolve", "--repo", str(self.repo), "--run-id", run_id, "--decision", "approve", "--resume",
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[error] cannot resume now", err)
+
+    # --- Item 2: config/store loading error boundaries across 6 subcommands + cmd_run KeyError ---
+
+    def _six_subcommands(self, repo: Path, config_path: Path | None = None) -> list[tuple[str, list[str]]]:
+        cfg_args = ["--config", str(config_path)] if config_path is not None else []
+        return [
+            ("doctor", ["doctor", "--repo", str(repo), *cfg_args]),
+            ("status", ["status", "--repo", str(repo), *cfg_args]),
+            ("resolve", ["resolve", "--repo", str(repo), *cfg_args, "--run-id", "r1", "--decision", "approve"]),
+            ("report", ["report", "--repo", str(repo), *cfg_args]),
+            ("export-case", ["export-case", "--repo", str(repo), *cfg_args, "--run-id", "run-1234"]),
+            ("daemon", ["daemon", "--repo", str(repo), *cfg_args, "--run-id", "r1"]),
+        ]
+
+    def test_six_subcommands_missing_config_malformed_toml_missing_role_key_and_corrupt_db(self) -> None:
+        missing_cfg = self.repo / "does-not-exist.toml"
+        bad_toml = self.repo / "bad.toml"
+        bad_toml.write_text("[roles.broken\nnot valid toml = = =", encoding="utf-8")
+        missing_key_cfg = self.repo / "missing_key.toml"
+        missing_key_cfg.write_text("[roles.broken]\n# missing provider and model\n", encoding="utf-8")
+
+        for label, cfg_path in (
+            ("missing_config", missing_cfg),
+            ("malformed_toml", bad_toml),
+            ("missing_role_key", missing_key_cfg),
+        ):
+            for name, argv in self._six_subcommands(self.repo, cfg_path):
+                with self.subTest(case=label, cmd=name):
+                    code, out, err = self._run_cli(*argv)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(out, "")
+                    self.assertIn("[error]", err)
+
+        # Corrupted SQLite DB in a fresh repo
+        corrupt_repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        db_file = corrupt_repo / ".baton" / "state.sqlite"
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        db_file.write_bytes(b"not a valid sqlite database file")
+        for name, argv in self._six_subcommands(corrupt_repo):
+            with self.subTest(case="corrupt_db", cmd=name):
+                code, out, err = self._run_cli(*argv)
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("[error]", err)
+
+    def test_cmd_run_missing_role_key_returns_error_exit_1(self) -> None:
+        missing_key_cfg = self.repo / "missing_key.toml"
+        missing_key_cfg.write_text("[roles.broken]\n# missing provider and model\n", encoding="utf-8")
+        code, out, err = self._run_cli(
+            "run", "--repo", str(self.repo), "--config", str(missing_key_cfg), "--rfc", str(self.rfc),
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertTrue(err.strip())
+
+    # --- Item 3: cmd_doctor --role <unknown> ---
+
+    def test_doctor_unknown_role_returns_error_exit_1(self) -> None:
+        code, _out, err = self._run_cli("doctor", "--repo", str(self.repo), "--role", "nonexistent_role")
+        self.assertEqual(code, 1)
+        self.assertIn("[error] Unknown role 'nonexistent_role'", err)
+
+    # --- Item 4: run_notify_test explicit missing --config and malformed TOML ---
+
+    def test_notify_test_missing_explicit_config_and_malformed_config_return_exit_1(self) -> None:
+        missing_cfg = self.repo / "missing-notify.toml"
+        bad_toml = self.repo / "bad-notify.toml"
+        bad_toml.write_text("[notifications\nbroken = =", encoding="utf-8")
+        missing_key_cfg = self.repo / "missing-key-notify.toml"
+        missing_key_cfg.write_text("[roles.broken]\n", encoding="utf-8")
+
+        for label, cfg_path in (
+            ("missing_explicit", missing_cfg),
+            ("malformed_toml", bad_toml),
+            ("missing_role_key", missing_key_cfg),
+        ):
+            with self.subTest(case=label):
+                code, out, err = self._run_cli(
+                    "notify-test", "--repo", str(self.repo), "--config", str(cfg_path),
+                )
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("[error]", err)
+
+    # --- Item 5: cmd_ui port validation and VibeBatonWebServer error boundary ---
+
+    def test_ui_rejects_out_of_range_ports_and_handles_server_errors(self) -> None:
+        for bad_port in ("-1", "70000"):
+            with (
+                self.subTest(port=bad_port),
+                patch.object(web_server, "VibeBatonWebServer") as server_cls,
+            ):
+                code, out, err = self._run_cli("ui", "--repo", str(self.repo), "--port", bad_port, "--no-open")
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn("[error]", err)
+                server_cls.assert_not_called()
+
+        for exc in (OSError("address in use"), ValueError("bad host"), OverflowError("port overflow")):
+            with (
+                self.subTest(exc=type(exc).__name__),
+                patch.object(web_server, "VibeBatonWebServer", side_effect=exc),
+            ):
+                code, out, err = self._run_cli("ui", "--repo", str(self.repo), "--port", "0", "--no-open")
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn(f"[error] {exc}", err)
+
+    # --- Item 6: OSError on output/target paths ---
+
+    def test_init_report_export_case_sandbox_oserror_returns_exit_1(self) -> None:
+        blocker_file = self.repo / "not_a_dir"
+        blocker_file.write_text("file", encoding="utf-8")
+
+        code, out, err = self._run_cli("init", "--repo", str(blocker_file))
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[error]", err)
+
+        run_id = self._create_run(RunStatus.COMPLETED)
+        out_dir = self.repo / "existing_dir"
+        out_dir.mkdir()
+
+        code, out, err = self._run_cli("report", "--repo", str(self.repo), "--run-id", run_id, "--out", str(out_dir))
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[error]", err)
+
+        code, _out, err = self._run_cli(
+            "export-case", "--repo", str(self.repo), "--run-id", run_id, "--out", str(out_dir),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("[error]", err)
+
+        with patch("vibebaton.sandbox.init_sandbox_files", side_effect=OSError("disk full")):
+            code, out, err = self._run_cli("sandbox", "init", "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("[error] disk full", err)
+
+    # --- Item 7: Windows non-UTF-8 console encoding in main() ---
+
+    def test_main_reconfigures_non_utf8_streams_except_mcp(self) -> None:
+        stdout_buf = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        stderr_buf = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        with (
+            patch.object(cli.sys, "stdout", stdout_buf),
+            patch.object(cli.sys, "stderr", stderr_buf),
+        ):
+            code = cli.main(["status", "--repo", str(self.repo)])
+            self.assertEqual(code, 0)
+            self.assertEqual(stdout_buf.errors, "replace")
+            self.assertEqual(stderr_buf.errors, "replace")
+            # Writing characters outside cp1252 must not raise UnicodeEncodeError.
+            stdout_buf.write("status \u2713 \u2014 ok\n")
+            stdout_buf.flush()
+
+        mcp_out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        mcp_err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+        with (
+            patch.object(cli.sys, "stdout", mcp_out),
+            patch.object(cli.sys, "stderr", mcp_err),
+            patch.object(cli, "VibeBatonMCPServer") as mcp_cls,
+        ):
+            code = cli.main(["mcp", "--repo", str(self.repo)])
+            self.assertEqual(code, 0)
+            mcp_cls.return_value.serve_stdio.assert_called_once()
+            self.assertEqual(mcp_out.errors, "strict")
+            self.assertEqual(mcp_err.errors, "strict")
+
 
 if __name__ == "__main__":
     unittest.main()
