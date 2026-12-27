@@ -9130,3 +9130,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **验证**：
   - Python 双平台独立全量（`6d266a41`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows，**5,343 passed / 0 failed / 7 skipped**，耗时 **96.9s**，回执 `6d266a417825-41b74f97c0c6`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
+
+
+## 20261226-202400-opt-wave46-scripts-overlap-90s-regression
+
+- **日期**：2026-12-26
+- **分支 / 基线**：`opt/continuous-1226`（基线 `main@4977f720`，代码提交 `536ee636`），按用户持续优化授权完成自测、合入 `main`、同步 `dev` 并推送。
+- **改动**：
+  - **回归脚本 3 项缺陷修复（`536ee636`）**：
+    - `scripts/run_tests_parallel.py` & `scripts/run_wsl_regression.py`：`parse_options()` 区分显式与默认 `-j`/`--heavy-jobs`，委托至 WSL2 全量时不再将 Windows 默认 `-j 8 --heavy-jobs 4` 误传给 WSL2。
+    - `scripts/wsl_trial.py`：写入 13+ MB packfile 与读取 stdout 时捕获 `BrokenPipeError`/`OSError` 与 `JSONDecodeError`，确保早期退出时正常回落并展示 `guest.err` 诊断。
+    - `scripts/wsl_trial_guest.py`：3 处 `os.killpg()` 捕获 `ProcessLookupError`，避免子进程组刚退出时在清理阶段丢弃已通过的测试结果。
+  - **双平台并发重叠执行（`536ee636`）**：`scripts/run_wsl_regression.py:dual_report` 将 8 个静态已知 Windows 模块（4 个 `NATIVE` + 4 个 `conflict_resolver`）以 `-j 4 --heavy-jobs 2` 与 WSL2 并发执行，WSL2 完成后仅补跑动态跳过的 14 个模块并按现有批合并结构合入 `report.json` 与哈希清单；`MAX_WSL_JOBS` 提升至 24（同步更新 `regression_proof.py` 与测试）。
+- **验证**：
+  - Python 双平台独立全量（`536ee636`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows，**5,348 passed / 0 failed / 7 skipped**，耗时再刷新低至 **90.8s**，累计较第 18 波 351.8s 提速 **261.0s / -74.2% / 3.88x**；回执 `536ee636e752-e6783c977856`）。
+  - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
