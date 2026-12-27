@@ -289,15 +289,17 @@ class TestGitOpsBatch(unittest.TestCase):
             attachment = git_ops.check_sealed_candidate(self.repo, cand)
         self.assertEqual(attachment, "refs/heads/main")
         rev_parse_calls = [c for c in calls if c and c[0] == "rev-parse"]
-        self.assertEqual(len(rev_parse_calls), 2, rev_parse_calls)
+        self.assertEqual(len(rev_parse_calls), 1, rev_parse_calls)
+        self.assertFalse(any(c and c[0] == "diff" for c in calls), calls)
 
-        # check_gate_candidate should not run an extra repair_checkout rev-parse.
+        # check_gate_candidate should not run an extra repair_checkout rev-parse or repeat merge-base.
         calls.clear()
         with patch.object(git_ops, "_run_git", side_effect=spy):
             digest = evidence.check_gate_candidate(cand, self.repo)
         self.assertEqual(len(digest), 64)
         gate_rev_parse = [c for c in calls if c and c[0] == "rev-parse"]
-        self.assertEqual(len(gate_rev_parse), 2, gate_rev_parse)
+        self.assertEqual(len(gate_rev_parse), 1, gate_rev_parse)
+        self.assertFalse(any(c and c[0] == "merge-base" for c in calls), calls)
 
         # Detached HEAD at candidate SHA returns "HEAD".
         _git(self.repo, "checkout", "-q", "--detach", cand.candidate_sha)
@@ -374,10 +376,31 @@ class TestGitOpsBatch(unittest.TestCase):
         self.assertEqual(facts.result_sha, feat_sha)
         self.assertEqual(facts.target_sha, feat_sha)
         self.assertEqual(facts.target_tree, feat_tree)
-        self.assertFalse(any(c and c[0] == "symbolic-ref" for c in calls), calls)
-        self.assertEqual(sum(1 for c in calls if c and c[0] == "for-each-ref"), 1, calls)
-        self.assertEqual(sum(1 for c in calls if c and c[0] == "show"), 1, calls)
-        self.assertFalse(any(c and c[0] == "rev-parse" and any("^{tree}" in a for a in c) for c in calls), calls)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0][0], "for-each-ref", calls)
+
+        # allow_descendant=True when target advanced past receipt runs for-each-ref + merge-base.
+        _git(self.repo, "checkout", "-q", "main")
+        (self.repo / "next.txt").write_text("next\n", encoding="utf-8")
+        _git(self.repo, "add", "next.txt")
+        _git(self.repo, "commit", "-q", "-m", "next")
+        next_sha = _git(self.repo, "rev-parse", "HEAD")
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            desc_facts = git_ops.read_merge_facts(self.repo, intent, allow_descendant=True)
+        assert desc_facts is not None
+        self.assertEqual(desc_facts.result_sha, feat_sha)
+        self.assertEqual(desc_facts.target_sha, next_sha)
+        self.assertEqual([c[0] for c in calls], ["for-each-ref", "merge-base"])
+        with self.assertRaisesRegex(git_ops.GitError, "Merge receipt and current target disagree"):
+            git_ops.read_merge_facts(self.repo, intent, allow_descendant=False)
+        _git(self.repo, "update-ref", "refs/heads/main", feat_sha)
+
+        # Missing receipt with moved target must raise GitError.
+        _git(self.repo, "update-ref", "-d", receipt_ref)
+        with self.assertRaisesRegex(git_ops.GitError, "Merge receipt and current target disagree"):
+            git_ops.read_merge_facts(self.repo, intent)
+        _git(self.repo, "update-ref", receipt_ref, feat_sha)
 
         # Symref (both live and dangling) must still be rejected by _check_merge_refs.
         _git(self.repo, "symbolic-ref", "refs/heads/sym-live", "refs/heads/main")
@@ -408,6 +431,23 @@ class TestGitOpsBatch(unittest.TestCase):
         self.assertEqual(dirty, ["embedded/", "untracked.txt"])
         ls_calls = [c for c in calls if c and c[0] == "ls-files"]
         self.assertEqual(len(ls_calls), 1, ls_calls)
+        self.assertFalse(any(c and c[0] == "diff" for c in calls), calls)
+
+        # Modified and deleted tracked files trigger git diff and are reported.
+        (self.repo / "README.md").write_text("modified\n", encoding="utf-8")
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            dirty_mod = git_ops._repair_dirty(self.repo)
+        self.assertEqual(dirty_mod, ["README.md", "embedded/", "untracked.txt"])
+        self.assertEqual(sum(1 for c in calls if c and c[0] == "diff"), 1, calls)
+
+        (self.repo / "README.md").unlink()
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            dirty_del = git_ops._repair_dirty(self.repo)
+        self.assertEqual(dirty_del, ["README.md", "embedded/", "untracked.txt"])
+        self.assertEqual(sum(1 for c in calls if c and c[0] == "diff"), 1, calls)
+        _git(self.repo, "checkout", "--", "README.md")
 
         # Skip-worktree and assume-unchanged entries must still raise GitError.
         _git(self.repo, "update-index", "--skip-worktree", "README.md")
@@ -573,6 +613,16 @@ class TestGitOpsBatch(unittest.TestCase):
 
         with patch.object(git_ops, "_run_git", side_effect=spy):
             self.assertEqual(git_ops.check_candidate_ref(self.repo, cand), ref)
+        # seal_candidate_ref already cached ancestry; only show runs on warm cache.
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0][:3], ["show", "-s", "--format=%H%n%T"])
+
+        # Cold ancestry cache runs show + merge-base, then caches for subsequent calls.
+        with git_ops._VERIFIED_ANCESTRY_LOCK:
+            git_ops._VERIFIED_ANCESTRY.clear()
+        calls.clear()
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            self.assertEqual(git_ops.check_candidate_ref(self.repo, cand), ref)
         self.assertEqual(len(calls), 2, calls)
         self.assertEqual(calls[0][:3], ["show", "-s", "--format=%H%n%T"])
         self.assertEqual(calls[1][:2], ["merge-base", "--is-ancestor"])
@@ -597,6 +647,75 @@ class TestGitOpsBatch(unittest.TestCase):
         with self.assertRaises(git_ops.CandidateRefError) as unusable_ctx:
             git_ops.check_candidate_ref(self.repo, orphan)
         self.assertEqual(unusable_ctx.exception.reason, "unusable")
+
+    def test_check_ref_format_memoized_and_rejects_invalid_refs(self) -> None:
+        git_ops._check_ref_format.cache_clear()
+        valid_ref = "refs/heads/feature-memo-test"
+        self.assertTrue(git_ops._check_ref_format(valid_ref))
+        misses_after_first = git_ops._check_ref_format.cache_info().misses
+        self.assertTrue(git_ops._check_ref_format(valid_ref))
+        self.assertEqual(git_ops._check_ref_format.cache_info().misses, misses_after_first)
+        self.assertGreaterEqual(git_ops._check_ref_format.cache_info().hits, 1)
+
+        with self.assertRaises(git_ops.GitError):
+            git_ops._check_merge_refs(self.repo, "refs/heads/bad..name", "refs/heads/main")
+
+    def test_resolve_ref_sha_skips_branch_probe_for_full_sha(self) -> None:
+        head_sha = _git(self.repo, "rev-parse", "HEAD")
+        original = git_ops._run_git
+        calls: list[list[str]] = []
+
+        def spy(repo: Path, args: list[str], *rest: Any, **kwargs: Any) -> Any:
+            calls.append(list(args))
+            return original(repo, args, *rest, **kwargs)
+
+        with patch.object(git_ops, "_run_git", side_effect=spy):
+            resolved = git_ops.resolve_ref_sha(self.repo, head_sha)
+        self.assertEqual(resolved, head_sha)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertNotIn(f"refs/heads/{head_sha}^{{commit}}", calls[0])
+
+    def test_ancestry_cache_still_verifies_live_head_after_warm(self) -> None:
+        cand = self._make_candidate()
+        self.assertEqual(git_ops.check_sealed_candidate(self.repo, cand), "refs/heads/main")
+        # Move HEAD to a new commit; cached ancestry must not hide HEAD movement.
+        (self.repo / "work.txt").write_text("v2\n", encoding="utf-8")
+        _git(self.repo, "add", "work.txt")
+        _git(self.repo, "commit", "-q", "-m", "advance head")
+        with self.assertRaisesRegex(git_ops.GitError, "Candidate changed in HEAD, index or worktree"):
+            git_ops.check_sealed_candidate(self.repo, cand)
+
+    def test_cleanup_and_windows_robustness_helpers(self) -> None:
+        self.assertFalse(hasattr(git_ops, "_git_symlink_entry_escapes"))
+
+        # _rmtree_ignore_readonly removes read-only files cleanly.
+        ro_dir = self.tmp / "ro_snap"
+        ro_dir.mkdir()
+        ro_file = ro_dir / "locked.txt"
+        ro_file.write_text("x\n", encoding="utf-8")
+        os.chmod(ro_file, 0o444)
+        import shutil
+        shutil.rmtree(ro_dir, onexc=git_ops._rmtree_ignore_readonly)
+        self.assertFalse(ro_dir.exists())
+
+        # _remove_with_retry retries transient winerror 32 on Windows.
+        attempts = 0
+        target = self.tmp / "retry_target.txt"
+        target.write_text("ok\n", encoding="utf-8")
+
+        def flaky_unlink() -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                err = PermissionError("sharing violation")
+                err.winerror = 32  # type: ignore[attr-defined]
+                raise err
+            target.unlink(missing_ok=True)
+
+        with patch.object(git_ops.sys, "platform", "win32"), patch.object(git_ops.time, "sleep"):
+            git_ops._remove_with_retry(flaky_unlink, target)
+        self.assertEqual(attempts, 3)
+        self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":
