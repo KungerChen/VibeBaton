@@ -1059,7 +1059,7 @@ function GuidedSetupBody({
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
   const [busy, setActivity] = useState<string | null>('load');  // The first load is due from the start.
   const [entering, setEntering] = useState<string | null>(null);
-  const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; current(): boolean }>();
+  const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
   const activeRun = useRef<{ key: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
@@ -1580,20 +1580,21 @@ function GuidedSetupBody({
       if (!autoContinued.current) return;
       if (action === 'accept') await (onAcceptRecommendation ?? saveLastUsed)(lineupWithStatus);
       else if (firstUse === undefined) void saveLastUsed(lineupWithStatus).catch(() => {});
-      if (current()) setHandoff({ action, team: lineupWithStatus, current });
+      if (current()) setHandoff({ action, team: lineupWithStatus, workspace, current });
     }).finally(() => { entryInFlight.current = false; });
   };
 
   // Both the save and the latest check must finish before handing the original choice to the workbench.
   useEffect(() => {
     if (!handoff || isBusy) return;
-    if (handoff.action !== 'auto' && handoff.current() && workspaceSettled && (error || !canContinue)) return;
+    const owned = handoff.current() && workspace && sameFolder(handoff.workspace, workspace);
+    if (handoff.action !== 'auto' && owned && (!workspaceSettled || error || !canContinue)) return;
     setHandoff(undefined);
-    if (cannotContinue || error || !handoff.current() || (handoff.action === 'auto' && !mayAutoContinue.current)) return;
+    if (!owned || cannotContinue || error || (handoff.action === 'auto' && !mayAutoContinue.current)) return;
     autoContinued.current = true;
     if (handoff.action === 'manual') onConfigureManually?.(handoff.team);
     confirmLineup(handoff.team, onReady);
-  }, [handoff, isBusy, canContinue, cannotContinue, workspaceSettled, error, onConfigureManually, onReady]);
+  }, [handoff, isBusy, canContinue, cannotContinue, workspace, workspaceSettled, error, onConfigureManually, onReady]);
 
   const readyCount = drivers.filter((driver) => cliEntryReady(entries[driver.id])).length;
   const previousReadyCount = useRef(0);

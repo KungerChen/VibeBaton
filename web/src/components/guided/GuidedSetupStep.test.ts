@@ -1601,7 +1601,10 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     } else await act(async () => pending.resolve());
     expect(screen.onReady.mock.calls).toEqual(source === 'switch' || source === 'check failed' ? [] : [save.mock.calls.at(-1)]);
     if (source === 'check failed') {
+      await typePath(screen, '/unconfirmed');
       await act(reports.at(-1)!.recheck);
+      expect(screen.onReady).not.toHaveBeenCalled();
+      await typePath(screen, repo.path);
       expect(screen.onReady.mock.calls).toEqual([save.mock.calls[0]]);
     }
   });
