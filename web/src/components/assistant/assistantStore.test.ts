@@ -22,9 +22,7 @@ type Turn = { emit(event: ChatEvent): void; finish(): void; fail(error: Error): 
 function scriptedChats() {
   const turns: Turn[] = [];
   const startChat = vi.fn((_request: ChatRequest, emit: (event: ChatEvent) => void): AssistantChat => {
-    let finish!: () => void;
-    let fail!: (error: Error) => void;
-    const finished = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; });
+    const { promise: finished, resolve: finish, reject: fail } = deferred();
     const chat = { finished, stop: vi.fn(async () => { finish(); return null; }) };
     turns.push({ emit, finish, fail, chat });
     return chat;
@@ -67,12 +65,22 @@ function finishTurn(turn: Turn, workspace: WorkspaceIdentity, text = 'Here is a 
   turn.finish();
 }
 
-async function showCards({ store, turns }: ReturnType<typeof scriptedChats>, ...cards: CardView[]) {
+async function showCards(cards: CardView[], fixture = scriptedChats()) {
+  const { store, turns } = fixture;
   const send = store.send('Suggest a change');
   const turn = turns.at(-1)!;
   for (const preview of cards) turn.emit({ type: 'card', session_id: sessionId, card: preview });
   finishTurn(turn, workspaceA);
   await send;
+  return fixture;
+}
+
+function watchWorkspaceEvent(event: string) {
+  const window = new EventTarget();
+  vi.stubGlobal('window', window);
+  const listener = vi.fn();
+  window.addEventListener(event, listener);
+  return listener;
 }
 
 describe('Assistant context, quota and action interlocks', () => {
@@ -130,7 +138,7 @@ describe('Assistant context, quota and action interlocks', () => {
       cooldown_until: null, reset_at: null, unlimited: false,
     });
     store.setConnection({ ...fixtureConnection, compact_ratio: .8 });
-    await showCards(fixture);
+    await showCards([], fixture);
     await store.refreshQuota('first');
     const result = deferred<AssistantCompactResult>();
     compactSession.mockReturnValueOnce(result.promise);
@@ -157,7 +165,7 @@ describe('Assistant context, quota and action interlocks', () => {
     const fixture = scriptedChats();
     const { store, turns, fetchQuota, compactSession } = fixture;
     store.setCurrentWorkspace(workspaceA);
-    await showCards(fixture);
+    await showCards([], fixture);
     const sent = store.send('High usage on a smaller model');
     turns[1].emit({
       type: 'done', session_id: sessionId, text: 'Done', stopped: false, tier: 'page_only',
@@ -177,9 +185,7 @@ describe('Assistant context, quota and action interlocks', () => {
   });
 
   test('blocks confirm, send and mode changes during compaction and keeps the full transcript', async () => {
-    const fixture = scriptedChats();
-    const { store, compactSession, confirmCard, startChat, turns } = fixture;
-    await showCards(fixture, card);
+    const { store, compactSession, confirmCard, startChat, turns } = await showCards([card]);
     const sent = store.send('Newest retained question');
     finishTurn(turns.at(-1)!, workspaceA, 'Newest retained answer');
     await sent;
@@ -215,9 +221,7 @@ describe('Assistant context, quota and action interlocks', () => {
   });
 
   test.each([undefined, 1])('puts the auto divider before the first retained turn (%s retained metadata)', async (retained_turns) => {
-    const fixture = scriptedChats();
-    const { store, turns } = fixture;
-    await showCards(fixture);
+    const { store, turns } = await showCards([]);
     const second = store.send('Retained previous turn');
     const previous = turns.at(-1)!;
     previous.emit({
@@ -247,9 +251,7 @@ describe('Assistant context, quota and action interlocks', () => {
   });
 
   test('discards a manual response from the previous workspace and unlocks automatic cancellation', async () => {
-    const fixture = scriptedChats();
-    const { store, compactSession, turns } = fixture;
-    await showCards(fixture, card);
+    const { store, compactSession, turns } = await showCards([card]);
     store.setConnection(fixtureConnection);
     const compaction = deferred<AssistantCompactResult>();
     compactSession.mockReturnValueOnce(compaction.promise);
@@ -268,10 +270,8 @@ describe('Assistant context, quota and action interlocks', () => {
   });
 
   test('locks the draft, sender, other cards and compaction while awaiting a confirmation receipt', async () => {
-    const fixture = scriptedChats();
-    const { store, compactSession, confirmCard, startChat } = fixture;
     const secondCard = { ...card, cardId: 'unrelated' };
-    await showCards(fixture, card, secondCard);
+    const { store, compactSession, confirmCard, startChat } = await showCards([card, secondCard]);
     store.setConnection(fixtureConnection);
     store.setDraft('Existing draft');
     const receipt = deferred<ConfirmCardResult>();
@@ -427,9 +427,7 @@ describe('Assistant context, quota and action interlocks', () => {
   });
 
   test('undoes a fresh temporary conversation in memory and discards undo after sending', async () => {
-    const fixture = scriptedChats();
-    const { store, turns } = fixture;
-    await showCards(fixture, card);
+    const { store, turns } = await showCards([card]);
     store.setDraft('Project draft');
     const project = store.getSnapshot();
     expect(store.newConversation('temporary')).toBe(true);
@@ -696,9 +694,8 @@ describe('Assistant turn attachments and cards', () => {
   });
 
   test('orders previews by server creation time even when a refresh response arrives late', async () => {
-    const fixture = scriptedChats();
+    const fixture = await showCards([{ ...card, createdAt: 10 }]);
     const { store, confirmCard, refreshCard } = fixture;
-    await showCards(fixture, { ...card, createdAt: 10 });
     confirmCard.mockResolvedValueOnce({ ok: false, status: 409, code: 'CARD_STALE', reason: 'state_changed' });
     await store.confirmCard(card.cardId);
 
@@ -706,7 +703,7 @@ describe('Assistant turn attachments and cards', () => {
     refreshCard.mockReturnValueOnce(new Promise((resolve) => { finishRefresh = resolve; }));
     const refresh = store.refreshCard(card.cardId);
     const later = { ...card, cardId: 'later-card', createdAt: 30 };
-    await showCards(fixture, later);
+    await showCards([later], fixture);
     finishRefresh({ ok: true, data: { ...card, cardId: 'refreshed-card', createdAt: 20 } });
     await refresh;
 
@@ -756,9 +753,7 @@ describe('Assistant turn attachments and cards', () => {
   );
 
   test('keeps old turns in their project and refreshes a stale view only after returning to that workspace', async () => {
-    const fixture = scriptedChats();
-    const { store, turns, confirmCard, refreshCard } = fixture;
-    await showCards(fixture, card);
+    const { store, turns, confirmCard, refreshCard } = await showCards([card]);
     const send = store.send('Another preview');
     const late = { ...card, cardId: 'late' };
     turns[1].emit({ type: 'card', session_id: sessionId, card: late });
@@ -781,10 +776,7 @@ describe('Assistant turn attachments and cards', () => {
     const returned = { ...workspaceA, generation: 9 };
     store.setCurrentWorkspace(returned);
     expect(pendingCards(store.getSnapshot())).toEqual([]);
-    const window = new EventTarget();
-    vi.stubGlobal('window', window);
-    const switched = vi.fn();
-    window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
+    const switched = watchWorkspaceEvent(WORKSPACE_CHANGED_EVENT);
     refreshCard.mockResolvedValueOnce({ ok: true, data: { ...card, cardId: 'fresh', workspaceGeneration: 11 } });
     await store.refreshCard(card.cardId);
 
@@ -822,9 +814,9 @@ describe('Assistant turn attachments and cards', () => {
   });
 
   test('blocks card controls during a turn and applies one receipt to the executing card', async () => {
-    const fixture = scriptedChats();
-    const { store, turns, confirmCard, dismissCard } = fixture;
-    await showCards(fixture, card, { ...card, cardId: 'preview-2' });
+    const { store, turns, confirmCard, dismissCard } = await showCards([
+      card, { ...card, cardId: 'preview-2' },
+    ]);
     const turn = store.send('Explain the change');
     await expect(store.confirmCard(card.cardId)).resolves.toBeNull();
     await expect(store.dismissCard(card.cardId)).resolves.toBeNull();
@@ -852,9 +844,7 @@ describe('Assistant turn attachments and cards', () => {
   });
 
   test('keeps the same card for retry after a transport failure or a busy session', async () => {
-    const fixture = scriptedChats();
-    const { store, confirmCard, refreshCard } = fixture;
-    await showCards(fixture, card);
+    const { store, confirmCard, refreshCard } = await showCards([card]);
     const lost = new TypeError('Connection lost');
     confirmCard.mockRejectedValueOnce(lost)
       .mockResolvedValueOnce({ ok: false, status: 409, code: 'SESSION_BUSY' })
@@ -874,9 +864,7 @@ describe('Assistant turn attachments and cards', () => {
   });
 
   test('recovers a failed confirmation reason after cancel, including a lost recovery request', async () => {
-    const fixture = scriptedChats();
-    const { store, confirmCard, dismissCard } = fixture;
-    await showCards(fixture, card);
+    const { store, confirmCard, dismissCard } = await showCards([card]);
     confirmCard.mockRejectedValueOnce(new TypeError('First response lost'))
       .mockRejectedValueOnce(new TypeError('Recovery response lost'))
       .mockResolvedValueOnce({ ok: true, data: { status: 'failed', reason: 'invalid_profile', replayed: true } });
@@ -892,9 +880,7 @@ describe('Assistant turn attachments and cards', () => {
   });
 
   test('marks the workspace unverified when a stale card is followed by a failed read', async () => {
-    const fixture = scriptedChats();
-    const { store, confirmCard, fetchWorkspaceInfo } = fixture;
-    await showCards(fixture, card);
+    const { store, confirmCard, fetchWorkspaceInfo } = await showCards([card]);
     store.setCurrentWorkspace(workspaceA);
     confirmCard.mockResolvedValueOnce({ ok: false, status: 409, code: 'CARD_STALE', reason: 'workspace_changed' });
     fetchWorkspaceInfo.mockRejectedValueOnce(new TypeError('Network down'));
@@ -910,11 +896,8 @@ describe('Assistant turn attachments and cards', () => {
   test('tells the setup wizard to reread readiness after initializing Git', async () => {
     const fixture = scriptedChats();
     const { store, confirmCard } = fixture;
-    const window = new EventTarget();
-    vi.stubGlobal('window', window);
-    const reread = vi.fn();
-    window.addEventListener(WORKSPACE_READINESS_CHANGED_EVENT, reread);
-    await showCards(fixture, { ...card, action: 'init_git', scope: 'project' });
+    const reread = watchWorkspaceEvent(WORKSPACE_READINESS_CHANGED_EVENT);
+    await showCards([{ ...card, action: 'init_git', scope: 'project' }], fixture);
     confirmCard.mockResolvedValueOnce({ ok: true, data: { status: 'executed', receipt: { created: true } } });
 
     await store.confirmCard(card.cardId);
@@ -942,7 +925,7 @@ describe('Assistant turn attachments and cards', () => {
     const receipt = { ok: true, run_id: 'run-1', head_sha: 'abc', draft, ...patch };
     // The wire path is shortened; the draft must be keyed by the full path the sign-off page uses.
     const previews = ['preview-1', 'preview-2'].map((cardId) => ({ ...card, cardId, action: 'suggest_signoff_annotation' as const }));
-    await showCards(fixture, ...previews);
+    await showCards(previews, fixture);
     for (const [index, { cardId }] of previews.entries()) {
       confirmCard.mockResolvedValueOnce({ ok: true, data: { status: 'executed', receipt, replayed: index > 0 } });
       await store.confirmCard(cardId);
@@ -957,15 +940,15 @@ describe('Assistant turn attachments and cards', () => {
   test('does not let a workspace read started before a switch overwrite its receipt', async () => {
     const fixture = scriptedChats();
     const { store, confirmCard, fetchWorkspaceInfo } = fixture;
-    let finishRead!: (workspace: typeof detailsA) => void;
-    fetchWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    const read = deferred<typeof detailsA>();
+    fetchWorkspaceInfo.mockReturnValueOnce(read.promise);
     confirmCard.mockResolvedValue({ ok: true, data: { status: 'executed', receipt: { ...workspaceB } } });
-    await showCards(fixture, { ...card, action: 'switch_workspace' });
+    await showCards([{ ...card, action: 'switch_workspace' }], fixture);
 
     const reading = store.refreshWorkspaceInfo();
     await store.confirmCard(card.cardId);
     await expect(reading).resolves.toEqual(workspaceB);
-    finishRead(detailsA);
+    read.resolve(detailsA);
     await Promise.resolve();
 
     expect(store.getSnapshot().currentWorkspace).toEqual(workspaceB);
@@ -973,12 +956,12 @@ describe('Assistant turn attachments and cards', () => {
 
   test('verifies a workspace already loaded by the workbench while the read was pending', async () => {
     const { store, fetchWorkspaceInfo } = scriptedChats();
-    let finishRead!: (workspace: typeof detailsA) => void;
-    fetchWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    const read = deferred<typeof detailsA>();
+    fetchWorkspaceInfo.mockReturnValueOnce(read.promise);
 
     const reading = store.refreshWorkspaceInfo();
     store.noteLoadedWorkspace(workspaceA);
-    finishRead(detailsA);
+    read.resolve(detailsA);
 
     await expect(reading).resolves.toEqual(workspaceA);
     expect(store.getSnapshot().currentWorkspace).toEqual(workspaceA);
@@ -986,23 +969,21 @@ describe('Assistant turn attachments and cards', () => {
 
   test.each([true, false])('waits for the newest overlapping read (verified: %s)', async (verified) => {
     const { store, fetchWorkspaceInfo } = scriptedChats();
-    let finishFirst!: (workspace: typeof detailsA) => void;
-    let finishLatest!: (workspace: typeof detailsA) => void;
-    let failLatest!: (error: Error) => void;
-    fetchWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }))
-      .mockReturnValueOnce(new Promise((resolve, reject) => { finishLatest = resolve; failLatest = reject; }));
+    const oldRead = deferred<typeof detailsA>();
+    const newRead = deferred<typeof detailsA>();
+    fetchWorkspaceInfo.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
     const first = store.refreshWorkspaceInfo();
     const latest = store.refreshWorkspaceInfo();
     const settled = vi.fn();
     void first.then(settled);
 
-    finishFirst(detailsA);
+    oldRead.resolve(detailsA);
     await Promise.resolve();
     expect(settled).not.toHaveBeenCalled();
     expect(store.getSnapshot().workspaceVerification).toBe('checking');
 
-    if (verified) finishLatest(detailsA);
-    else failLatest(new TypeError('Network down'));
+    if (verified) newRead.resolve(detailsA);
+    else newRead.reject(new TypeError('Network down'));
     const result = verified ? workspaceA : null;
     await expect(Promise.all([first, latest])).resolves.toEqual([result, result]);
     expect(store.getSnapshot().workspaceVerification).toBe(verified ? 'verified' : 'failed');
@@ -1010,10 +991,7 @@ describe('Assistant turn attachments and cards', () => {
 
   test('keeps the loaded workbench when the first workspace read matches its path and generation', async () => {
     const { store, fetchWorkspaceInfo } = scriptedChats();
-    const window = new EventTarget();
-    vi.stubGlobal('window', window);
-    const switched = vi.fn();
-    window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
+    const switched = watchWorkspaceEvent(WORKSPACE_CHANGED_EVENT);
     fetchWorkspaceInfo.mockResolvedValue(detailsA);
 
     store.noteLoadedWorkspace(workspaceA);
@@ -1032,9 +1010,7 @@ describe('Assistant turn attachments and cards', () => {
     [{ ok: false, status: 409, code: 'CARD_DISMISSED' }, { status: 'dismissed' }],
     [{ ok: false, status: 404, code: 'CARD_NOT_FOUND' }, { status: 'failed', reason: 'CARD_NOT_FOUND' }],
   ])('makes a terminal confirmation outcome unavailable for further confirmation', async (result, expected) => {
-    const fixture = scriptedChats();
-    const { store, confirmCard } = fixture;
-    await showCards(fixture, card);
+    const { store, confirmCard } = await showCards([card]);
     confirmCard.mockResolvedValueOnce(result);
 
     await expect(store.confirmCard(card.cardId)).resolves.toEqual(result);
@@ -1076,9 +1052,7 @@ test.each<[TierDecision, Tier, boolean]>([
 });
 
 test('a card refused for a remote session ends as failed and is not offered for a retry', async () => {
-  const fixture = scriptedChats();
-  const { store, confirmCard } = fixture;
-  await showCards(fixture, card);
+  const { store, confirmCard } = await showCards([card]);
   const refused: ConfirmCardResult = { ok: false, status: 403, code: 'LOCAL_DESKTOP_ONLY' };
   confirmCard.mockResolvedValueOnce(refused);
 
