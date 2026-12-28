@@ -1212,15 +1212,23 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   // A ready tool without an auth check still counts as ready, but its sign-in is unverified.
   const setupInput = setupReport?.input;
   const folder = setupInput?.workspace;
-  const matched = session && !guidedSession.loading && isWorkspaceIdentity(folder) && sameWorkspace(folder, loadedWorkspace ?? null)
-    && (!selectedWorkspace || sameWorkspace(folder, selectedWorkspace))
+  const bound = isWorkspaceIdentity(folder) && sameWorkspace(folder, loadedWorkspace ?? null)
+    && (!selectedWorkspace || sameWorkspace(folder, selectedWorkspace));
+  const matched = bound && session && !guidedSession.loading
     && (session.workspace_path === folder.path || (!selectedWorkspace && session.workspace_path === null));
+  const confirmed = matched && sameWorkspace(recent?.history?.confirmed ?? null, folder);
+  const recentInvalid = (!confirmed && guidedSession.error) || guidedSession.sessionConflict || (folder ? !bound : setupReport?.checking === false)
+    || (selectedWorkspace && loadedWorkspace && !sameWorkspace(selectedWorkspace, loadedWorkspace));
   useEffect(() => {
-    if (matched && folder.path && recent && recent.paths[0] !== folder.path
-      && guidedSession.canSave && !guidedSession.saving && !guidedSession.error) {
-      recent.update([folder.path, ...recent.paths.filter(path => path !== folder.path)].slice(0, 3));
+    if (!recent) return;
+    const { history, remember } = recent;
+    if (recentInvalid) return remember(undefined);
+    if (!reconnecting && matched && folder.path && !confirmed && guidedSession.canSave && !guidedSession.saving) {
+      const previous = history?.paths.filter(path => path !== folder.path) ?? [];
+      const { path, generation } = folder;
+      remember({ confirmed: { path, generation }, paths: [path, ...previous].slice(0, 3) });
     }
-  }, [matched, folder, recent, guidedSession.canSave, guidedSession.saving, guidedSession.error]);
+  }, [matched, confirmed, folder, recent, reconnecting, recentInvalid, guidedSession.canSave, guidedSession.saving]);
   const authUnverified = useMemo(() => unverifiedProviderIds(setupInput), [setupInput]);
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
   const checkFailed = recheckFailed || (setupReport !== null && readiness === null && !setupReport.checking);
@@ -2711,7 +2719,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 apiMode={apiMode}
                 onToast={onToast}
                 guidedSession={session && !resetBusy ? guidedSession : undefined}
-                recentPaths={matched && recent?.paths[0] === folder.path ? recent.paths : undefined}
+                recentPaths={!reconnecting && confirmed ? recent?.history?.paths : undefined}
                 workspaceHandoff={selectedWorkspace !== undefined}
                 onWorkspaceChanged={({ path, generation }, saveError) => {
                   if (saveError) onToast?.(saveError, 'err');
@@ -3154,7 +3162,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 }
 
 const recentFolderHosts = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
-type RecentFolders = { paths: string[]; update(paths: string[]): void };
+type FolderHistory = { confirmed: WorkspaceIdentity; paths: string[]; offline?: boolean };
+type RecentFolders = { history?: FolderHistory; remember(value: FolderHistory | undefined): void };
 
 function WorkspaceWorkbench({ recent, draftRecovery, upgradeSession, selectedWorkspace, ...props }: GuidedWorkbenchProps & {
   draftRecovery: Map<string, BlueprintDraft>;
@@ -3167,18 +3176,29 @@ function WorkspaceWorkbench({ recent, draftRecovery, upgradeSession, selectedWor
 
 export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   const { client, apiMode, reconnecting, syncStatus } = props;
-  const local = client.mode === 'local' && (apiMode === undefined || apiMode === 'local')
+  const [, refreshHealth] = useReducer(n => n + 1, 0);
+  const trusted = () => client.mode === 'local'
     && client.health?.trusted_local === true && !client.authRequired && !client.remoteAuthInfo?.is_remote
-    && !client.health.auth_required && !client.health.is_remote && !client.health.remote_auth && !reconnecting && syncStatus !== 'error'
+    && !client.health.auth_required && !client.health.is_remote && !client.health.remote_auth;
+  const local = trusted() && (apiMode === undefined || apiMode === 'local') && syncStatus !== 'error'
     && typeof window !== 'undefined' && recentFolderHosts.has((window.location?.hostname ?? '').replace(/\.+$/, ''));
   const [source, setSource] = useState({ client, id: 0 });
-  const [paths, update] = useState<string[]>([]);
+  const [history, remember] = useState<FolderHistory>();
   const [workspace, setWorkspace] = useState<WorkspaceIdentity | null>(null);
+  useLayoutEffect(() => client.subscribeHealth?.(() => {
+    if (!trusted()) remember(undefined);
+    refreshHealth();
+  }), [client]);
   if (source.client !== client) {
     setSource({ client, id: source.id + 1 });
     setWorkspace(null);
   }
-  if (paths.length && (!local || source.client !== client)) update([]);
+  // Keep the source private while the old stream closes, whichever event arrives first.
+  if (history && (!local || source.client !== client)) remember(undefined);
+  else if (history && reconnecting && !history.offline) remember({ ...history, offline: true });
+  else if (history?.offline && !reconnecting && (!workspace || workspace.generation <= history.confirmed.generation)) {
+    remember(undefined);
+  }
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
   const [failedDismissals, setFailedDismissals] = useState<ReadonlySet<string>>(() => new Set());
   const localUpgradeSession: ModelUpgradeSession = {
@@ -3189,9 +3209,14 @@ export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   };
   const draftRecovery = useMemo(() => props.draftRecovery ?? new Map<string, BlueprintDraft>(),
     [props.client, props.apiMode, props.draftRecovery]);
-  useEffect(() => subscribeWorkspaceChanged(setWorkspace), []);
+  useLayoutEffect(() => subscribeWorkspaceChanged(next => {
+    if (workspace && !sameWorkspace(workspace, next) && !sameWorkspace(workspace, history?.confirmed ?? null)) {
+      remember(undefined);
+    }
+    setWorkspace(next);
+  }), [workspace, history]);
   // A new workspace starts with its own session, readiness and run selection.
   return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : source.id}
-    {...props} recent={local ? { paths, update } : undefined} selectedWorkspace={workspace}
+    {...props} recent={local ? { history, remember } : undefined} selectedWorkspace={workspace}
     draftRecovery={draftRecovery} upgradeSession={props.upgradeSession ?? localUpgradeSession} />;
 }
