@@ -77,34 +77,23 @@ describe('lineupSummary', () => {
   });
 });
 
-describe('install consent guard', () => {
-  test('canInstall needs a missing CLI and ticked consent', () => {
-    expect(Setup.canInstall(entry('missing'), true)).toBe(true);
-    expect(Setup.canInstall(entry('missing'), false)).toBe(false);
-    expect(Setup.canInstall(entry('ready'), true)).toBe(false);
-    expect(Setup.canInstall(entry('prereq_missing'), true)).toBe(false);
-    expect(Setup.canInstall(undefined, true)).toBe(false);
-  });
+test.each([
+  [entry('missing'), false], [entry('ready'), true], [entry('prereq_missing'), true], [undefined, true],
+] as const)('install stays blocked for %o with consent %s', async (driver, consent) => {
+  const api = { installCli: vi.fn() };
+  expect(Setup.canInstall(driver, consent)).toBe(false);
+  expect(await Setup.installWithConsent(api, driver, consent)).toBe(false);
+  expect(api.installCli).not.toHaveBeenCalled();
+});
 
-  test('installCli is never called without consent', async () => {
-    const api = { installCli: vi.fn() };
-    expect(await Setup.installWithConsent(api, entry('missing'), false)).toBe(false);
-    expect(await Setup.installWithConsent(api, entry('ready'), true)).toBe(false);
-    expect(await Setup.installWithConsent(api, undefined, true)).toBe(false);
-    expect(api.installCli).not.toHaveBeenCalled();
-  });
-
-  test('install payload is exactly { cliId, confirmed: true }', async () => {
-    const api = { installCli: vi.fn().mockResolvedValue(installResult()) };
-    expect(await Setup.installWithConsent(api, entry('missing'), true)).toBe(true);
-    expect(api.installCli).toHaveBeenCalledTimes(1);
-    expect(api.installCli.mock.calls[0]).toEqual([{ cliId: 'dsh', confirmed: true }]);
-  });
-
-  test('installWithConsent surfaces installer failure when ok is false', async () => {
-    const api = { installCli: vi.fn().mockResolvedValue(installResult({ ok: false, returncode: 1, output: 'EACCES permission denied' })) };
-    await expect(Setup.installWithConsent(api, entry('missing'), true)).rejects.toThrow('EACCES permission denied');
-  });
+test('only a missing tool with consent sends the exact install request and surfaces failure', async () => {
+  const api = { installCli: vi.fn().mockResolvedValueOnce(installResult())
+    .mockResolvedValueOnce(installResult({ ok: false, returncode: 1, output: 'EACCES permission denied' })) };
+  const driver = entry('missing');
+  expect(Setup.canInstall(driver, true)).toBe(true);
+  expect(await Setup.installWithConsent(api, driver, true)).toBe(true);
+  expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
+  await expect(Setup.installWithConsent(api, driver, true)).rejects.toThrow('EACCES permission denied');
 });
 
 const repo: WorkspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false };
@@ -1101,6 +1090,20 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
 describe('GuidedSetupStep workspace and scan coordination', () => {
   const setup = MESSAGES.en.guided.setup;
   const openFolder = (folder: WorkspaceInfo) => mountReporting(mock => mock.getWorkspaceInfo.mockResolvedValueOnce(folder));
+  test.each(['git', 'select', 'create', 'switch'])('reports a late %s error only in the same folder after a full check', async action => {
+    const git = action === 'git';
+    const api = { ...setupApi(['missing', 'ready'], { ...(git ? noHistory : repo), generation: 1 }), createWorkspace: vi.fn() };
+    const { screen, reports } = await mountReporting(api);
+    const pending = deferNext<never>(git ? api.initGitWorkspace : action === 'create' ? api.createWorkspace : api.selectWorkspace);
+    if (!git) await typePath(screen, '/next');
+    await screen.click(screen.button(git ? setup.initGit : action === 'create' ? MESSAGES.en.unattended.create : setup.applyPath));
+    await act(reports.at(-1)!.recheck);
+    if (action === 'switch') dispatchWorkspaceChanged({ path: '/other', generation: 2 });
+    await act(async () => pending.reject(new Error('Folder unavailable')));
+    expect(screen.container.textContent.includes('Folder unavailable')).toBe(action !== 'switch');
+    expect(reports.at(-1)!.checking).toBe(false);
+  });
+
   test('Git initialization unlocks continuing once the workspace has a first commit', async () => {
     const { api, screen } = await openFolder({ ...noHistory });
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);

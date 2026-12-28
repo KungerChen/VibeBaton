@@ -1064,6 +1064,7 @@ function GuidedSetupBody({
   const [pendingWrite, setPendingWrite] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
   const activeRun: typeof writeInFlight = useRef(null);
+  const lastAction: typeof activeRun = useRef(null);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const autoContinued = useRef(false);
@@ -1091,11 +1092,13 @@ function GuidedSetupBody({
     if (writing && writeInFlight.current) return;
     const slot = writing ? writeInFlight : activeRun;
     const operation = { key, probing: false };
+    if (!writing && !['load', 'scan', 'check'].includes(key)) lastAction.current = operation;
     slot.current = operation;
     if (install) setInstallError(null);
     const setBusy = writing ? setPendingWrite : setActivity;
     const epoch = workspaceEpoch.current;
-    const current = () => mounted.current && epoch === workspaceEpoch.current && ((writing && !install) || slot.current === operation);
+    const sameVisit = () => mounted.current && epoch === workspaceEpoch.current;
+    const current = () => sameVisit() && ((writing && !install) || slot.current === operation);
     const showError = install ? setInstallError : key === 'create' ? setCreateError : setError;
     setBusy(key);
     setError(null);
@@ -1104,7 +1107,7 @@ function GuidedSetupBody({
       const result = await task(current);
       return current() ? result : undefined;
     } catch (failure) {
-      if (!current()) return;
+      if (!current() && !(sameVisit() && lastAction.current === operation)) return;
       if (key === 'check' && writeInFlight.current?.probing) replaceScan(false);
       if (key === 'accept') setRecommendationError(MESSAGES[latest.current.locale].guided.m3.lineup.firstUse.failed);
       else showError(localizeGuidedError(failure, latest.current.locale));

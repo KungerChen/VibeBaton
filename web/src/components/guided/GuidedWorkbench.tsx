@@ -2,6 +2,7 @@ import { hasActiveOverlay } from '../../lib/overlay';
 import './GuidedWorkbench.css';
 import { openDecisionInbox } from './DecisionInbox';
 import { recoveryCopy } from './recoveryCopy';
+import { useMounted } from '../settings/SettingsLayout';
 import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
@@ -905,13 +906,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [approvalUpdate, setApprovalUpdate] = useState<{ runId: string; result: UpdateRunApprovalPolicyResult }>();
   const [lastSignOff, setLastSignOff] = useState<{ runId: string; action: FinalizeAction } | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
-  // The workbench is keyed by workspace: once unmounted, a pending request must not
-  // follow its old run in the App-level run store, which now serves another workspace.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+  const mounted = useMounted();
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
   const [projectPolicy, setProjectPolicy] = useState<Pick<GuidedBrainstormStepProps, 'subscriptionOnly' | 'fallbacks' | 'billingKinds'>>({});
@@ -1074,6 +1069,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const entryChecked = useRef(false);
   function returnToSetup() {
     recheckRound.current += 1;
+    setRecheckFailed(false);
     setSetupOpen(false);
     setCarriedDraft(undefined);
     setLineup(null);
@@ -1087,7 +1083,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   // Older hosts may still return a workspace without a generation.
   function handleWorkspaceChanged(path: string) {
     entryChecked.current = false;
-    setRecheckFailed(false);
     setWorkspacePath(path);
     setWorkspaceInfo(null);
     setSetupReport(null);
@@ -1260,9 +1255,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   const hydratingSession = Boolean(session && !restoredSession.current);
   useEffect(() => {
-    if (!session) { restoredSession.current = false; setSetupReport(null); return; }
-    if (restoredSession.current) return;
-    restoredSession.current = true;
+    if (restoredSession.current === Boolean(session)) return;
+    restoredSession.current = Boolean(session);
+    if (!session) {
+      setRecheckFailed(false);
+      setSetupReport(null);
+      return;
+    }
     const restoredLineup = lineupFromSession(session);
     if (restoredLineup) setLineup(restoredLineup);
     const loadedPath = loadedWorkspace?.path ?? session.workspace_path;

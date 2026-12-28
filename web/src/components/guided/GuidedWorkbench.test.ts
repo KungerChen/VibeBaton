@@ -93,33 +93,17 @@ function snapshot(run: Record<string, unknown> | null, extra: Partial<LiveRunSna
   return { run, milestones: [], tasks: [], events: [], quotas: [], ...extra };
 }
 
-test('nextStep: walks setup -> brainstorm -> live -> signoff and stays on signoff', () => {
+test('walks setup -> brainstorm -> live -> signoff and stays on signoff', () => {
   expect(GUIDED_STEPS).toEqual(['setup', 'brainstorm', 'live', 'signoff']);
-  expect(nextStep('setup')).toBe('brainstorm');
-  expect(nextStep('brainstorm')).toBe('live');
-  expect(nextStep('live')).toBe('signoff');
-  expect(nextStep('signoff')).toBe('signoff');
+  expect(GUIDED_STEPS.map(nextStep)).toEqual(['brainstorm', 'live', 'signoff', 'signoff']);
 });
 
-describe('stepFromRun', () => {
-  test('returns null until the run reports a status', () => {
-    expect(stepFromRun(undefined)).toBeNull();
-    expect(stepFromRun(null)).toBeNull();
-    expect(stepFromRun('')).toBeNull();
-    expect(stepFromRun(42)).toBeNull();
-  });
-
-  test('final-gate and completed runs go to sign-off', () => {
-    expect(stepFromRun('READY_FOR_FINAL_GATE')).toBe('signoff');
-    expect(stepFromRun('COMPLETED')).toBe('signoff');
-    expect(stepFromRun(' completed ')).toBe('signoff');
-  });
-
-  test('every other status stays on the live build view', () => {
-    for (const status of ['PLANNING', 'RUNNING', 'WAITING_HUMAN', 'PAUSED', 'FAILED']) {
-      expect(stepFromRun(status), status).toBe('live');
-    }
-  });
+test.each([
+  [null, [undefined, null, '', 42]],
+  ['signoff', ['READY_FOR_FINAL_GATE', 'COMPLETED', ' completed ']],
+  ['live', ['PLANNING', 'RUNNING', 'WAITING_HUMAN', 'PAUSED', 'FAILED']],
+] as const)('stepFromRun maps statuses to %s', (step, statuses) => {
+  for (const status of statuses) expect(stepFromRun(status), String(status)).toBe(step);
 });
 
 describe('taskIdFromNodeId', () => {
@@ -335,19 +319,13 @@ describe('GuidedWorkbench', () => {
   });
 
   test('lists only ready tools whose sign-in was not verified', () => {
-    const verified = readinessInput({ driver: { auth_verified: true } });
-    expect(unverifiedProviderIds(verified)).toEqual([]);
-    const unverified = readinessInput({ driver: { auth_verified: false } });
-    expect(unverifiedProviderIds(unverified)).toEqual(['codex']);
-    // Older scans omit the field; it reads as false.
-    expect(unverifiedProviderIds(readinessInput())).toEqual(['codex']);
-    expect(unverifiedProviderIds(readinessInput({ ready: false }))).toEqual([]);
-    expect(unverifiedProviderIds(null)).toEqual([]);
-    // A tool that still needs a key is not ready, so it is not an unverified sign-in; an empty list changes nothing.
-    const keysMissing = readinessInput({ driver: { keys_needed: ['DEEPSEEK_API_KEY'] } });
-    expect(unverifiedProviderIds(keysMissing)).toEqual([]);
-    const noKeysNeeded = readinessInput({ driver: { keys_needed: [] } });
-    expect(unverifiedProviderIds(noKeysNeeded)).toEqual(['codex']);
+    for (const driver of [{ auth_verified: false }, undefined, { keys_needed: [] }]) {
+      expect(unverifiedProviderIds(readinessInput({ driver }))).toEqual(['codex']);
+    }
+    for (const input of [null, readinessInput({ ready: false }), readinessInput({ driver: { auth_verified: true } }),
+      readinessInput({ driver: { keys_needed: ['DEEPSEEK_API_KEY'] } })]) {
+      expect(unverifiedProviderIds(input)).toEqual([]);
+    }
   });
 
   test('shows fallback warnings as a non-blocking notice after a launch', () => {
@@ -1296,11 +1274,14 @@ describe('GuidedWorkbench live interactions', () => {
   const capsule = () => find((node) => node.type === ReadinessCapsule);
   const wizard = () => find((node) => node.type === GuidedSetupStep);
   const sheet = () => find((node) => node.type === Sheet);
-  function expectWizardHidden() {
+  function expectWizardHidden(stage: string) {
+    expect(shownStep()).toBe(stage);
     expect(sheet().props.open).toBe(false);
     expect(wizard()).toBeTruthy();
   }
   const brainstorm = () => find((node) => node.type === GuidedBrainstormStep);
+  const check = (roles = readyTeam.roles) =>
+    (brainstorm().props.checkReadiness as (team: WorkflowLineup) => Promise<boolean>)({ roles, model_overrides: {} });
   const shownStep = () => body().props['data-step'];
   const sharedLaunchResult = () => {
     expect(capsule().props.launchResult).toBeDefined();
@@ -1322,10 +1303,11 @@ describe('GuidedWorkbench live interactions', () => {
     stored.active_run_id = null;
   }
 
-  async function openStage(stage: GuidedSession['active_stage'], input?: SetupReadinessInput) {
+  async function openStage(stage: GuidedSession['active_stage'], input?: SetupReadinessInput, props?: Partial<GuidedWorkbenchProps>) {
     atStage(stage);
-    await mount();
+    const rerender = await mount(undefined, props);
     if (input) await report(input);
+    return rerender;
   }
 
   test('the rail marks the stage of the restored run among its three numbered steps', async () => {
@@ -1339,8 +1321,7 @@ describe('GuidedWorkbench live interactions', () => {
 
   test('a new session that is ready goes straight to Blueprint through the saved stage, without showing the wizard', async () => {
     await openStage('setup');
-    expect(body().props['data-step']).toBe('setup');
-    expectWizardHidden();
+    expectWizardHidden('setup');
     expect(wizard().props.autoContinue).toBe(false);
     expect(find((node) => node.props.role === 'status' && node.props.children === readinessCopy.checkingHint)).toBeTruthy();
     await report(readinessInput());
@@ -1349,9 +1330,8 @@ describe('GuidedWorkbench live interactions', () => {
     // autoContinue runs the wizard's own Continue, which hands its team to onReady.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); });
     expect(stored.active_stage).toBe('blueprint');
-    expect(body().props['data-step']).toBe('brainstorm');
+    expectWizardHidden('brainstorm');
     expect(wizard().props.autoContinue).toBe(false);
-    expectWizardHidden();
   });
 
   test('a retried first load that cannot read the profiles keeps waiting for the first-use consent', async () => {
@@ -1381,7 +1361,11 @@ describe('GuidedWorkbench live interactions', () => {
     expect([shownStep(), sheet().props.open, wizard().props.autoContinue]).toEqual(['setup', false, false]);
     expect([shows(sessionConflict), shows(readinessCopy.checkingHint), shows(readinessCopy.openSetup)]).toEqual([true, false, false]);
 
+    await report(readinessInput(), vi.fn(async () => null));
+    await act(async () => { (capsule().props.onRefresh as () => void)(); });
+    expect(capsule().props.failed).toBe(true);
     await pressButton(MESSAGES.en.guided.m3.brainstorm.reload);
+    expect(capsule().props.failed).toBe(false);
     expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
     expect([shows(sessionConflict), shows(readinessCopy.checkingHint)]).toEqual([false, true]);
     expect(shows(MESSAGES.en.guided.m3.session.unsavedDraft)).toBe(true);
@@ -1392,8 +1376,7 @@ describe('GuidedWorkbench live interactions', () => {
   });
 
   test('shows launch warnings on the live build after a successful launch', async () => {
-    atStage('blueprint');
-    const rerender = await mount(undefined, { onSelectRun: vi.fn() });
+    const rerender = await openStage('blueprint', undefined, { onSelectRun: vi.fn() });
     await act(async () => {
       (brainstorm().props.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)('r1', [FALLBACK_WARNING]);
     });
@@ -1424,31 +1407,28 @@ describe('GuidedWorkbench live interactions', () => {
     await mount(snapshot({ id: 'r1', status: 'RUNNING' }));
     await report(readinessInput({ workspace: { has_commits: false } }));
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
-    expect(body().props['data-step']).toBe('live');
-    expectWizardHidden();
+    expectWizardHidden('live');
     await act(async () => { (capsule().props.onToggle as () => void)(); });
     expect(sheet().props.open).toBe(true);
     expect(body().props['data-step']).toBe('live');
     // Continue inside the wizard during a run only closes it.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); vi.advanceTimersByTime(500); });
-    expectWizardHidden();
-    expect(body().props['data-step']).toBe('live');
+    expectWizardHidden('live');
     expect(stored.active_stage).toBe('build');
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
   });
 
   test('Blueprint with something missing opens the wizard on entry and blocks the launch with a linked reason', async () => {
     await openStage('blueprint');
-    expect(body().props['data-step']).toBe('brainstorm');
+    expectWizardHidden('brainstorm');
     expect(brainstorm().props.launchBlock).toBeNull();
-    expectWizardHidden();
     await report(readinessInput({ workspace: { is_git_repo: false, branch: null, has_commits: false } }));
     expect(sheet().props.open).toBe(true);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.noGit);
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
-    expect(body().props['data-step']).toBe('brainstorm');
+    expect(shownStep()).toBe('brainstorm');
     await pressButton(readinessCopy.hide);
-    expectWizardHidden();
+    expectWizardHidden('brainstorm');
     await act(async () => { (brainstorm().props.onOpenSetup as () => void)(); });
     expect(sheet().props.open).toBe(true);
     await report(readinessInput());
@@ -1459,29 +1439,21 @@ describe('GuidedWorkbench live interactions', () => {
   test('checks again on a manual refresh and right before a launch; only a blocked or failed check stops it', async () => {
     await openStage('blueprint');
     // Like the real wizard, a successful recheck applies the fresh scan and reports it before resolving.
-    const recheck = vi.fn<SetupReadinessReport['recheck']>(async () => null);
-    recheck.mockImplementation(() => scanned(readinessInput(), recheck)());
+    const recheck = vi.fn<SetupReadinessReport['recheck']>((): Promise<SetupReadinessInput> => scanned(readinessInput(), recheck)());
     await report(readinessInput(), recheck);
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
     recheck.mockImplementationOnce(scanned(readinessInput({ ready: false }), recheck));
-    const team: WorkflowLineup = { roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {} };
-    const check = () => brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
-    let allowed: boolean | undefined;
-    await act(async () => { allowed = await check()(team); });
+    expect(await act(() => check())).toBe(false);
     expect(recheck).toHaveBeenCalledOnce();
-    expect(allowed).toBe(false);
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_team' }] });
     expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
-    await act(async () => { allowed = await check()(team); });
+    expect(await act(() => check())).toBe(true);
     expect(capsule().props.readiness).toEqual({ state: 'ready', reasons: [] });
-    expect(allowed).toBe(true);
     expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
     // A tool the launched team uses is not ready: partly ready does not stop it; the server checks the team.
-    await act(async () => { allowed = await check()({ ...team, roles: { brainstorm_and_final_gate: 'claude_sub' } }); });
-    expect(allowed).toBe(true);
+    expect(await act(() => check({ brainstorm_and_final_gate: 'claude_sub' }))).toBe(true);
     recheck.mockResolvedValueOnce(null);
-    await act(async () => { allowed = await check()(team); });
-    expect(allowed).toBe(false);
+    expect(await act(() => check())).toBe(false);
     expect(capsule().props.failed).toBe(true);
     await report(readinessInput(), recheck);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.checkFailed);
@@ -1493,8 +1465,8 @@ describe('GuidedWorkbench live interactions', () => {
     const late = deferred<SetupReadinessInput>();
     recheck.mockReturnValueOnce(late.promise).mockResolvedValueOnce(null);
     await act(async () => {
-      const stale = check()(team);
-      await check()(team);
+      const stale = check();
+      await check();
       late.resolve(readinessInput());
       expect(await stale).toBe(false);
     });
@@ -1505,12 +1477,10 @@ describe('GuidedWorkbench live interactions', () => {
 
   test.each(['held', 'released', 'changed'])('a full recheck while the workspace lock is %s', async phase => {
     const lockGuidedSessionRef: NonNullable<GuidedWorkbenchProps['lockGuidedSessionRef']> = { current: null };
-    atStage('blueprint');
-    await mount(undefined, { lockGuidedSessionRef });
+    await openStage('blueprint', undefined, { lockGuidedSessionRef });
     const late = deferred<null>();
     await report(readinessInput(), vi.fn(() => late.promise));
-    const check = brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
-    const result = check({ roles: readyTeam.roles, model_overrides: {} });
+    const result = check();
     const lock = await act(async () => lockGuidedSessionRef.current!());
     if (phase === 'changed') await act(async () => {
       (wizard().props.onWorkspaceChanged as (w: WorkspaceInfo) => void)({ ...workspaceInfo, path: '/beta' });
@@ -1526,8 +1496,7 @@ describe('GuidedWorkbench live interactions', () => {
     ['a retry inside the wizard', undefined, 1],
     ['a newer check of the workbench', null, 2],
   ] as const)('a check overtaken by %s neither reports a failure nor reloads the tools', async (_newer, answer, checks) => {
-    atStage('blueprint');
-    const rerender = await mount(undefined, { defaultsVersion: 0, providersVersion: 0 });
+    const rerender = await openStage('blueprint', undefined, { defaultsVersion: 0, providersVersion: 0 });
     const late = deferred<SetupReadinessInput | null | undefined>();
     const newest = deferred<SetupReadinessInput>();
     const recheck = vi.fn<SetupReadinessReport['recheck']>().mockReturnValueOnce(late.promise).mockReturnValueOnce(newest.promise);
@@ -1545,8 +1514,7 @@ describe('GuidedWorkbench live interactions', () => {
 
     // A launch still needs an answer of its own.
     recheck.mockReset().mockResolvedValueOnce(undefined);
-    const check = brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
-    await act(async () => { expect(await check({ roles: readyTeam.roles, model_overrides: {} })).toBe(false); });
+    await act(async () => { expect(await check()).toBe(false); });
     expect(capsule().props.failed).toBe(false);
   });
 
@@ -3442,7 +3410,23 @@ describe('startReplannedRevision with line notes', () => {
 });
 
 describe('entering Blueprint from a ready project', () => {
-  const { mount } = createPhase31Harness();
+  const { mount, renderWorkbench } = createPhase31Harness();
+  const control = (container: Awaited<ReturnType<typeof mount>>, name: string) =>
+    container.find('button', node => node.className === 'readiness-capsule__' + name)!;
+  test('demo keeps a failed check retryable across parent renders', async () => {
+    const { api, client } = server();
+    for (const read of [api.getGuidedSession, api.getWorkspaceInfo]) read.mockRejectedValue(new Error('offline'));
+    const args = [client, 'en', undefined, undefined, { apiMode: 'demo' }] as const;
+    const container = await mount(...args);
+    for (const rerender of [false, true]) {
+      if (rerender) await renderWorkbench(...args);
+      expect(container.find('div', el => el.className === 'readiness-capsule')!.textContent).toContain(readiness.checkFailed);
+      expect(propsOf(control(container, 'refresh')).disabled).toBe(false);
+    }
+    await clickNode(control(container, 'refresh'));
+    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(2);
+  });
+
   const { readiness, session, lineup: { firstUse } } = MESSAGES.en.guided.m3;
   const stage = expect.objectContaining({ active_stage: 'blueprint' });
 
@@ -3458,9 +3442,7 @@ describe('entering Blueprint from a ready project', () => {
     api.saveGuidedSession.mockClear().mockImplementationOnce(patch => receipt.promise.then(() => save(patch)));
     const container = await mount(client, 'en');
     if (first) await click(container, firstUse[action]);
-    const toggle = (control = 'pill') => act(async () => {
-      container.find('button', node => node.className === 'readiness-capsule__' + control)!.dispatchEvent(new Event('click', { bubbles: true }));
-    });
+    const toggle = (name = 'pill') => clickNode(control(container, name));
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
     const fail = () => act(async () => receipt.reject(new Error('offline')));
@@ -3606,12 +3588,25 @@ describe('entering Blueprint from a ready project', () => {
     expect([step(), writes()]).toEqual(['brainstorm', [stage, stage]]);
   });
 
-  test('reset drops the failed stage and enters with the fresh session', async () => {
-    const { api, client, container, writes, step, fail } = await enter();
+  test.each(['save', 'check', 'retry'])('reset drops the failed %s and enters with the fresh session', async phase => {
+    const { api, client, container, writes, step, fail, toggle, info } = await enter();
     await fail();
-    client.resetGuidedSession = vi.fn(() => api.getGuidedSession());
-    await click(container, session.reset);
-    await click(container, session.confirmReset);
+    const failed = () => container.textContent.includes(readiness.checkFailed);
+    if (phase !== 'save') {
+      api.getWorkspaceInfo.mockRejectedValueOnce(new Error('offline'));
+      await toggle('refresh');
+      expect(failed()).toBe(true);
+      if (phase === 'retry') api.getWorkspaceInfo.mockRejectedValue(new Error('offline'));
+    }
+    client.resetGuidedSession = api.getGuidedSession;
+    for (const label of [session.reset, session.confirmReset]) await click(container, label);
+    api.getWorkspaceInfo.mockResolvedValue(info);
+    expect(failed()).toBe(phase === 'retry');
+    if (phase === 'retry') {
+      await toggle('refresh');
+      expect(failed()).toBe(false);
+      if (drawer(container).open) await toggle();
+    }
     expect([step(), writes()]).toEqual(['brainstorm', [stage, stage]]);
   });
 });
