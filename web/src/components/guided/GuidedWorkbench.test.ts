@@ -3200,14 +3200,16 @@ describe('GuidedWorkbench live interactions', () => {
 
 describe('the workbench opened by a project switch owns its session', () => {
   const { mount, renderWorkbench } = createPhase31Harness();
+  const alpha = { path: '/repo', generation: 5 };
   const beta = { path: '/beta', generation: 4 };
   const path = [{ workspace_path: '/beta' }, beta, 0];
+  const returnPath = [{ workspace_path: '/repo' }, alpha, 2];
   const copy = MESSAGES.en.guided;
   const input = 'guided-brainstorm__input';
 
   /** Two projects without a saved path, behind a server that checks the identity and revision of every write. */
-  async function projects(stage: GuidedSession['active_stage'], git = true) {
-    const { api, client, workspace } = server({ restored: true });
+  async function projects(stage: GuidedSession['active_stage'], git = true, locale: 'zh' | 'en' = 'en') {
+    const { api, client, workspace, profiles } = server({ restored: true });
     const repo = { ...await api.getWorkspaceInfo(), is_git_repo: git };
     const { workspace: _source, ...base } = await api.getGuidedSession();
     const stored = new Map<string, GuidedSession>([['/repo', { ...base, revision: 2, workspace_path: null }],
@@ -3223,7 +3225,7 @@ describe('the workbench opened by a project switch owns its session', () => {
       stored.set(workspace.path, saved);
       return structuredClone(saved);
     });
-    const container = await mount(client, 'en');
+    const container = await mount(client, locale);
     const field = (name: string) => propsOf(container.find('*', (el) => propsOf(el)['aria-label'] === name
       || el.className.split(' ').includes(name))!) as { value: string; onChange(event: object): void };
     const type = (name: string, value: string) => act(async () => field(name).onChange({ target: { value }, currentTarget: { value } }));
@@ -3231,8 +3233,66 @@ describe('the workbench opened by a project switch owns its session', () => {
       await type(input, text);
       await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     };
-    return { api, client, container, stored, save, select, field, type, write };
+    const switchTo = (next: WorkspaceIdentity) => act(async () => {
+      select(next);
+      dispatchWorkspaceChanged(next);
+    });
+    return { api, client, container, stored, save, select, field, type, write, profiles, switchTo };
   }
+
+  async function pendingPath(condition: string, locale: 'zh' | 'en' = 'en') {
+    const project = await projects('setup', true, locale);
+    const { api, profiles, save, switchTo } = project;
+    if (condition === 'first') profiles.last_used = null;
+    if (condition === 'missing') {
+      const { scan, recommended } = readinessInput({ ready: false });
+      api.scanCliRegistry.mockResolvedValueOnce({ scan: scan!, lineup: recommended! });
+    }
+    if (condition === 'failed') api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
+    if (condition === 'pending') api.scanCliRegistry.mockReturnValueOnce(deferred<never>().promise);
+    const receipt = deferred<GuidedSession>();
+    save.mockReturnValueOnce(receipt.promise);
+    await switchTo(beta);
+    return { ...project, receipt };
+  }
+
+  test.each(['first', 'missing', 'failed', 'pending', 'ready'].flatMap(condition =>
+    (['en', 'zh'] as const).map(locale => ({ condition, locale }))))('target path retry ($condition, $locale)', async ({ condition, locale }) => {
+    const { api, container, save, receipt } = await pendingPath(condition, locale);
+    const { readiness, session } = MESSAGES[locale].guided.m3;
+    const saving = locale === 'zh' ? '正在保存项目路径…' : 'Saving project path…';
+    expect(drawer(container).open).toBe(false);
+    expect(container.textContent).toContain(saving);
+    expect(container.textContent).not.toContain(readiness.checkingHint);
+    save.mockRejectedValueOnce(new Error('still offline'));
+    await act(async () => receipt.reject(new Error('offline')));
+    for (const [index, message] of ['offline', 'still offline'].entries()) {
+      expect(save).toHaveBeenCalledTimes(index + 1);
+      expect(drawer(container).open).toBe(false);
+      expect(container.textContent).toContain(message);
+      expect(container.textContent).not.toContain(saving);
+      expect(container.textContent).not.toContain(readiness.checkingHint);
+      await click(container, session.retrySave);
+    }
+    expect(drawer(container).open).toBe(!['pending', 'ready'].includes(condition));
+    expect(container.textContent).not.toContain(saving);
+    expect(save.mock.calls).toEqual(condition === 'ready'
+      ? [path, path, path, [expect.objectContaining({ active_stage: 'blueprint' }), beta, 1]] : [path, path, path]);
+    expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
+  });
+
+  test.each(['open', 'closed', 'switched'])('late target path receipt with tools %s', async intent => {
+    const { container, receipt, stored, switchTo, save } = await pendingPath('first');
+    if (intent === 'switched') await switchTo(alpha);
+    else {
+      await click(container, copy.m3.readiness.openSetup);
+      if (intent === 'closed') await toggleTools(container);
+    }
+    await act(async () => receipt.resolve({ ...stored.get('/beta')!, workspace_path: '/beta', revision: 1 }));
+    expect(drawer(container).open).toBe(intent === 'open');
+    expect(container.textContent).not.toContain('Saving project path…');
+    expect(save.mock.calls).toEqual(intent === 'switched' ? [path, returnPath] : [path]);
+  });
 
   test.each([
     ['browse', 'answer', 'blueprint', true], ['select', 'refresh', 'blueprint', true], ['create', 'answer', 'blueprint', true],
@@ -3363,6 +3423,10 @@ describe('startReplannedRevision with line notes', () => {
   });
 });
 
+const toggleTools = (container: Parameters<typeof drawer>[0]) => act(async () => {
+  container.find('button', node => node.className === 'readiness-capsule__pill')!.dispatchEvent(new Event('click', { bubbles: true }));
+});
+
 describe('entering Blueprint from a ready project', () => {
   const { mount, renderWorkbench } = createPhase31Harness();
   const control = (container: Awaited<ReturnType<typeof mount>>, name: string) =>
@@ -3406,6 +3470,7 @@ describe('entering Blueprint from a ready project', () => {
     const onBlueprintPending = vi.fn();
     const container = await mount(client, 'en', undefined, undefined, { draftRecovery: recovery, lockGuidedSessionRef, onBlueprintPending });
     if (first) await click(container, firstUse[action]);
+    expect(container.textContent).not.toContain('Saving project path…');
     const toggle = (name = 'pill') => clickNode(control(container, name));
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
