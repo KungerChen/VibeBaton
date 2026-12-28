@@ -1,7 +1,7 @@
 import { act, createElement, StrictMode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, type BatonApiClient } from '../../api/client';
+import { ApiError, BatonApiClient } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo, WorktreePresetsResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -374,11 +374,8 @@ describe('CLI filtering and team lineup customization helpers', () => {
     });
 
     const summaryZh = Setup.lineupSummary(tiered, 'zh', Setup.BUILTIN_MODEL_CATALOG.models);
-    expect(summaryZh).toContain('Claude Fable 5.2 · Medium');
-    expect(summaryZh).toContain('Claude Opus 5.5 · Medium');
-    expect(summaryZh).toContain('GPT-6.2 Sol · High');
-    expect(summaryZh).toContain('DeepSeek V4.1 Flash · Max');
-    expect(summaryZh).toContain('DeepSeek Harness · OpenCode Go');
+    for (const label of ['Claude Fable 5.2 · Medium', 'Claude Opus 5.5 · Medium', 'GPT-6.2 Sol · High',
+      'DeepSeek V4.1 Flash · Max', 'DeepSeek Harness · OpenCode Go']) expect(summaryZh).toContain(label);
     expect(summaryZh).not.toContain('dsh_opencode');
 
     const offlineClaudeIds = Setup.modelsForProvider(Setup.BUILTIN_MODEL_CATALOG.models, 'claude_sub').map((m) => m.id);
@@ -417,7 +414,15 @@ describe('CLI filtering and team lineup customization helpers', () => {
 
   test('only dsh_deepseek: L0/L1 fall back to v4 Pro at high, L2 to v4 Pro at max, L3 is Flash at max', () => {
     const base = teamOf(everyRole(sixRoles, 'dsh_deepseek'));
-    expect(Setup.buildTieredLineup(base, ['dsh_deepseek'], Setup.BUILTIN_MODEL_CATALOG).model_overrides).toEqual({
+    const models = Setup.modelsForProvider(Setup.BUILTIN_MODEL_CATALOG.models, 'dsh_deepseek');
+    while (models.length < 3000) models.push(model(String(models.length), ['dsh_deepseek'], 'standard', 99));
+    const sort = vi.spyOn(Array.prototype, 'sort');
+    const team = Setup.buildTieredLineup(base, ['dsh_deepseek'], catalogOf(false, ...models));
+    const sorts = sort.mock.calls.length;
+    sort.mockRestore();
+    expect(sorts).toBe(1);
+    expect(Setup.buildTieredLineup(base, ['dsh_deepseek']).model_overrides).toEqual(team.model_overrides);
+    expect(team.model_overrides).toEqual({
       brainstorm_and_final_gate: 'dsh_deepseek:deepseek-v4-pro@high',
       tactical_planner: 'dsh_deepseek:deepseek-v4-pro@high',
       milestone_reviewer: 'dsh_deepseek:deepseek-v4-pro@high',
@@ -486,29 +491,23 @@ function model(id: string, providers: string[], cost_tier: ModelCatalogEntry['co
 }
 
 describe('recommendations stay inside what the provider offers', () => {
-  const catalog = {
-    ...Setup.BUILTIN_MODEL_CATALOG,
-    models: [
-      model('gemini-2.5-pro', ['gemini_sub', 'gemini_http'], 'flagship', 2),
-      model('gemini-3.5-flash', ['gemini_sub'], 'eco', 3),
-      model('gemini-4-carbon', ['gemini_http'], 'flagship', 1),
-      model('deepseek-v4.1-flash', ['dsh_opencode'], 'eco', 1),
-      model('deepseek-flash', ['dsh_deepseek'], 'eco', 2),
-    ],
-  };
+  const catalog = catalogOf(false,
+    model('gemini-2.5-pro', ['gemini_sub', 'gemini_http'], 'flagship', 2),
+    model('gemini-3.5-flash', ['gemini_sub'], 'eco', 3),
+    model('gemini-4-carbon', ['gemini_http'], 'flagship', 1),
+    model('deepseek-v4.1-flash', ['dsh_opencode'], 'eco', 1),
+    model('deepseek-flash', ['dsh_deepseek'], 'eco', 2),
+  );
 
   test('the served per-provider tier effort is the one used, the same value the server recommends', () => {
     const sonnet = model('claude-sonnet-5-5', ['claude_sub'], 'standard', 1, {
       provider_efforts: { claude_sub: ['low', 'medium', 'high'] }, effort_sources: { claude_sub: 'default' },
     });
-    const served = {
-      ...Setup.BUILTIN_MODEL_CATALOG,
-      models: [sonnet],
-      tier_recommendations: { ...Setup.BUILTIN_MODEL_CATALOG.tier_recommendations, L2: [
-        { providers: ['claude_sub'], model: 'claude-sonnet-5-5', effort: 'max', note_en: '', note_zh: '',
-          efforts_by_provider: { claude_sub: 'high' } },
-      ] },
-    };
+    const served = catalogOf(false, sonnet);
+    served.tier_recommendations = { ...served.tier_recommendations, L2: [
+      { providers: sonnet.providers, model: sonnet.id, effort: 'max', note_en: '', note_zh: '',
+        efforts_by_provider: { claude_sub: 'high' } },
+    ] };
     expect(Setup.recommendRoleSpec('critical_executor', ['claude_sub'], served))
       .toEqual({ provider: 'claude_sub', model: 'claude-sonnet-5-5', effort: 'high' });
   });
@@ -516,14 +515,12 @@ describe('recommendations stay inside what the provider offers', () => {
   test('a recommended model the CLI does not list falls back to the same tier in that provider', () => {
     expect(Setup.recommendRoleSpec('brainstorm_and_final_gate', ['agy_sub', 'gemini_sub', 'claude_sub'], Setup.BUILTIN_MODEL_CATALOG))
       .toEqual({ provider: 'agy_sub', model: 'gemini-4-carbon', effort: 'medium' });
-    expect(Setup.recommendRoleSpec('brainstorm_and_final_gate', ['gemini_sub'], catalog))
-      .toEqual({ provider: 'gemini_sub', model: 'gemini-2.5-pro', effort: 'medium' });
-    expect(Setup.recommendRoleSpec('brainstorm_and_final_gate', ['gemini_http'], catalog))
-      .toEqual({ provider: 'gemini_http', model: 'gemini-4-carbon', effort: 'medium' });
-    expect(Setup.recommendRoleSpec('bulk_worker', ['dsh_deepseek'], catalog, 'dsh_deepseek'))
-      .toEqual({ provider: 'dsh_deepseek', model: 'deepseek-flash', effort: 'max' });
-    expect(Setup.recommendRoleSpec('bulk_worker', ['dsh_opencode'], catalog))
-      .toEqual({ provider: 'dsh_opencode', model: 'deepseek-v4.1-flash', effort: 'max' });
+    for (const [provider, model] of [['gemini_sub', 'gemini-2.5-pro'], ['gemini_http', 'gemini-4-carbon']]) {
+      expect(Setup.recommendRoleSpec('brainstorm_and_final_gate', [provider], catalog)).toEqual({ provider, model, effort: 'medium' });
+    }
+    for (const [provider, model, preferred] of [['dsh_deepseek', 'deepseek-flash', 'dsh_deepseek'], ['dsh_opencode', 'deepseek-v4.1-flash']]) {
+      expect(Setup.recommendRoleSpec('bulk_worker', [provider], catalog, preferred)).toEqual({ provider, model, effort: 'max' });
+    }
   });
 });
 
@@ -592,13 +589,8 @@ describe('saved lineup profiles & last-used restoration', () => {
       'claude_sub:claude-fable-5-2@medium', 'claude_sub:claude-opus-5-5@medium', 'codex_sub:gpt-6.2-astra@xhigh',
     ));
 
-    const profile = {
-      id: 'p-1',
-      name: 'My Mix',
-      roles: restored.roles,
-      model_overrides: restored.model_overrides ?? {},
-      updated_at: 1,
-    };
+    const { roles, model_overrides = {} } = restored;
+    const profile = { id: 'p-1', name: 'My Mix', updated_at: 1, roles, model_overrides };
     expect(Setup.matchSavedProfile([profile], restored)?.id).toBe('p-1');
     expect(Setup.matchSavedProfile([profile], baseline)).toBeNull();
   });
@@ -1695,23 +1687,55 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(screen.onReady).not.toHaveBeenCalled();
   });
 
-  test('checking latest models syncs the catalog and rescanning refreshes the catalog', async () => {
-    const getModelCatalog = vi.fn(async () => ({ ...Setup.BUILTIN_MODEL_CATALOG, cache: {} }));
-    const syncModelCatalog = vi.fn(async () => ({
-      ok: true, fetched: true, skipped_fresh: false, added_count: 0, error: null,
-      catalog: { ...Setup.BUILTIN_MODEL_CATALOG, cache: {} },
-    }));
-    const api = readyApi({ getModelCatalog, syncModelCatalog, getWorktreePresets: vi.fn() });
-    const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
+  test.each(['success', 'version', 'version failure', 'generation', 'unmount', 'key saved', 'key failure',
+    'key read', 'key read failure', 'key late'])('checking latest models: %s', async scenario => {
+    const getModelCatalog = vi.fn(async () => catalogOf(false,
+      { ...opus, context_window: 200_000 }, { ...sonnet, context_window: 400_000 },
+    ));
+    const fetch = vi.fn<() => Promise<Response>>();
+    const response = deferNext<Response>(fetch);
+    const onCatalogSynced = vi.fn();
+    const api = Object.assign(new BatonApiClient('', fetch), withKeys(setupApi(['ready', 'ready']), [unsetKey('DEEPSEEK_API_KEY')]), {
+      mode: 'local' as const, getModelCatalog, getWorktreePresets: vi.fn(), getRoles: vi.fn(async () => null),
+    });
+    const screen = await mountSetup(api, vi.fn(), { providersOnly: true, onCatalogSynced, onToast: vi.fn() });
+    expect(getModelCatalog).toHaveBeenCalled();
+    expect(channelText(screen, 'models')).toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
+    expect(channelText(screen, 'window')).toBe(MESSAGES.en.settings.providerCards.contextSummary('200K-400K'));
     expect(api.getWorktreePresets).not.toHaveBeenCalled();
-    expect(syncModelCatalog).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
     await screen.click(screen.button(MESSAGES.en.guided.setup.syncModels));
-    expect(syncModelCatalog).toHaveBeenCalledWith(true);
-    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.modelsSyncedDone(0));
-
-    const catalogCallsBeforeScan = getModelCatalog.mock.calls.length;
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/models/catalog/sync', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ force: true }),
+    }));
+    const version = scenario.startsWith('version');
+    if (version) await screen.rerender({ catalogVersion: 1 });
+    if (scenario === 'generation') dispatchWorkspaceChanged({ path: '/repo', generation: 2 });
+    if (scenario === 'unmount') await screen.unmount();
+    const late = scenario === 'key late' && deferNext<ReturnType<typeof catalogOf>>(getModelCatalog);
+    if (scenario.startsWith('key')) {
+      if (scenario === 'key saved' || scenario === 'key failure') deferNext(api.scanCliRegistry);
+      await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    }
+    const overlap = version || late || scenario.startsWith('key read');
+    if (overlap) expect(getModelCatalog).toHaveBeenCalledTimes(2);
+    const failed = scenario.endsWith('failure');
+    const catalog = catalogOf(false, opus);
+    if (!failed) getModelCatalog.mockResolvedValue(catalog);
+    if (failed) await act(async () => response.reject(new Error('Offline')));
+    else await act(async () => response.resolve(Response.json({ ok: true, added_count: 3, catalog })));
+    if (late) await act(async () => late.resolve(catalogOf(false, opus, sonnet)));
+    if (overlap && !failed) expect(getModelCatalog).toHaveBeenCalledTimes(3);
+    const applied = !failed && scenario !== 'generation' && scenario !== 'unmount';
+    expect(onCatalogSynced).toHaveBeenCalledTimes(applied ? 1 : 0);
+    if (scenario !== 'unmount') expect(channelText(screen, 'models')).toBe(MESSAGES.en.settings.providerCards.modelsCount(applied ? 1 : 2));
+    if (failed) expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.modelsSyncFailed);
+    if (applied) expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.modelsSyncedDone(3));
+    if (scenario !== 'success') return;
+    expect(getModelCatalog).toHaveBeenCalledOnce();
     await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
-    expect(getModelCatalog.mock.calls.length).toBeGreaterThan(catalogCallsBeforeScan);
+    expect(getModelCatalog).toHaveBeenCalledTimes(2);
   });
 
   test('preset discovery does not hold the first scan or a workspace switch', async () => {
@@ -1725,16 +1749,6 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(api.getWorktreePresets).toHaveBeenCalledTimes(3);
     await screen.unmount();
     gate.resolve(null);
-  });
-
-  test('providersOnly still fetches the model catalog and renders real channel counts and windows', async () => {
-    const getModelCatalog = vi.fn(async () => catalogOf(false,
-      { ...opus, context_window: 200_000 }, { ...sonnet, context_window: 400_000 },
-    ));
-    const screen = await mountSetup(readyApi({ getModelCatalog }), vi.fn(), { providersOnly: true });
-    expect(getModelCatalog).toHaveBeenCalled();
-    expect(channelText(screen, 'models')).toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
-    expect(channelText(screen, 'window')).toBe(MESSAGES.en.settings.providerCards.contextSummary('200K-400K'));
   });
 
   test('ignores Enter on the workspace path input during IME composition', async () => {

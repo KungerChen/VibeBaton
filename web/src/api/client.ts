@@ -2,7 +2,7 @@ import { DEMO_ROLES_CONFIG, demoProviderHealth } from '../data/demoConfig';
 import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
-import { registerProviderDisplayNames } from '../i18n/presets';
+import { beginProviderNames, registerProviderDisplayNames } from '../i18n/presets';
 import type { WorkspaceIdentity } from '../lib/workspaceEvents';
 import type { RecoveryPlan } from './recovery';
 import {
@@ -2422,11 +2422,13 @@ export class BatonApiClient {
   private async readProviderNames<T extends Partial<ConfiguredProvidersResponse>>(
     path: string, write?: { method: 'POST'; body: object }, signal?: AbortSignal,
   ): Promise<T> {
+    const order = beginProviderNames();
     const result = await this.requestJson<T>(path, write, signal);
-    registerProviderDisplayNames(result.provider_display_names);
+    if (signal?.aborted) return result;
+    registerProviderDisplayNames(result.provider_display_names, order);
     registerProviderDisplayNames(Object.fromEntries(
       Object.entries(result.providers ?? {}).map(([name, entry]) => [name, entry.display_name ?? '']),
-    ));
+    ), order);
     return result;
   }
 
@@ -3243,11 +3245,12 @@ export class BatonApiClient {
   }
 
   async syncModelCatalog(force = false): Promise<ModelCatalogSyncResponse> {
+    const order = beginProviderNames();
     const res = await this.requestJson<ModelCatalogSyncResponse>('/api/models/catalog/sync', {
       method: 'POST',
       body: { force },
     });
-    registerProviderDisplayNames(res.provider_display_names ?? res.catalog?.provider_display_names);
+    registerProviderDisplayNames(res.provider_display_names ?? res.catalog?.provider_display_names, order);
     return res;
   }
 

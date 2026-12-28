@@ -191,20 +191,23 @@ function buildProviderIdRegex(): RegExp {
 
 let providerIdInText = buildProviderIdRegex();
 
+let nameRequest = 0;
+const nameOrder = new Map<string, number>();
+export const beginProviderNames = () => ++nameRequest;
+
 /** Register dynamic provider display names discovered on the server (e.g. local DSH channels). */
-export function registerProviderDisplayNames(names?: Record<string, string> | null): void {
+export function registerProviderDisplayNames(names?: Record<string, string> | null, order = beginProviderNames()): void {
   if (!names) return;
   let changed = false;
   for (const [key, label] of Object.entries(names)) {
-    if (!key || typeof label !== 'string' || !label.trim()) continue;
+    if (!key || typeof label !== 'string' || !label.trim() || order < (nameOrder.get(key) ?? 0)) continue;
+    nameOrder.set(key, order);
     if (DYNAMIC_PROVIDER_DISPLAY_NAMES[key] !== label) {
       DYNAMIC_PROVIDER_DISPLAY_NAMES[key] = label;
       changed = true;
     }
   }
-  if (changed) {
-    providerIdInText = buildProviderIdRegex();
-  }
+  if (changed) providerIdInText = buildProviderIdRegex();
 }
 
 export function formatProviderDisplay(provider: string): string {

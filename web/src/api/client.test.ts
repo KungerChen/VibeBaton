@@ -2,7 +2,7 @@ import { act, createElement, StrictMode, useEffect, useRef, useState } from 'rea
 import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vitest';
 import { useHashRoute, type Route } from '../lib/hashRoute';
-import { TestDocument } from '../testSupport/reactDom';
+import { deferred, TestDocument } from '../testSupport/reactDom';
 import { formatProviderDisplay } from '../i18n/presets';
 import { presetToItem, specialist_panel, starter_2tier } from '../data/presets';
 import goldenCase from '../engine/__fixtures__/goldenCase.json';
@@ -769,6 +769,24 @@ test('reads and updates roles with CLI-style fallback targets', async () => {
     ['/api/config/roles', { method: 'GET' }],
     ['/api/config/roles/bulk_worker', jsonRequest('PUT', payload)],
   ]);
+});
+
+test('orders shared names per provider, including unchanged names and cancelled reads', async () => {
+  const { client, fetchImpl } = await localClient({ provider_display_names: { aa_fixture: 'A' } });
+  await client.getModelCatalog();
+  const late = deferred<Response>();
+  fetchImpl.mockReturnValueOnce(late.promise);
+  const scan = client.scanCliRegistry();
+  const other = await localClient({ catalog: { provider_display_names: { aa_fixture: 'A', bb_fixture: ' ' } } });
+  await other.client.syncModelCatalog();
+  late.resolve(Response.json({ provider_display_names: { aa_fixture: 'old', bb_fixture: 'B' } }));
+  await scan;
+  const controller = new AbortController();
+  fetchImpl.mockResolvedValueOnce(Response.json({ provider_display_names: { bb_fixture: 'cancelled' } }));
+  const read = client.getModelCatalog(controller.signal);
+  controller.abort();
+  await read;
+  expect(['aa_fixture', 'bb_fixture'].map(formatProviderDisplay)).toEqual(['A', 'B']);
 });
 
 test('reads configured provider names from the light query, and from the full config an older server sends', async () => {

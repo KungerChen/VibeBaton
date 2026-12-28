@@ -20,7 +20,6 @@ import {
   type RecommendedLineup,
   type PanelSpecialist,
   type SavedLineupProfile,
-  type TierRecommendation,
   type WorkspaceInfo,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
@@ -150,27 +149,19 @@ function builtinEntry(
   label: string,
   family: string,
   providers: string[],
-  status: ModelCatalogEntry['status'],
   cost_tier: ModelCatalogEntry['cost_tier'],
   rank: number,
   default_effort: string,
-  efforts: string[] = DEFAULT_EFFORT_IDS,
-  provider_efforts?: Record<string, string[]>,
 ): ModelCatalogEntry {
-  return provider_efforts
-    ? { id, label, family, providers, status, cost_tier, rank, efforts, default_effort, provider_efforts }
-    : { id, label, family, providers, status, cost_tier, rank, efforts, default_effort };
+  const efforts = family === 'deepseek' ? ['low', 'high', 'max'] : DEFAULT_EFFORT_IDS;
+  const entry: ModelCatalogEntry = { id, label, family, providers, status: 'latest', cost_tier, rank, efforts, default_effort };
+  if (family === 'deepseek') entry.provider_efforts = Object.fromEntries(providers.map(id => [id, [...efforts]]));
+  return entry;
 }
 
 /** Offline fallback only: the recommended models. The full, daily-synced list comes from GET /api/models/catalog. */
 export const BUILTIN_MODEL_CATALOG: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers' | 'efforts'> = {
-  efforts: [
-    { id: 'low', label: 'Low' },
-    { id: 'medium', label: 'Medium' },
-    { id: 'high', label: 'High' },
-    { id: 'xhigh', label: 'XHigh' },
-    { id: 'max', label: 'Max' },
-  ],
+  efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, label: EFFORT_LABELS[id] })),
   role_tiers: {
     brainstorm_and_final_gate: 'L0',
     tactical_planner: 'L1',
@@ -210,37 +201,20 @@ export const BUILTIN_MODEL_CATALOG: Pick<ModelCatalogResponse, 'models' | 'tier_
     ],
   },
   models: [
-    builtinEntry('gemini-4-carbon', 'Gemini 4 Carbon', 'gemini', ['agy_sub', 'gemini_http'], 'latest', 'flagship', 1, 'medium'),
-    builtinEntry('gemini-4-neon', 'Gemini 4 Neon', 'gemini', ['agy_sub', 'gemini_http'], 'latest', 'standard', 2, 'medium'),
-    builtinEntry('gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'gemini', ['agy_sub', 'gemini_http'], 'latest', 'eco', 3, 'high'),
-    builtinEntry('claude-fable-5-2', 'Claude Fable 5.2', 'claude', ['claude_sub'], 'latest', 'flagship', 1, 'medium'),
-    builtinEntry('claude-opus-5-5', 'Claude Opus 5.5', 'claude', ['claude_sub', 'agy_sub'], 'latest', 'flagship', 2, 'medium'),
-    builtinEntry('claude-sonnet-5-5', 'Claude Sonnet 5.5', 'claude', ['claude_sub', 'agy_sub'], 'latest', 'standard', 3, 'high'),
-    builtinEntry('claude-haiku-5-5', 'Claude Haiku 5.5', 'claude', ['claude_sub', 'agy_sub'], 'latest', 'eco', 4, 'max'),
-    builtinEntry('gpt-6.2-astra', 'GPT-6.2 Astra', 'openai', ['codex_sub', 'openai_http'], 'latest', 'flagship', 1, 'xhigh'),
-    builtinEntry('gpt-6.2-sol', 'GPT-6.2 Sol', 'openai', ['codex_sub', 'openai_http'], 'latest', 'standard', 2, 'max'),
-    builtinEntry('gpt-6.1-terra', 'GPT-6.1 Terra', 'openai', ['codex_sub', 'openai_http'], 'latest', 'eco', 3, 'max'),
-    builtinEntry('gpt-6-luna', 'GPT-6 Luna', 'openai', ['codex_sub', 'openai_http'], 'latest', 'eco', 4, 'max'),
-    builtinEntry(
-      'deepseek-v4-pro', 'DeepSeek V4 Pro', 'deepseek', ['dsh_deepseek'], 'latest', 'standard', 2, 'high',
-      ['low', 'high', 'max'], { dsh_deepseek: ['low', 'high', 'max'] },
-    ),
-    builtinEntry(
-      'deepseek-flash', 'DeepSeek Flash', 'deepseek', ['dsh_deepseek'], 'latest', 'eco', 3, 'max',
-      ['low', 'high', 'max'], { dsh_deepseek: ['low', 'high', 'max'] },
-    ),
-    builtinEntry(
-      'deepseek-v4.1-flash',
-      'DeepSeek V4.1 Flash',
-      'deepseek',
-      ['dsh_opencode'],
-      'latest',
-      'eco',
-      1,
-      'max',
-      ['low', 'high', 'max'],
-      { dsh_opencode: ['low', 'high', 'max'] },
-    ),
+    builtinEntry('gemini-4-carbon', 'Gemini 4 Carbon', 'gemini', ['agy_sub', 'gemini_http'], 'flagship', 1, 'medium'),
+    builtinEntry('gemini-4-neon', 'Gemini 4 Neon', 'gemini', ['agy_sub', 'gemini_http'], 'standard', 2, 'medium'),
+    builtinEntry('gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'gemini', ['agy_sub', 'gemini_http'], 'eco', 3, 'high'),
+    builtinEntry('claude-fable-5-2', 'Claude Fable 5.2', 'claude', ['claude_sub'], 'flagship', 1, 'medium'),
+    builtinEntry('claude-opus-5-5', 'Claude Opus 5.5', 'claude', ['claude_sub', 'agy_sub'], 'flagship', 2, 'medium'),
+    builtinEntry('claude-sonnet-5-5', 'Claude Sonnet 5.5', 'claude', ['claude_sub', 'agy_sub'], 'standard', 3, 'high'),
+    builtinEntry('claude-haiku-5-5', 'Claude Haiku 5.5', 'claude', ['claude_sub', 'agy_sub'], 'eco', 4, 'max'),
+    builtinEntry('gpt-6.2-astra', 'GPT-6.2 Astra', 'openai', ['codex_sub', 'openai_http'], 'flagship', 1, 'xhigh'),
+    builtinEntry('gpt-6.2-sol', 'GPT-6.2 Sol', 'openai', ['codex_sub', 'openai_http'], 'standard', 2, 'max'),
+    builtinEntry('gpt-6.1-terra', 'GPT-6.1 Terra', 'openai', ['codex_sub', 'openai_http'], 'eco', 3, 'max'),
+    builtinEntry('gpt-6-luna', 'GPT-6 Luna', 'openai', ['codex_sub', 'openai_http'], 'eco', 4, 'max'),
+    builtinEntry('deepseek-v4-pro', 'DeepSeek V4 Pro', 'deepseek', ['dsh_deepseek'], 'standard', 2, 'high'),
+    builtinEntry('deepseek-flash', 'DeepSeek Flash', 'deepseek', ['dsh_deepseek'], 'eco', 3, 'max'),
+    builtinEntry('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash', 'deepseek', ['dsh_opencode'], 'eco', 1, 'max'),
   ],
 };
 
@@ -331,22 +305,18 @@ export function effortSourceFor(
 export function legalDefaultEffort(preferred: string, allowed: readonly string[]): string {
   if (allowed.length === 0) return '';
   if (allowed.includes(preferred)) return preferred;
-  const rank = (id: string) => (EFFORT_ORDER.indexOf(id) < 0 ? 99 : EFFORT_ORDER.indexOf(id));
-  const ordered = [...allowed].sort((a, b) => rank(a) - rank(b));
-  const lower = EFFORT_ORDER.includes(preferred) ? ordered.filter((id) => rank(id) < rank(preferred)) : [];
-  return lower.length ? lower[lower.length - 1] : ordered[0];
+  const ordered = EFFORT_ORDER.filter(id => allowed.includes(id));
+  const lower = ordered.filter(id => EFFORT_ORDER.indexOf(id) < EFFORT_ORDER.indexOf(preferred));
+  return lower.at(-1) ?? ordered[0] ?? allowed[0];
 }
 
 /** The allowed level nearest to `effort` (ties go to the lower, cheaper one); null for an unknown level. */
 export function closestEffort(effort: string, allowed: readonly string[]): string | null {
   const rank = EFFORT_ORDER.indexOf(effort);
-  const known = allowed.filter((id) => EFFORT_ORDER.includes(id));
-  if (rank < 0 || known.length === 0) return null;
-  return [...known].sort((a, b) => {
-    const da = Math.abs(EFFORT_ORDER.indexOf(a) - rank);
-    const db = Math.abs(EFFORT_ORDER.indexOf(b) - rank);
-    return da - db || EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b);
-  })[0];
+  if (rank < 0) return null;
+  const distance = (id: string) => Math.abs(EFFORT_ORDER.indexOf(id) - rank);
+  return EFFORT_ORDER.filter(id => allowed.includes(id))
+    .reduce<string | null>((best, id) => !best || distance(id) < distance(best) ? id : best, null);
 }
 
 /**
@@ -378,7 +348,11 @@ export function normalizeRoleEffort(
   models: readonly ModelCatalogEntry[],
 ): string {
   const entry = modelsForProvider(models, providerId).find((item) => item.id === model);
-  if (!entry || !model) return effort;
+  return model ? normalizedEffort(entry, providerId, effort) : effort;
+}
+
+function normalizedEffort(entry: ModelCatalogEntry | undefined, providerId: string, effort: string) {
+  if (!entry) return effort;
   const allowed = entry.provider_efforts?.[providerId] ?? entry.efforts ?? DEFAULT_EFFORT_IDS;
   if (allowed.length === 0) return '';
   if (allowed.includes(effort)) return effort;
@@ -407,84 +381,62 @@ export function modelsForProvider(models: readonly ModelCatalogEntry[], provider
     .sort((left, right) => left.rank - right.rank || left.id.localeCompare(right.id));
 }
 
-/** Mirrors the server's fallback effort table: a provider's effort for a tier no recommendation lists it in. */
-const FALLBACK_TIER_EFFORTS: Record<string, Record<string, string>> = {
-  dsh_deepseek: { L0: 'high', L1: 'high' },
-};
-
-/** The table's effort, else medium for L0/L1 and max otherwise (normalized to a legal level afterwards). */
 function fallbackTierEffort(provider: string, tier: string): string {
-  return FALLBACK_TIER_EFFORTS[provider]?.[tier] ?? (tier === 'L0' || tier === 'L1' ? 'medium' : 'max');
+  if (tier !== 'L0' && tier !== 'L1') return 'max';
+  return provider === 'dsh_deepseek' ? 'high' : 'medium';
 }
 
-/** Recommend `{provider, model, effort}` for `role` filtered to `selectableProviders`. */
+type RoleCatalog = Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'>;
+
+function roleRecommender(selectable: readonly string[], catalog: RoleCatalog) {
+  const cache = new Map<string, { ranked: ModelCatalogEntry[]; choices: ModelCatalogEntry[] }>();
+  return (role: string, preferred?: string) => {
+    const tier = catalog.role_tiers[role] ?? 'L2';
+    const recs = catalog.tier_recommendations[tier] ?? [];
+    const provider = preferred || recs.flatMap(rec => rec.providers).find(id => selectable.includes(id)) || selectable[0];
+    if (!provider) return { provider: '', model: '', effort: 'medium' };
+
+    let pool = cache.get(provider);
+    if (!pool) {
+      const ranked = modelsForProvider(catalog.models, provider);
+      const choices = ranked.filter(m => m.status !== 'synced' || m.provider_listed?.includes(provider));
+      pool = { ranked, choices };
+      cache.set(provider, pool);
+    }
+    const { ranked, choices } = pool;
+    const rec = recs.find(item => item.providers.includes(provider));
+    const match = rec && choices.some(m => m.id === rec.model) ? rec : undefined;
+    const target = tier === 'L0' ? 'flagship' : tier === 'L3' ? 'eco' : 'standard';
+    const model = match?.model ?? (choices.find(m => m.cost_tier === target) ?? choices[0])?.id ?? '';
+    const effort = match ? match.efforts_by_provider?.[provider] ?? match.effort : fallbackTierEffort(provider, tier);
+    const entry = model ? ranked.find(m => m.id === model) : undefined;
+    return { provider, model, effort: normalizedEffort(entry, provider, effort) };
+  };
+}
+
 export function recommendRoleSpec(
-  role: string,
-  selectableProviders: readonly string[],
-  catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
-  preferredProvider?: string,
-): { provider: string; model: string; effort: string } {
-  const pick = rawRoleSpec(role, selectableProviders, catalog, preferredProvider);
-  return pick.model ? { ...pick, effort: normalizeRoleEffort(pick.provider, pick.model, pick.effort, catalog.models) } : pick;
-}
-
-function rawRoleSpec(
-  role: string,
-  selectableProviders: readonly string[],
-  catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
-  preferredProvider?: string,
-): { provider: string; model: string; effort: string } {
-  const tier = catalog.role_tiers[role] ?? 'L2';
-  const recs: readonly TierRecommendation[] = catalog.tier_recommendations[tier] ?? [];
-
-  if (preferredProvider) {
-    const choices = modelsForProvider(catalog.models, preferredProvider)
-      .filter(entry => entry.status !== 'synced' || entry.provider_listed?.includes(preferredProvider));
-    const rec = recs.find((item) => item.providers.includes(preferredProvider));
-    // Mirrors the backend's recommend_role_assignment: a recommended model the provider does not offer
-    // falls back to the provider's best model of the same cost tier.
-    if (rec && choices.some((m) => m.id === rec.model)) {
-      return { provider: preferredProvider, model: rec.model, effort: rec.efforts_by_provider?.[preferredProvider] ?? rec.effort };
-    }
-    if (choices.length > 0) {
-      const targetTier = tier === 'L0' ? 'flagship' : tier === 'L3' ? 'eco' : 'standard';
-      const chosen = choices.find((m) => m.cost_tier === targetTier) ?? choices[0];
-      return {
-        provider: preferredProvider,
-        model: chosen.id,
-        effort: fallbackTierEffort(preferredProvider, tier),
-      };
-    }
-    return { provider: preferredProvider, model: '', effort: fallbackTierEffort(preferredProvider, tier) };
-  }
-
-  const readySet = new Set(selectableProviders);
-  for (const rec of recs) {
-    const matched = rec.providers.find((pid) => readySet.has(pid));
-    if (matched) return rawRoleSpec(role, selectableProviders, catalog, matched);
-  }
-
-  const fallback = selectableProviders[0] ?? '';
-  return fallback ? rawRoleSpec(role, selectableProviders, catalog, fallback) : { provider: '', model: '', effort: 'medium' };
+  role: string, selectableProviders: readonly string[],
+  catalog: RoleCatalog = BUILTIN_MODEL_CATALOG, preferredProvider?: string,
+) {
+  return roleRecommender(selectableProviders, catalog)(role, preferredProvider);
 }
 
 /** Build the tiered default lineup (with L0..L3 market-rank model@effort specs) for a ready team. */
 export function buildTieredLineup(
   base: RecommendedLineup,
   selectableProviders: readonly string[],
-  catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
+  catalog: RoleCatalog = BUILTIN_MODEL_CATALOG,
 ): RecommendedLineup {
   if (!base.ready || Object.keys(base.roles).length === 0) return base;
   const effectiveProviders = selectableProviders.length > 0 ? selectableProviders : [...new Set(Object.values(base.roles))];
   const roles: Record<string, string> = {};
   const model_overrides: Record<string, string> = {};
+  const recommend = roleRecommender(effectiveProviders, catalog);
   for (const role of Object.keys(base.roles)) {
-    const rec = recommendRoleSpec(role, effectiveProviders, catalog);
+    const rec = recommend(role);
     const chosenProvider = rec.provider || base.roles[role];
     roles[role] = chosenProvider;
-    if (rec.model) {
-      model_overrides[role] = formatRoleSpec(chosenProvider, rec.model, rec.effort);
-    }
+    if (rec.model) model_overrides[role] = formatRoleSpec(chosenProvider, rec.model, rec.effort);
   }
   return { ...base, roles, model_overrides };
 }
@@ -493,7 +445,7 @@ export function buildTieredLineup(
 export function assignAllRoles(
   lineup: RecommendedLineup,
   providerId: string,
-  catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
+  catalog: RoleCatalog = BUILTIN_MODEL_CATALOG,
 ): RecommendedLineup {
   return Object.keys(lineup.roles).reduce<RecommendedLineup>(
     (next, role) => assignRoleProvider(next, role, providerId, catalog),
@@ -506,7 +458,7 @@ export function assignRoleProvider(
   lineup: RecommendedLineup,
   role: string,
   providerId: string,
-  catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
+  catalog: RoleCatalog = BUILTIN_MODEL_CATALOG,
 ): RecommendedLineup {
   const rec = recommendRoleSpec(role, [providerId], catalog, providerId);
   return assignRoleModelSpec(lineup, role, providerId, rec.model, rec.effort);
@@ -547,7 +499,7 @@ export function applySavedLineup(
   baseline: RecommendedLineup,
   saved: { roles: Record<string, string>; model_overrides?: Record<string, string> },
   selectableProviders: readonly string[],
-  catalog: Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers'> = BUILTIN_MODEL_CATALOG,
+  catalog: RoleCatalog = BUILTIN_MODEL_CATALOG,
 ): RecommendedLineup {
   const allowed = new Set(selectableProviders);
   const roles: Record<string, string> = {};
@@ -1004,6 +956,8 @@ function GuidedSetupBody({
   const [configuredProviders, setConfiguredProviders] = useState<string[] | undefined>(undefined);
   const [modelCatalog, setModelCatalog] = useState(BUILTIN_MODEL_CATALOG);
   const catalogRead = useRef(0);
+  const catalogSync = useRef(0);
+  const catalogRequests = useRef(new Set<AbortController>());
   const appliedCatalog = useRef(0);
   const cancelCatalogRefetch = useRef<(() => void) | null>(null);
   const [customRoles, setCustomRoles] = useState<Record<string, string> | null>(() => initialRoles);
@@ -1046,7 +1000,9 @@ function GuidedSetupBody({
   }, []);
   const stopReads = useCallback(() => {
     scanGeneration.current += 1;
+    catalogSync.current += 1;
     checkRead.current?.abort();
+    for (const request of catalogRequests.current) request.abort();
     retireStaleCatalog();
   }, [retireStaleCatalog]);
   useEffect(() => subscribeWorkspaceChanged(() => {
@@ -1120,11 +1076,13 @@ function GuidedSetupBody({
 
   const rereadCatalog = useCallback(() => {
     const read = ++catalogRead.current;
-    let active = true;
-    void api.getModelCatalog?.().then((catalog) => {
-      if (catalog && active) retireStaleCatalog(catalog, read);
-    }).catch(() => {});
-    return () => { active = false; };
+    if (!api.getModelCatalog) return;
+    const request = new AbortController();
+    catalogRequests.current.add(request);
+    void api.getModelCatalog(request.signal).then(catalog => {
+      if (catalog && !request.signal.aborted) retireStaleCatalog(catalog, read);
+    }).catch(() => {}).finally(() => catalogRequests.current.delete(request));
+    return () => request.abort();
   }, [api, retireStaleCatalog]);
 
   /** Shows a scan's tools, prerequisites and lineup; `refreshCatalog` also re-reads the model catalog. */
@@ -1208,16 +1166,20 @@ function GuidedSetupBody({
   const syncCatalog = api.syncModelCatalog;
   const syncModels = syncCatalog && (() => run('syncModels', async () => {
     setModelsFeedback(null);
+    const sync = ++catalogSync.current;
+    const read = catalogRead.current;
     try {
-      const read = ++catalogRead.current;
-      const res = await syncCatalog(true);
-      if (!mounted.current) return;
-      if (res.catalog) retireStaleCatalog(res.catalog, read);
+      const res = await syncCatalog.call(api, true);
+      if (!mounted.current || sync !== catalogSync.current) return;
+      // Credential scans and version changes can read the old cache before sync finishes.
+      const overlap = read !== catalogRead.current;
+      if (res.catalog) retireStaleCatalog(read < appliedCatalog.current ? undefined : res.catalog);
+      if (overlap) rereadCatalog();
       invalidateProjectModelCatalog(api);
       onCatalogSynced?.();
       setModelsFeedback(res.ok ? copy.modelsSyncedDone(res.added_count) : copy.modelsSyncFailed);
     } catch {
-      if (mounted.current) setModelsFeedback(copy.modelsSyncFailed);
+      if (mounted.current && sync === catalogSync.current) setModelsFeedback(copy.modelsSyncFailed);
     }
   }));
 
