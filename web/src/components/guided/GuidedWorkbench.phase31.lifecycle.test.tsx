@@ -8,7 +8,7 @@ import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
 import { phasePreview } from '../../testSupport/phasePreview';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { MESSAGES } from '../../i18n/messages';
-import { clickNode, collectElements, deferred, propsOf, TestNode, type TestElement } from '../../testSupport/reactDom';
+import { clickNode, collectElements, deferred, flush, propsOf, TestNode, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import {
   button, click, createPhase31Harness, modelList, server, sheet, singlePrimary,
@@ -264,10 +264,11 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     }];
     const { api, client } = server({ draft: true, quotas: cooldown });
     const container = await mount(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await flush();
+    const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
     const both = (state: string, count: number) => {
-      const capsule = collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule'))[0];
-      const dock = collectElements(container, el => el.className.split(/\s+/).includes('guided-launch-bar'))[0];
+      const capsule = within(container, 'readiness-capsule')[0];
+      const dock = within(container, 'guided-launch-bar')[0];
       expect(capsule.getAttribute('data-state')).toBe(state);
       expect(dock.getAttribute('data-state')).toBe(state);
       expect(capsule.getAttribute('data-pending-count')).toBe(String(count));
@@ -276,13 +277,14 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
       const shown = MESSAGES.en.guided.m3.readiness;
       const label = shown[state as 'ready' | 'partial' | 'blocked' | 'cooldown' | 'checking'];
       const pending = shown.pendingCount.replace('{count}', String(count));
-      const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
       expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([count ? MESSAGES.en.guided.workbench.issueCount.replace('{count}', String(count)) : label]);
       expect(within(dock, 'action-dock__summary').map(el => el.textContent)).toEqual([count ? `${label} · ${pending}` : label]);
       return capsule;
     };
-    const quotaPills = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__quota-pill'));
-    const refresh = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__refresh'))[0];
+    const quotaPills = () => within(container, 'readiness-capsule__quota-pill');
+    const refresh = () => act(async () => {
+      within(container, 'readiness-capsule__refresh')[0].dispatchEvent(new Event('click', { bubbles: true }));
+    });
 
     expect(both('cooldown', 1)).toBeDefined();
     expect(quotaPills()).toHaveLength(1);
@@ -290,28 +292,31 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
 
-    const folder = deferred<Awaited<ReturnType<typeof api.getWorkspaceInfo>>>();
-    api.getWorkspaceInfo.mockReturnValueOnce(folder.promise);
+    const repo = await api.getWorkspaceInfo.mock.results[0].value;
+    const changed = deferred<typeof repo>();
+    api.getWorkspaceInfo.mockReturnValueOnce(changed.promise);
+    await refresh();
+    both('checking', 0);
+    const other = { ...repo, path: '/other' };
+    await act(async () => changed.resolve(other));
+    expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
+    expect(api.scanCliRegistry).toHaveBeenCalledOnce();
+
     const scan = await api.scanCliRegistry.mock.results[0].value;
     api.scanCliRegistry.mockResolvedValueOnce({
       ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
     });
-    await clickNode(refresh());
-    both('checking', 0);
-    const other = { path: '/other', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false };
-    await act(async () => folder.resolve(other));
-    expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
-    expect(api.scanCliRegistry).toHaveBeenCalledOnce();
-    await clickNode(refresh());
+    await refresh();
     expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/repo', true, expect.any(AbortSignal));
     both('partial', 1);
+    expect(within(container, 'readiness-capsule__folder')[0].textContent).toBe('repo');
+
     api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
-    await clickNode(refresh());
-    const failed = both('blocked', 1);
-    expect(failed.getAttribute('data-failed')).toBe('true');
+    await refresh();
+    expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
 
     api.scanCliRegistry.mockResolvedValueOnce(structuredClone(scan));
-    await clickNode(refresh());
+    await refresh();
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
     const workspace = { path: other.path, generation: 4 };
@@ -346,7 +351,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
   });
 
-  test.each(['first', 'failed'])('restored blueprint waits for lookup (%s)', async outcome => {
+  test.each(['first use', 'failed lookup'])('restored blueprint waits for profiles (%s)', async outcome => {
     const { client, api, profiles } = server({ draft: true, restored: true });
     const read = deferred<LineupProfilesResponse>();
     api.getLineupProfiles.mockReturnValue(read.promise);
@@ -354,7 +359,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     const copy = MESSAGES.en.guided.m3.launch;
     const action = button(container, copy.action);
     expect(propsOf(action).disabled).toBe(true);
-    if (outcome === 'first') {
+    if (outcome === 'first use') {
       await act(async () => read.resolve({ ...profiles, last_used: null }));
       expect(action.getAttribute('aria-disabled')).toBe('true');
       expect(api.startRun).not.toHaveBeenCalled();
