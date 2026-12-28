@@ -76,6 +76,8 @@ test('blueprint reads forward cancellation and ignore stale provider names', asy
   expect(formatProviderDisplay('retry_test')).toBe('new');
 });
 
+const demoUnavailable = { name: 'ApiError', status: 0, message: 'Not available in standalone demo' };
+
 function demoClient(fetchImpl = vi.fn<typeof fetch>()) {
   return { client: new BatonApiClient('', fetchImpl), fetchImpl };
 }
@@ -111,6 +113,10 @@ test('merge target uses the scoped review candidate and leaves unknown targets e
 
 function jsonRequest(method: 'POST' | 'PUT', body: object): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+function startRequest(payload: object) {
+  return ['/api/runs/start', { ...jsonRequest('POST', payload), signal: expect.any(AbortSignal) }] as const;
 }
 
 test.each([
@@ -432,9 +438,7 @@ test.each([true, false])('startRun sends subscription_only=%s', async subscripti
   const { client, fetchImpl } = await localClient(Response.json({ run_id: 'run' }, { status: 201 }));
   const payload = { launch_request_id: 'lock', rfc_markdown: '# RFC', subscription_only };
   await client.startRun(payload);
-  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
-    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
-  });
+  expect(fetchImpl).toHaveBeenLastCalledWith(...startRequest(payload));
 });
 
 test('startRun sends the confirmed cross-review snapshot with the panel launch', async () => {
@@ -452,9 +456,7 @@ test('startRun sends the confirmed cross-review snapshot with the panel launch',
   } satisfies Parameters<BatonApiClient['startRun']>[0];
 
   await expect(client.startRun(payload)).resolves.toEqual(started);
-  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
-    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
-  });
+  expect(fetchImpl).toHaveBeenLastCalledWith(...startRequest(payload));
 });
 
 test.each([
@@ -591,9 +593,7 @@ test('serves presets and graph operations offline after a rejected probe', async
     await expect(client.simulate(starter_2tier, 'gate_retry')).resolves.toMatchObject({
       status: 'completed', visited_nodes: ['plan', 'worker', 'gate', 'worker', 'gate', 'final'],
     });
-    await expect(client.updateRole('bulk_worker', { model: 'example' })).rejects.toMatchObject({
-      name: 'ApiError', status: 0, message: 'Not available in standalone demo',
-    });
+    await expect(client.updateRole('bulk_worker', { model: 'example' })).rejects.toMatchObject(demoUnavailable);
     expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('/api/health', {
       method: 'GET', signal: expect.any(AbortSignal),
     });
@@ -1222,7 +1222,7 @@ test('loads run data and submits run commands to the local server', async () => 
     [`/api/runs/${runId}`, { method: 'GET' }],
     [`/api/runs/${runId}/report`, { method: 'GET' }],
     [`/api/runs/${runId}/report?lang=zh`, { method: 'GET' }],
-    ['/api/runs/start', { ...jsonRequest('POST', payload), signal: expect.any(AbortSignal) }],
+    startRequest(payload),
     [`/api/runs/${runId}/control`, jsonRequest('POST', { action: 'resume' })],
     [`/api/runs/${runId}/resolve`, jsonRequest('POST', { decision: 'reject' })],
   ]);
@@ -1312,9 +1312,7 @@ test('launches a specialist panel run with mode panel', async () => {
 
   const payload = { rfc_markdown: '# RFC', mode: 'panel', launch_request_id: 'key-2' } as const;
   await expect(client.startRun(payload)).resolves.toEqual(started);
-  expect(fetchImpl.mock.calls[1]).toEqual(
-    ['/api/runs/start', { ...jsonRequest('POST', payload), signal: expect.any(AbortSignal) }],
-  );
+  expect(fetchImpl.mock.calls[1]).toEqual(startRequest(payload));
 });
 
 test('exports a local run case with encoded options and normalizes the backend models', async () => {
@@ -1382,9 +1380,7 @@ test('returns empty live data and rejects backend-only run operations in demo mo
     client.controlRun('run-1', 'pause'),
     client.resolveRun('run-1', 'approve', 'Reviewed'),
   ];
-  await Promise.all(backendOnly.map((result) => expect(result).rejects.toMatchObject({
-    name: 'ApiError', status: 0, message: 'Not available in standalone demo',
-  })));
+  await Promise.all(backendOnly.map((result) => expect(result).rejects.toMatchObject(demoUnavailable)));
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
@@ -1618,9 +1614,7 @@ test('the run evidence reads surface a missing artifact and stay unavailable in 
 
   const { client: demo, fetchImpl: demoFetch } = demoClient();
   const calls = [demo.getRunHandoffs('run-1'), demo.getRunArtifact('run-1', 'key'), demo.getRunEvidence('run-1')];
-  await Promise.all(calls.map((call) => expect(call).rejects.toMatchObject({
-    name: 'ApiError', status: 0, message: 'Not available in standalone demo',
-  })));
+  await Promise.all(calls.map((call) => expect(call).rejects.toMatchObject(demoUnavailable)));
   expect(demoFetch).not.toHaveBeenCalled();
 });
 
@@ -1715,23 +1709,17 @@ test('getRunRfc reads the encoded run snapshot and returns null without fetching
   expect(demoFetch).not.toHaveBeenCalled();
 });
 
-test('installCli sends only the chosen cliId with confirmed: true, even if extra fields are passed', async () => {
-  const { client, fetchImpl } = await localClient({ id: 'gemini', ok: true, command: ['npm'], returncode: 0, output: '' });
-
-  const extra = { cliId: 'gemini', confirmed: true, install_cmd: ['curl', 'https://example.test'] };
+test.each([
+  { id: 'gemini', command: 'npm', target: { cliId: 'gemini' }, expected: { id: 'gemini' } },
+  { id: 'node', command: 'winget', target: { prereq: 'node' }, expected: { prereq: 'node' } },
+])('installCli sends only the confirmed target for $id, ignoring supplied commands', async entry => {
+  const { id, command, target, expected } = entry;
+  const { client, fetchImpl } = await localClient({ id, ok: true, command: [command], returncode: 0, output: '' });
+  const extra = { ...target, confirmed: true, install_cmd: ['curl', 'https://example.test'] };
   await client.installCli(extra as Api.CliInstallRequest);
-  const body: unknown = JSON.parse(String(fetchImpl.mock.calls[1][1]?.body));
-  expect(body).toStrictEqual({ id: 'gemini', confirmed: true });
-});
-
-test('installCli sends only the prerequisite id with confirmed: true for a prerequisite install', async () => {
-  const { client, fetchImpl } = await localClient({ id: 'node', ok: true, command: ['winget'], returncode: 0, output: '' });
-
-  const extra = { prereq: 'node', confirmed: true, install_cmd: ['curl', 'https://example.test'] };
-  await client.installCli(extra as Api.CliInstallRequest);
-  expect(fetchImpl.mock.calls[1][0]).toBe('/api/cli-registry/install');
-  const body: unknown = JSON.parse(String(fetchImpl.mock.calls[1][1]?.body));
-  expect(body).toStrictEqual({ prereq: 'node', confirmed: true });
+  const [url, request] = fetchImpl.mock.calls[1];
+  expect(url).toBe('/api/cli-registry/install');
+  expect(JSON.parse(String(request?.body))).toStrictEqual({ ...expected, confirmed: true });
 });
 
 test('Guided endpoints surface backend errors and stay unavailable in demo mode', async () => {
@@ -1759,9 +1747,7 @@ test('Guided endpoints surface backend errors and stay unavailable in demo mode'
     demo.resolveRunTask('run-1', { taskId: 'T1', choice: 'reject', note: 'No' }),
     demo.finalizeRun('run-1', { action: 'rollback' }),
   ];
-  await Promise.all(calls.map((call) => expect(call).rejects.toMatchObject({
-    name: 'ApiError', status: 0, message: 'Not available in standalone demo',
-  })));
+  await Promise.all(calls.map((call) => expect(call).rejects.toMatchObject(demoUnavailable)));
   expect(demoFetch).not.toHaveBeenCalled();
 });
 
@@ -1856,17 +1842,11 @@ test('getSceneMode and updateSceneMode call /api/scene-mode in local mode and re
   await demo.init();
   demoFetch.mockClear();
   await expect(demo.getSceneMode()).resolves.toEqual({
+    ...sample,
     state: 'off',
-    customized: false,
     eligible: false,
     usable_models: 0,
     families: 0,
-    min_models: 4,
-    min_families: 2,
-    recommended: { table: empty, sources: {}, ranking_as_of: null },
-    table: empty,
-    adjustments: [],
-    options: [],
   });
   await expect(demo.updateSceneMode({ state: 'on' })).resolves.toMatchObject({ state: 'off', eligible: false });
   expect(demoFetch).not.toHaveBeenCalled();
@@ -2113,9 +2093,7 @@ test('a guided launch carries the confirmed snapshot unchanged with its switch',
     allow_repair_effort_step_up: true, repair_snapshot: repairSnapshot,
   } satisfies Api.GuidedLaunchRunRequest & { launch_request_id: string };
   await expect(client.startGuidedRun(payload)).resolves.toEqual(started);
-  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
-    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
-  });
+  expect(fetchImpl).toHaveBeenLastCalledWith(...startRequest(payload));
   // A launch without a lineup has no confirmation entry and cannot claim a repair authorization.
   expectTypeOf<{ launch_request_id: string; role_providers: Record<string, string>; repair_snapshot: Api.RepairSnapshot }>()
     .not.toMatchTypeOf<Api.GuidedLaunchRunRequest>();
