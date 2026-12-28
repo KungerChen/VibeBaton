@@ -391,8 +391,10 @@
 - **模型已回复，重开底栏仍显示“未记录”。** 部分 CLI 只写标准输出，底栏还会缓存调用结束前读到的空结果。
   `_dispatch_provider` 只在输出文件缺失或为空时补写非空的 `res.text`。若上次请求成功但 `output` 为空，再次点开该调用时 `openCall` 会重新读取。
   修复前失败的 3 项断言均通过。见 [终端输出记录](../LOG.md#20261203-212500-dock-terminal-output)和 [`BottomDock.test.ts`](../web/src/components/guided/BottomDock.test.ts)（`89472b3`）。
-<!-- lesson: UI-003 | 服务端绑定源工作区避免串写 | 竞态 串数据 切换 workspace_generation | src/vibebaton/web_server.py, src/vibebaton/web_assistant.py -->
+<!-- lesson: UI-003 | 服务端绑定源工作区避免串写 | 竞态 串数据 切换 workspace_generation 工具检查 expected_workspace | src/vibebaton/web_server.py, src/vibebaton/web_assistant.py, web/src/components/guided/GuidedSetupStep.tsx, tests/test_guided_api.py -->
 - **跨工作区切换隔离（`20261207-034318-p14-m3-run-workspace-guards`、`20261207-035849-p14-m3-workspace-concurrency`）**：所有写入、诊断、重试与运行链接在并发切换工作区时，必须在服务端同一把锁内校验并绑定**源工作区及其 `workspace_generation`**，防止“切换后把 A 项目的草稿/限额写进 B 项目”。
+- 检查工具时，用户可能切走又回到原目录。路径相同，旧检查的代次已经失效。服务端在锁内核对路径和代次，在锁外运行慢探测，返回结果前再持锁复核。失配时返回 `409 WORKSPACE_CHANGED`，清掉旧结果，允许用户重新检查。
+- `tests/test_guided_api.py` 的 `test_scan_workspace_binding` 覆盖了扫描前和扫描中的切换。浏览器复核还要在切回同一目录后点“重新检查”，确认请求使用新代次且旧会话未写入（`fcce4095`）。
 <!-- lesson: UI-019 | 前端深链接鉴权门控与异步代次守卫 | authRequired 深链接 URL 参数 loader 切换 epoch 代次 迟到响应 竞态 | web/src/App.tsx, web/src/components/guided/EvidenceMatrix.tsx, web/src/components/inspector/GraphEditor.tsx, web/src/components/settings/AssistantSettings.tsx, web/src/components/settings/CredentialSettings.tsx | UI-001 UI-003 -->
 - **未登录门控与组件复用边界最易因副作用过早执行或迟到响应回写导致丢参、串态**：
   - 当应用处于 `authRequired` 未登录态时，不得触发会改写或剥离 URL 深链接参数的副作用，应待鉴权通过后再消费并清理参数；
