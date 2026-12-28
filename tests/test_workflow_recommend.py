@@ -397,15 +397,15 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         malformed = {"roles": {"bulk_worker": []}, "model_overrides": {}}
         self.assertEqual(rejection_codes("panel", snapshot, lineup=malformed), ("lineup_unavailable",))
 
-    def test_rescan_auth_decision_checks_required_api_keys_for_cli_without_auth_cmd(self) -> None:
-        cfg = parse_config_dict({
-            "providers": {
-                "dsh_deepseek": {"command": ["dsh"]},
-            },
-            "roles": {
-                "bulk_worker": {"provider": "dsh_deepseek", "model": "deepseek-v4.1-flash"},
-            },
+    @staticmethod
+    def dsh_config(provider: str):
+        return parse_config_dict({
+            "providers": {provider: {"command": ["dsh"]}},
+            "roles": {"bulk_worker": {"provider": provider, "model": "deepseek-v4.1-flash"}},
         })
+
+    def test_rescan_auth_decision_checks_required_api_keys_for_cli_without_auth_cmd(self) -> None:
+        cfg = self.dsh_config("dsh_deepseek")
         payload = {"reason": "auth_expired", "provider": "dsh_deepseek"}
         with tempfile.TemporaryDirectory() as directory:
             credentials_path = Path(directory) / "credentials.json"
@@ -426,14 +426,7 @@ class SnapshotAndLaunchTests(unittest.TestCase):
 
     def test_discovered_dsh_provider_matches_registry_in_snapshot_and_rescan(self) -> None:
         discovered = "dsh_custom_discovered"
-        cfg = parse_config_dict({
-            "providers": {
-                discovered: {"command": ["dsh"]},
-            },
-            "roles": {
-                "bulk_worker": {"provider": discovered, "model": "deepseek-v4.1-flash"},
-            },
-        })
+        cfg = self.dsh_config(discovered)
         orig_ids = cli_registry._driver_provider_ids
 
         def fake_driver_ids(driver):
@@ -443,18 +436,13 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         missing_scan = example_scan(())
         with patch("vibebaton.cli_registry._driver_provider_ids", side_effect=fake_driver_ids), \
              patch("vibebaton.credentials.probe_role_or_provider", return_value={"ok": True}) as probe:
-            snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=missing_scan)
-            provider = next(p for p in snapshot.providers if p.provider_id == discovered)
-            self.assertFalse(provider.provider_ready)
-            self.assertFalse(provider.credential_ready)
-            probe.assert_not_called()
-
-            ready_scan = example_scan(("dsh",))
-            ready_snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=ready_scan)
-            ready_provider = next(p for p in ready_snapshot.providers if p.provider_id == discovered)
-            self.assertTrue(ready_provider.provider_ready)
-            self.assertTrue(ready_provider.credential_ready)
-            probe.assert_not_called()
+            for scan, ready in ((missing_scan, False), (example_scan(("dsh",)), True)):
+                with self.subTest(ready=ready):
+                    snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=scan)
+                    provider = next(p for p in snapshot.providers if p.provider_id == discovered)
+                    self.assertIs(provider.provider_ready, ready)
+                    self.assertIs(provider.credential_ready, ready)
+                    probe.assert_not_called()
 
             with patch("vibebaton.cli_registry.rescan_drivers", return_value=missing_scan):
                 issue = rescan_auth_decision(
