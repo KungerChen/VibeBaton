@@ -3570,7 +3570,7 @@ describe('entering Blueprint from a ready project', () => {
     const container = await mount(...args);
     for (const rerender of [false, true]) {
       if (rerender) await renderWorkbench(...args);
-      expect(container.find('div', el => el.className === 'readiness-capsule')!.textContent).toContain(readiness.checkFailed);
+      expect(container.find('div', el => el.className.split(' ').includes('readiness-capsule'))!.textContent).toContain(readiness.checkFailed);
       expect(propsOf(control(container, 'refresh')).disabled).toBe(false);
     }
     await clickNode(control(container, 'refresh'));
@@ -3981,7 +3981,7 @@ describe('entering Blueprint from a ready project', () => {
 
   test.each(['closed again', 'still open', 'another path typed', 'stage path'])('tools opened during a save hold the automatic step (%s)', async tools => {
     const savingStage = tools === 'stage path';
-    const { api, container, receipt, toggle, step, writes } = await enter(savingStage ? 'auto' : 'folder');
+    const { api, container, receipt, toggle, step, writes, workspace } = await enter(savingStage ? 'auto' : 'folder');
     const held = savingStage ? [stage] : [folder];
     const path = () => propsOf(container.find('input', node => node.className === 'guided-setup__input')!);
     await toggle();
@@ -3999,7 +3999,7 @@ describe('entering Blueprint from a ready project', () => {
     if (typed) {
       expect([step(), path().value, writes()]).toEqual(['setup', '/other', held]);
       await toggle('refresh');
-      expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/repo', true);
+      expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/repo', true, expect.any(AbortSignal), workspace);
       expect([step(), path().value, writes()]).toEqual(['setup', '/other', held]);
       await toggle();
       await click(container, MESSAGES.en.guided.setup.resetPath);
@@ -4021,7 +4021,10 @@ describe('entering Blueprint from a ready project', () => {
     await click(container, MESSAGES.en.guided.setup.pickFolder);
     expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
     expect(api.getLineupProfiles.mock.invocationCallOrder[1]).toBeLessThan(api.scanCliRegistry.mock.invocationCallOrder[1]);
-    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/next']]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([
+      ['/repo', false, expect.any(AbortSignal)], ['/next', false, expect.any(AbortSignal)],
+    ]);
+    expect(api.scanCliRegistry.mock.calls.map(args => args[2]?.aborted)).toEqual([true, false]);
     if (next === 'first') await click(container, firstUse.accept);
     expect(api.saveGuidedSession.mock.calls.map(([patch]) => patch)).toEqual([{ workspace_path: '/next' }, stage]);
   });
