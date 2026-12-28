@@ -1216,23 +1216,24 @@ class NodeModels:
     fix_model: str | None = None  # milestone
 
 
-def node_models(events: Iterable[dict[str, Any]], node_kind: str, target_id: str) -> NodeModels:
-    """Return the node's choice from its latest valid ``node_model_updated`` event.
-
-    Each event carries the node's complete choice, so the last one wins. An event whose payload
-    is not an object, names another node, or has a model that is neither a string nor null is skipped.
-    """
-    found = NodeModels()
+def node_model_choices(events: Iterable[dict[str, Any]]) -> Iterable[tuple[tuple[str, str], dict[str, str | None]]]:
+    """Yield complete choices in event order. Missing fields clear earlier values."""
     for event in events:
         if event.get("kind") != "node_model_updated":
             continue
         payload = _payload(event)
-        if payload.get("node_kind") != node_kind or payload.get("target_id") != target_id:
+        kind, target = payload.get("node_kind"), payload.get("target_id")
+        if not isinstance(kind, str) or kind not in NODE_MODEL_FIELDS or not isinstance(target, str):
             continue
-        models = {key: payload.get(key) for key in NODE_MODEL_FIELDS.get(node_kind, ())}
+        models = {key: payload.get(key) for key in NODE_MODEL_FIELDS[kind]}
         if all(value is None or isinstance(value, str) for value in models.values()):
-            found = NodeModels(**models)
-    return found
+            yield (kind, target), models
+
+
+def node_models(events: Iterable[dict[str, Any]], node_kind: str, target_id: str) -> NodeModels:
+    matches = (models for key, models in node_model_choices(events) if key == (node_kind, target_id))
+    latest = deque(matches, maxlen=1)
+    return NodeModels(**latest[0]) if latest else NodeModels()
 
 
 def _repair_hold(store: StateStore, run_id: str, events: list[dict[str, Any]]) -> str | None:
