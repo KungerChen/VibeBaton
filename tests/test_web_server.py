@@ -185,10 +185,18 @@ class WebServerTestCase(unittest.TestCase):
     ) -> tuple[int, HTTPMessage, Any]:
         return self._send_raw_json(path, json.dumps(payload).encode("utf-8"), method)
 
-    def _ok(self, response: tuple[int, HTTPMessage, Any]) -> Any:
-        status, _, body = response
+    def _ok(self, response: tuple[int, HTTPMessage, Any], *, check_origin: bool = False) -> Any:
+        status, headers, body = response
         self.assertEqual(status, 200)
+        if check_origin:
+            self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
         return body
+
+    def assert_api_error(self, response: tuple[int, HTTPMessage, Any], expected: int = 400) -> Any:
+        status, _, body = response
+        self.assertEqual(status, expected, body)
+        self.assertIn("error", body)
+        return body["error"]
 
     def _send_raw_json(
         self, path: str, payload: bytes, method: str = "POST"
@@ -204,96 +212,72 @@ class WebServerTestCase(unittest.TestCase):
 
 
 class ProviderProbeCacheTests(unittest.TestCase):
-    def test_expired_probes_return_stale_without_waiting_and_refresh_once(self) -> None:
+    @contextmanager
+    def expired_probe(self, detail: str, *, join_timeout: int = 5):
         cache = _ProviderProbeCache()
         path = Path("round2-credentials.toml")
         config = BatonConfig(DaemonSettings(), PolicySettings(), {}, {})
-        requested = ["codex_sub"]
-        refreshing, release, returned = threading.Event(), threading.Event(), threading.Event()
-        stale_results = []
+        refreshing, release, returned = (threading.Event() for _ in range(3))
+        workers: list[threading.Thread] = []
+        self.clock = self.enterContext(patch("vibebaton.web_server.monotonic", return_value=100))
 
         def probe(*args, **kwargs):
             result = _fake_provider_probe(*args, **kwargs)
-            if clock.return_value != 100:
+            if self.clock.return_value == 161:
+                workers.append(threading.current_thread())
                 refreshing.set()
                 release.wait(5)
-                return {**result, "detail": "Refreshed"}
+                return {**result, "detail": detail}
             return result
 
-        with patch("vibebaton.web_server.monotonic", return_value=100) as clock:
-            fake_probe = Mock(side_effect=probe)
-            initial = cache.check(config, requested, path, fake_probe)
-            clock.return_value = 161
+        self.probe = Mock(side_effect=probe)
+        self.check = partial(cache.check, config, ["codex_sub"], path, self.probe)
+        self.invalidate = partial(cache.invalidate, path)
+        self.initial = self.check()
+        self.clock.return_value = 161
 
-            def check_expired():
-                stale_results.append(cache.check(config, requested, path, fake_probe))
-                returned.set()
+        def check_expired():
+            self.stale = self.check()
+            returned.set()
 
-            reader = threading.Thread(target=check_expired, daemon=True)
-            reader.start()
-            try:
-                self.assertTrue(refreshing.wait(3))
-                self.assertTrue(returned.wait(0.5), "Stale settings waited for the CLI probe")
-                self.assertEqual(stale_results, [initial])
-                self.assertEqual(cache.check(config, requested, path, fake_probe), initial)
-                self.assertEqual(fake_probe.call_count, 2)
-            finally:
-                release.set()
-                reader.join(5)
+        reader = threading.Thread(target=check_expired, daemon=True)
+        reader.start()
+        try:
+            self.assertTrue(refreshing.wait(3))
+            yield returned
+        finally:
+            release.set()
+            reader.join(5)
+            for worker in workers:
+                worker.join(join_timeout)
+                self.assertFalse(worker.is_alive())
 
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                result = cache.check(config, requested, path, fake_probe)
-                if result["codex_sub"]["detail"] == "Refreshed":
-                    break
-                time.sleep(0.01)
-            self.assertEqual(result["codex_sub"]["detail"], "Refreshed")
-            self.assertEqual(fake_probe.call_count, 2)
+    def test_expired_probes_return_stale_without_waiting_and_refresh_once(self) -> None:
+        with self.expired_probe("Refreshed", join_timeout=10) as returned:
+            self.assertTrue(returned.wait(0.5), "Stale settings waited for the CLI probe")
+            self.assertEqual(self.stale, self.initial)
+            self.assertEqual(self.check(), self.initial)
+            self.assertEqual(self.probe.call_count, 2)
+        self.assertEqual(self.check()["codex_sub"]["detail"], "Refreshed")
+        self.assertEqual(self.probe.call_count, 2)
 
     def test_invalidation_discards_a_refresh_started_before_the_credentials_change(self) -> None:
-        cache = _ProviderProbeCache()
-        path = Path("round2-credentials.toml")
-        config = BatonConfig(DaemonSettings(), PolicySettings(), {}, {})
-        requested = ["codex_sub"]
-        refreshing, release, entered, completed = (threading.Event() for _ in range(4))
-        stale_workers: list[threading.Thread] = []
+        entered, completed = threading.Event(), threading.Event()
 
-        def probe(*args, **kwargs):
-            result = _fake_provider_probe(*args, **kwargs)
-            if clock.return_value == 161:
-                stale_workers.append(threading.current_thread())
-                refreshing.set()
-                release.wait(5)
-                return {**result, "detail": "Old credentials"}
-            return result
+        def invalidate():
+            entered.set()
+            self.invalidate()
+            completed.set()
 
-        with patch("vibebaton.web_server.monotonic", return_value=100) as clock:
-            initial = cache.check(config, requested, path, probe)
-            clock.return_value = 161
-            reader = threading.Thread(target=cache.check, args=(config, requested, path, probe), daemon=True)
-            reader.start()
-
-            def invalidate():
-                entered.set()
-                cache.invalidate(path)
-                completed.set()
-
+        with self.expired_probe("Old credentials"):
             invalidator = threading.Thread(target=invalidate, daemon=True)
-            try:
-                self.assertTrue(refreshing.wait(3))
-                invalidator.start()
-                self.assertTrue(entered.wait(1))
-                self.assertTrue(completed.wait(0.5), "Credential invalidation waited for a stale probe")
-                clock.return_value = 162
-                self.assertEqual(cache.check(config, requested, path, probe), initial)
-            finally:
-                release.set()
-                reader.join(5)
-                if invalidator.ident is not None:
-                    invalidator.join(5)
-                for worker in stale_workers:
-                    worker.join(5)
-            self.assertEqual(cache.check(config, requested, path, probe), initial)
+            invalidator.start()
+            self.addCleanup(invalidator.join, 5)
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(completed.wait(0.5), "Credential invalidation waited for a stale probe")
+            self.clock.return_value = 162
+            self.assertEqual(self.check(), self.initial)
+        self.assertEqual(self.check(), self.initial)
 
 
 class TestWebApi(WebServerTestCase):
@@ -330,9 +314,7 @@ class TestWebApi(WebServerTestCase):
                 self.assertIsInstance(row["warnings"], list)
 
     def test_preset_readiness_requires_health_and_keys_for_api_providers(self) -> None:
-        status, _, body = self.get("/api/presets")
-
-        self.assertEqual(status, 200)
+        body = self._ok(self.get("/api/presets"))
         readiness = {
             row["id"]: (row["host_ready"], row["missing_providers"]) for row in body["presets"]
         }
@@ -431,29 +413,27 @@ class TestWebApi(WebServerTestCase):
         self.assertIs(body["has_cycles"], True)
         self.assertTrue(any("Unbounded cycle" in error for error in body["errors"]), body)
 
+    def invalid_graph_error(self, payload: bytes) -> str:
+        body = self._ok(self._send_raw_json("/api/graph/validate", payload))
+        self.assertIs(body["valid"], False)
+        self.assertEqual(len(body["errors"]), 1)
+        self.assertEqual(body["warnings"], [])
+        self.assertEqual(body["entry_nodes"], [])
+        self.assertIs(body["has_cycles"], False)
+        return body["errors"][0]
+
     def test_validate_reports_malformed_input_as_a_result(self) -> None:
         for payload in (b"{", b"[]", b"\xff", b'{"graph_json":"{"}', b'{"graph_json":null}', b'{"graph":{}}'):
             with self.subTest(payload=payload):
-                status, _, body = self._send_raw_json("/api/graph/validate", payload)
-                self.assertEqual(status, 200)
-                self.assertIs(body["valid"], False)
-                self.assertEqual(len(body["errors"]), 1)
-                self.assertTrue(body["errors"][0])
-                self.assertEqual(body["warnings"], [])
-                self.assertEqual(body["entry_nodes"], [])
-                self.assertIs(body["has_cycles"], False)
+                self.assertTrue(self.invalid_graph_error(payload))
 
     def test_json_body_limit_is_enforced_before_graph_validation(self) -> None:
         with patch("vibebaton.web_server._MAX_JSON_BODY_BYTES", 32, create=True):
             at_limit = b"{}" + b" " * 30
             self.assertEqual(self._send_raw_json("/api/graph/validate", at_limit)[0], 200)
-            status, _, response = self._send_raw_json("/api/graph/validate", at_limit + b" ")
-            self.assertEqual(status, 413)
-            self.assertIn("error", response)
+            self.assert_api_error(self._send_raw_json("/api/graph/validate", at_limit + b" "), 413)
         with patch("vibebaton.web_server._BODY_READ_TIMEOUT_SEC", 0):
-            status, _, response = self._send_raw_json("/api/graph/validate", b"{}")
-            self.assertEqual(status, 408)
-            self.assertIn("error", response)
+            self.assert_api_error(self._send_raw_json("/api/graph/validate", b"{}"), 408)
 
     def test_validate_rejects_non_finite_json_numbers(self) -> None:
         for token in NON_FINITE_JSON_NUMBERS:
@@ -464,13 +444,8 @@ class TestWebApi(WebServerTestCase):
             }
             for field, payload in payloads.items():
                 with self.subTest(field=field, token=token):
-                    status, _, body = self._send_raw_json("/api/graph/validate", payload.encode("utf-8"))
-                    self.assertEqual(status, 200)
-                    self.assertIs(body["valid"], False)
-                    self.assertEqual(len(body["errors"]), 1)
-                    self.assertIn("JSON numbers must be finite", body["errors"][0])
-                    self.assertEqual(body["entry_nodes"], [])
-                    self.assertIs(body["has_cycles"], False)
+                    error = self.invalid_graph_error(payload.encode("utf-8"))
+                    self.assertIn("JSON numbers must be finite", error)
 
     def test_graph_endpoints_accept_finite_loop_limit(self) -> None:
         graph = _unbounded_cycle()
@@ -495,53 +470,39 @@ class TestWebApi(WebServerTestCase):
         }
         for scenario, visited_nodes in paths.items():
             with self.subTest(scenario=scenario):
-                status, _, body = self.send_json(
-                    "/api/graph/simulate", {"preset_id": "starter_2tier", "scenario": scenario}
-                )
-                self.assertEqual(status, 200)
+                payload = {"preset_id": "starter_2tier", "scenario": scenario}
+                body = self._ok(self.send_json("/api/graph/simulate", payload))
                 self.assertEqual(set(body), {"status", "visited_nodes", "trace"})
                 self.assertEqual(body["status"], "completed")
                 self.assertEqual(body["visited_nodes"], visited_nodes)
                 self.assertEqual(body["trace"][-1]["kind"], "graph_completed")
 
     def test_simulate_accepts_graph_object(self) -> None:
-        status, _, body = self.send_json(
-            "/api/graph/simulate", {"graph": _graph_payload(), "scenario": "happy_path"}
-        )
-        self.assertEqual(status, 200)
+        payload = {"graph": _graph_payload(), "scenario": "happy_path"}
+        body = self._ok(self.send_json("/api/graph/simulate", payload))
         self.assertEqual(body["visited_nodes"], ["worker", "gate"])
 
     def test_simulate_rejects_unknown_scenario(self) -> None:
-        status, _, body = self.send_json(
-            "/api/graph/simulate", {"preset_id": "starter_2tier", "scenario": "unknown"}
-        )
-        self.assertEqual(status, 400)
-        self.assertIn("scenario", body["error"])
+        payload = {"preset_id": "starter_2tier", "scenario": "unknown"}
+        self.assertIn("scenario", self.assert_api_error(self.send_json("/api/graph/simulate", payload)))
 
     def test_simulate_rejects_invalid_graph(self) -> None:
-        status, _, body = self.send_json(
-            "/api/graph/simulate", {"graph": _unbounded_cycle(), "scenario": "happy_path"}
-        )
-        self.assertEqual(status, 400)
-        self.assertIn("Unbounded cycle", body["error"])
+        payload = {"graph": _unbounded_cycle(), "scenario": "happy_path"}
+        self.assertIn("Unbounded cycle", self.assert_api_error(self.send_json("/api/graph/simulate", payload)))
 
     def test_simulate_rejects_non_finite_json_numbers(self) -> None:
         for token in NON_FINITE_JSON_NUMBERS:
             with self.subTest(token=token):
                 graph_json = _cycle_json_with_loop_limit(token)
                 payload = f'{{"graph": {graph_json}, "scenario": "happy_path"}}'.encode("utf-8")
-                status, _, body = self._send_raw_json("/api/graph/simulate", payload)
-                self.assertEqual(status, 400)
-                self.assertIn("JSON numbers must be finite", body["error"])
+                error = self.assert_api_error(self._send_raw_json("/api/graph/simulate", payload))
+                self.assertIn("JSON numbers must be finite", error)
 
     def test_simulate_rejects_file_path_as_preset_id(self) -> None:
         private_graph = self.repo / "private.baton.json"
         private_graph.write_text(json.dumps(_graph_payload()), encoding="utf-8")
-        status, _, body = self.send_json(
-            "/api/graph/simulate", {"preset_id": str(private_graph), "scenario": "happy_path"}
-        )
-        self.assertEqual(status, 400)
-        self.assertIn("Unknown preset ID", body["error"])
+        payload = {"preset_id": str(private_graph), "scenario": "happy_path"}
+        self.assertIn("Unknown preset ID", self.assert_api_error(self.send_json("/api/graph/simulate", payload)))
 
     def test_options_preflight(self) -> None:
         status, headers, body = self._request(
@@ -806,9 +767,7 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(provider.command, command)
 
     def test_reads_providers_and_roles_from_current_config(self) -> None:
-        status, headers, body = self.get("/api/config/roles")
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
+        body = self._ok(self.get("/api/config/roles"), check_origin=True)
         self.assertEqual(
             set(body), {"config_path", "providers", "roles", "role_defaults", "role_providers", "budget_profile",
                         "model_catalog", "limits", "policies", "workspace"},
@@ -821,22 +780,19 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(set(body["providers"]["codex_sub"]), {"max_concurrency", "command"})
         self.assertEqual(set(body["roles"]["bulk_worker"]), {"provider", "model", "fallback"})
         self.assertEqual(body["budget_profile"], "balanced")
-        self.assertIn({
-            "provider": "codex_sub",
-            "model": "gpt-6.2-sol@max",
-            "efforts": ["low", "high", "max"],
-            "cost_tier": "standard",
-            "ready": True,
-            "detail": "CLI available",
-        }, body["model_catalog"])
-        self.assertIn({
-            "provider": "claude_sub",
-            "model": "opus@high",
-            "efforts": ["low", "high", "max"],
-            "cost_tier": "flagship",
-            "ready": False,
-            "detail": "CLI unavailable",
-        }, body["model_catalog"])
+        for provider, model, tier, ready, detail in (
+            ("codex_sub", "gpt-6.2-sol@max", "standard", True, "CLI available"),
+            ("claude_sub", "opus@high", "flagship", False, "CLI unavailable"),
+        ):
+            with self.subTest(provider=provider):
+                self.assertIn({
+                    "provider": provider,
+                    "model": model,
+                    "efforts": ["low", "high", "max"],
+                    "cost_tier": tier,
+                    "ready": ready,
+                    "detail": detail,
+                }, body["model_catalog"])
 
     def test_put_persists_the_bulk_worker_model_and_preserves_other_lines(self) -> None:
         header = b"[roles.bulk_worker]"
@@ -852,10 +808,7 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(initial["roles"]["bulk_worker"]["model"], "previous#model")
 
         model = "deepseek-v4.1-flash@max"
-        status, _, result = self.send_json(
-            "/api/config/roles/bulk_worker", {"model": model}, method="PUT"
-        )
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json("/api/config/roles/bulk_worker", {"model": model}, method="PUT"))
         self.assertEqual(
             result,
             {
@@ -870,11 +823,7 @@ class TestRoleConfigApi(WebServerTestCase):
         self.assertEqual(current["roles"], {**initial["roles"], "bulk_worker": result["role"]})
 
     def test_put_rejects_unknown_role(self) -> None:
-        status, _, body = self.send_json(
-            "/api/config/roles/missing", {"model": "example"}, method="PUT"
-        )
-        self.assertEqual(status, 404)
-        self.assertIn("error", body)
+        self.assert_api_error(self.send_json("/api/config/roles/missing", {"model": "example"}, method="PUT"), 404)
 
     def test_put_normalizes_effort_using_the_saved_or_updated_provider(self) -> None:
         path = "/api/config/roles/bulk_worker"
@@ -905,9 +854,7 @@ class TestRoleConfigApi(WebServerTestCase):
             {"model": "  "},
         ):
             with self.subTest(payload=payload):
-                status, _, body = self.send_json("/api/config/roles/bulk_worker", payload, method="PUT")
-                self.assertEqual(status, 400)
-                self.assertIn("error", body)
+                self.assert_api_error(self.send_json("/api/config/roles/bulk_worker", payload, method="PUT"))
         self.assertEqual(self.config_path.read_bytes(), original)
 
 
@@ -937,9 +884,7 @@ class TestExampleConfigApi(WebServerTestCase):
         example = self.example_path.read_bytes()
         _, _, initial = self.get("/api/config/roles")
 
-        status, _, result = self.send_json("/api/config/budget", {"budget_profile": "eco"}, method="PUT")
-
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json("/api/config/budget", {"budget_profile": "eco"}, method="PUT"))
         self.assertEqual(result, {"budget_profile": "eco", "model_catalog": initial["model_catalog"]})
         self.assertEqual(self.example_path.read_bytes(), example)
         newline = b"\r\n" if b"\r\n" in example else b"\n"
@@ -960,12 +905,8 @@ class TestBudgetConfigApi(WebServerTestCase):
         source = source.replace(b"\n", b"\r\n")
         self.config_path.write_bytes(source)
 
-        status, headers, result = self.send_json(
-            "/api/config/budget", {"budget_profile": "max_quality"}, method="PUT"
-        )
-
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
+        response = self.send_json("/api/config/budget", {"budget_profile": "max_quality"}, method="PUT")
+        result = self._ok(response, check_origin=True)
         self.assertEqual(set(result), {"budget_profile", "model_catalog"})
         self.assertEqual(result["budget_profile"], "max_quality")
         self.assertEqual(self.config_path.read_bytes(), source.replace(
@@ -980,11 +921,7 @@ class TestBudgetConfigApi(WebServerTestCase):
         source = b'# existing config\r\n[daemon]\r\npoll_interval_sec = 0.5 # keep this'
         self.config_path.write_bytes(source)
 
-        status, _, result = self.send_json(
-            "/api/config/budget", {"budget_profile": "balanced"}, method="PUT"
-        )
-
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json("/api/config/budget", {"budget_profile": "balanced"}, method="PUT"))
         self.assertEqual(result, {"budget_profile": "balanced", "model_catalog": []})
         self.assertEqual(self.config_path.read_bytes(), source + (
             b'\r\n\r\n[policies]\r\nbudget_profile = "balanced"\r\n'
@@ -994,9 +931,8 @@ class TestBudgetConfigApi(WebServerTestCase):
         original = self.config_path.read_bytes()
         for payload in ({}, {"budget_profile": None}, {"budget_profile": True}, {"budget_profile": "fast"}):
             with self.subTest(payload=payload):
-                status, _, body = self.send_json("/api/config/budget", payload, method="PUT")
-                self.assertEqual(status, 400)
-                self.assertIn("budget_profile", body["error"])
+                error = self.assert_api_error(self.send_json("/api/config/budget", payload, method="PUT"))
+                self.assertIn("budget_profile", error)
         self.assertEqual(self.config_path.read_bytes(), original)
         self.provider_probe.assert_not_called()
 
@@ -1007,9 +943,7 @@ class TestDoctorApi(WebServerTestCase):
         self.provider_probe.reset_mock()
         request = {"provider": "codex_sub", "role": "bulk_worker", "model": "gpt-6.2-sol@max"}
 
-        status, _, result = self.send_json("/api/doctor/role", request)
-
-        self.assertEqual(status, 200)
+        result = self._ok(self.send_json("/api/doctor/role", request))
         self.assertEqual(result, {
             "ok": True,
             "provider": "codex_sub",
@@ -1042,18 +976,14 @@ class TestDoctorApi(WebServerTestCase):
             ({"role": "bulk_worker", "model": False}, "model"),
         ):
             with self.subTest(payload=payload):
-                status, _, body = self.send_json("/api/doctor/role", payload)
-                self.assertEqual(status, 400)
-                self.assertIn(field, body["error"])
+                error = self.assert_api_error(self.send_json("/api/doctor/role", payload))
+                self.assertIn(field, error)
         self.provider_probe.assert_not_called()
 
 
 class TestCredentialsApi(WebServerTestCase):
     def test_credentials_get_reports_an_empty_store(self) -> None:
-        status, headers, result = self.get("/api/credentials")
-
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["Access-Control-Allow-Origin"], self.DEV_ORIGIN)
+        result = self._ok(self.get("/api/credentials"), check_origin=True)
         self.assertEqual(result, [
             {"provider_key": key, "configured": False, "source": "none", "masked": ""}
             for key in credentials.SUPPORTED_KEYS
@@ -1069,11 +999,8 @@ class TestCredentialsApi(WebServerTestCase):
         workflow_path.write_text(json.dumps(_graph_payload()), encoding="utf-8")
         workflow = workflow_path.read_bytes()
 
-        status, _, saved = self.send_json("/api/credentials", {"updates": {
-            "OPENAI_API_KEY": raw, "OPENCODE_API_KEY": raw,
-        }})
-
-        self.assertEqual(status, 200)
+        updates = {"OPENAI_API_KEY": raw, "OPENCODE_API_KEY": raw}
+        saved = self._ok(self.send_json("/api/credentials", {"updates": updates}))
         self.assertIn({
             "provider_key": "OPENAI_API_KEY", "configured": True, "source": "env", "masked": "sk-e••••5678",
         }, saved)
@@ -1083,9 +1010,7 @@ class TestCredentialsApi(WebServerTestCase):
         self.assertEqual(self.get("/api/credentials")[2], saved)
         self.assertNotIn(raw, json.dumps(saved))
         self.assertNotIn(env, json.dumps(saved))
-        self.assertEqual(json.loads(self.credentials_path.read_text(encoding="utf-8")), {
-            "OPENAI_API_KEY": raw, "OPENCODE_API_KEY": raw,
-        })
+        self.assertEqual(json.loads(self.credentials_path.read_text(encoding="utf-8")), updates)
 
         cleared = self._ok(self.send_json("/api/credentials", {"OPENCODE_API_KEY": ""}))
         self.assertIn({
@@ -1122,15 +1047,12 @@ class TestCredentialsApi(WebServerTestCase):
         original = self.config_path.read_bytes()
         self.base = self.start_server(create_server(self.repo, port=0, credentials_path=self.config_path))
 
-        status, _, body = self.send_json("/api/credentials", {"OPENAI_API_KEY": "test-credential"})
-
-        self.assertEqual(status, 400)
-        self.assertIn("outside the repository", body["error"])
+        error = self.assert_api_error(self.send_json("/api/credentials", {"OPENAI_API_KEY": "test-credential"}))
+        self.assertIn("outside the repository", error)
         self.assertEqual(self.config_path.read_bytes(), original)
 
     def test_attention_dismissed_persists_deduplicates_and_validates(self) -> None:
-        status, _, body = self._request(Request(self.base + "/api/attention/dismissed"))
-        self.assertEqual(status, 200)
+        body = self._ok(self._request(Request(self.base + "/api/attention/dismissed")))
         self.assertEqual(body, {"fingerprints": []})
 
         bad_status, _, _ = self.send_json("/api/attention/dismiss", {"fingerprint": "   "})
@@ -1141,8 +1063,7 @@ class TestCredentialsApi(WebServerTestCase):
             post_body = self._ok(self.send_json("/api/attention/dismiss", {"fingerprint": fp}))
             self.assertEqual(post_body, {"fingerprints": [fp]})
 
-        get_status, _, get_body = self._request(Request(self.base + "/api/attention/dismissed"))
-        self.assertEqual(get_status, 200)
+        get_body = self._ok(self._request(Request(self.base + "/api/attention/dismissed")))
         self.assertEqual(get_body, {"fingerprints": [fp]})
 
     def test_saving_a_lineup_preserves_a_damaged_store(self) -> None:
@@ -1269,8 +1190,7 @@ class TestCredentialsApi(WebServerTestCase):
         self.assertEqual(miss_status, 404)
 
     def test_model_catalog_get_and_sync(self) -> None:
-        status, _, body = self._request(Request(self.base + "/api/models/catalog"))
-        self.assertEqual(status, 200)
+        body = self._ok(self._request(Request(self.base + "/api/models/catalog")))
         self.assertEqual(body["role_tiers"]["brainstorm_and_final_gate"], "L0")
         self.assertGreaterEqual(len(body["models"]), 20)
 
@@ -1288,8 +1208,7 @@ class TestCredentialsApi(WebServerTestCase):
     def test_model_catalog_get_never_starts_a_network_sync(self) -> None:
         # The daily background loop owns syncing; a stale GET only reports staleness.
         with patch("vibebaton.web_server.model_catalog.sync_model_catalog") as sync:
-            status, _, body = self._request(Request(self.base + "/api/models/catalog"))
-        self.assertEqual(status, 200)
+            body = self._ok(self._request(Request(self.base + "/api/models/catalog")))
         self.assertTrue(body["cache"]["stale"])
         self.assertIn("last_error", body["cache"])
         sync.assert_not_called()
@@ -1314,10 +1233,8 @@ class TestCredentialsApi(WebServerTestCase):
         self.server.cli_speed_probe = lambda: {"codex_sub": {"gpt-6.3-astra": ["fast"]}}
         with patch.dict(os.environ, {"VIBEBATON_DISABLE_MODEL_SYNC": "0"}), \
                 patch("vibebaton.cli_registry.refresh_windows_path", return_value=[]):  # no real registry reads
-            scan_status, _, _ = self.send_json("/api/cli-registry/scan", {"force": True})
-            cat_status, _, cat_body = self._request(Request(self.base + "/api/models/catalog"))
-        self.assertEqual(scan_status, 200)
-        self.assertEqual(cat_status, 200)
+            self._ok(self.send_json("/api/cli-registry/scan", {"force": True}))
+            cat_body = self._ok(self._request(Request(self.base + "/api/models/catalog")))
         by_id = {m["id"]: m for m in cat_body["models"]}
         self.assertIn("gpt-6.3-astra", by_id)
         self.assertIn("codex_sub", by_id["gpt-6.3-astra"]["providers"])
@@ -1331,9 +1248,7 @@ class TestRFCApi(WebServerTestCase):
             "acceptance_cmd": "python -m unittest discover -s tests -v",
             "non_goals": "Rewrite the canvas frontend.",
         }
-        status, _, generated = self.send_json("/api/rfc/brainstorm", request)
-
-        self.assertEqual(status, 200)
+        generated = self._ok(self.send_json("/api/rfc/brainstorm", request))
         self.assertEqual(set(generated), {"rfc_markdown", "readiness"})
         for value in request.values():
             self.assertIn(value, generated["rfc_markdown"])
@@ -1360,14 +1275,12 @@ class TestRFCApi(WebServerTestCase):
         for route, required in (("check", "rfc_markdown"), ("brainstorm", "goal")):
             for payload in ({}, {required: "  "}, {required: []}):
                 with self.subTest(route=route, payload=payload):
-                    status, _, body = self.send_json(f"/api/rfc/{route}", payload)
-                    self.assertEqual(status, 400)
-                    self.assertIn(required, body["error"])
+                    error = self.assert_api_error(self.send_json(f"/api/rfc/{route}", payload))
+                    self.assertIn(required, error)
         for field in ("constraints", "acceptance_cmd", "non_goals"):
             with self.subTest(field=field):
-                status, _, body = self.send_json("/api/rfc/brainstorm", {"goal": "Add tests", field: []})
-                self.assertEqual(status, 400)
-                self.assertIn(field, body["error"])
+                error = self.assert_api_error(self.send_json("/api/rfc/brainstorm", {"goal": "Add tests", field: []}))
+                self.assertIn(field, error)
 
 
 class TestTomlRoleEditor(unittest.TestCase):
@@ -1397,6 +1310,10 @@ class TestTomlRoleEditor(unittest.TestCase):
 
 class TestRunApi(WebServerTestCase):
     RFC_MARKDOWN = "# Test RFC\n\nA canvas run.\n"
+    SNAPSHOT_KEYS = {
+        "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
+        "human_interventions", "decision_blocking",
+    }
 
     def setUp(self) -> None:
         super().setUp()
@@ -1430,10 +1347,7 @@ class TestRunApi(WebServerTestCase):
         self.assertEqual(self.spawn_calls, [(self.repo, self.config_path, run_id)])
 
         snapshot = self._ok(self.get(f"/api/runs/{run_id}"))
-        self.assertEqual(set(snapshot), {
-            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
-            "human_interventions", "decision_blocking",
-        })
+        self.assertEqual(set(snapshot), self.SNAPSHOT_KEYS)
         self.assertIsNotNone(snapshot["telemetry"])
         self.assertIn("elapsed_sec", snapshot["telemetry"])
         run = snapshot["run"]
@@ -1499,9 +1413,7 @@ class TestRunApi(WebServerTestCase):
             outside_rfc.write_text("# Outside the repository", encoding="utf-8")
             for path in ("../../pyproject.toml", str(outside_rfc)):
                 with self.subTest(path=path):
-                    status, _, body = self.send_json("/api/runs/start", {"rfc_path": path})
-                    self.assertEqual(status, 400)
-                    self.assertIn("error", body)
+                    self.assert_api_error(self.send_json("/api/runs/start", {"rfc_path": path}))
         self.assertEqual(self.spawn_calls, [])
         self.assertIsNone(self.get("/api/runs/latest")[2]["run"])
 
@@ -1514,9 +1426,7 @@ class TestRunApi(WebServerTestCase):
             {"rfc_markdown": self.RFC_MARKDOWN, "model_overrides": {"bulk_worker": 1}},
         ):
             with self.subTest(payload=payload):
-                status, _, body = self.send_json("/api/runs/start", payload)
-                self.assertEqual(status, 400)
-                self.assertIn("error", body)
+                self.assert_api_error(self.send_json("/api/runs/start", payload))
         self.assertFalse((self.repo / ".baton" / "ui_rfcs").exists())
         self.assertEqual(self.spawn_calls, [])
 
@@ -1673,9 +1583,7 @@ class TestRunApi(WebServerTestCase):
             self.send_json("/api/runs/missing/control", {"action": "pause"}),
             self.send_json("/api/runs/missing/resolve", {"decision": "approve"}),
         ):
-            status, _, body = response
-            self.assertEqual(status, 404)
-            self.assertIn("error", body)
+            self.assert_api_error(response, 404)
         self.assertEqual(self.spawn_calls, [])
 
     def test_stream_once_writes_exactly_one_snapshot_frame_and_closes(self) -> None:
@@ -1691,19 +1599,16 @@ class TestRunApi(WebServerTestCase):
         self.assertTrue(data.startswith("data: "))
         self.assertEqual(ending, ["", ""])
         snapshot = json.loads(data.removeprefix("data: "))
-        self.assertEqual(set(snapshot), {
-            "run", "milestones", "tasks", "events", "quotas", "telemetry", "approval_policy", "open_decisions",
-            "human_interventions", "decision_blocking",
-        })
+        self.assertEqual(set(snapshot), self.SNAPSHOT_KEYS)
         self.assertEqual(snapshot["run"]["id"], run_id)
 
-    def _read_sse_frame(self, stream: HTTPResponse) -> tuple[bytes, dict[str, Any]]:
+    def _read_sse_frame(self, stream: HTTPResponse, expected: bytes = b"snapshot") -> dict[str, Any]:
         event = stream.readline().removesuffix(b"\n")
         data = stream.readline().removesuffix(b"\n")
-        self.assertTrue(event.startswith(b"event: "))
+        self.assertEqual(event, b"event: " + expected)
         self.assertTrue(data.startswith(b"data: "))
         self.assertEqual(stream.readline(), b"\n")
-        return event.removeprefix(b"event: "), json.loads(data.removeprefix(b"data: "))
+        return json.loads(data.removeprefix(b"data: "))
 
     def test_stream_releases_database_before_writing_or_waiting(self) -> None:
         self._start_run()
@@ -1730,7 +1635,7 @@ class TestRunApi(WebServerTestCase):
             _CanvasRequestHandler, "_write_sse", tracked_write,
         ):
             with urlopen(self.base + "/api/runs/stream", timeout=8) as stream:
-                self.assertEqual(self._read_sse_frame(stream)[0], b"snapshot")
+                self._read_sse_frame(stream)
                 self.assertEqual(held_at_write, [0])
                 self.server.shutdown()
 
@@ -1744,13 +1649,12 @@ class TestRunApi(WebServerTestCase):
             patch.object(self.server.shutdown_event, "wait", side_effect=fast_wait),
         ):
             with urlopen(self.base + "/api/runs/stream", timeout=8) as stream:
-                self.assertEqual(self._read_sse_frame(stream)[0], b"snapshot")
+                self._read_sse_frame(stream)
                 self.assertEqual(reads.call_count, 1)
                 time.sleep(0.2)
                 self.assertEqual(reads.call_count, 1)
                 store.log_event(run_id, "wake_stream")
-                event, snapshot = self._read_sse_frame(stream)
-                self.assertEqual(event, b"snapshot")
+                snapshot = self._read_sse_frame(stream)
                 self.assertEqual(snapshot["events"][-1]["kind"], "wake_stream")
                 self.server.shutdown()
 
@@ -1761,22 +1665,18 @@ class TestRunApi(WebServerTestCase):
             store.log_event(run_id, "prior_event")
 
         with urlopen(self.base + "/api/runs/stream", timeout=5) as stream:
-            event, initial = self._read_sse_frame(stream)
-            self.assertEqual(event, b"snapshot")
+            initial = self._read_sse_frame(stream)
             self.assertEqual(len(initial["events"]), 104)
 
             store.update_run_status(run_id, RunStatus.RUNNING)
-            event, status_change = self._read_sse_frame(stream)
-            self.assertEqual(event, b"snapshot")
+            status_change = self._read_sse_frame(stream)
             self.assertEqual(status_change["run"]["status"], "RUNNING")
             self.assertEqual(status_change["events"], initial["events"])
 
             store.log_event(run_id, "new_event")
-            event, update = self._read_sse_frame(stream)
-            self.assertEqual(event, b"snapshot")
+            update = self._read_sse_frame(stream)
             self.assertEqual(update["events"][:-1], initial["events"])
-            event, row = self._read_sse_frame(stream)
-            self.assertEqual(event, b"event")
+            row = self._read_sse_frame(stream, b"event")
             self.assertEqual(row, update["events"][-1])
             self.assertEqual(row["kind"], "new_event")
 
@@ -1789,35 +1689,30 @@ class TestRunApi(WebServerTestCase):
         self._register_milestone(run_id, TaskSpec(id="M1-T1", title="Build widget"))
 
         with urlopen(self.base + "/api/runs/stream", timeout=5) as stream:
-            event, initial = self._read_sse_frame(stream)
-            self.assertEqual(event, b"snapshot")
+            initial = self._read_sse_frame(stream)
             self.assertEqual(initial["tasks"][0]["status"], "PENDING")
             initial_updated_at = initial["run"]["updated_at"]
 
             # Changing a task status without advancing run.updated_at must still emit an SSE snapshot.
             store.update_task(run_id, "M1-T1", status=TaskStatus.RUNNING, attempts=1)
-            event, task_update = self._read_sse_frame(stream)
-            self.assertEqual(event, b"snapshot")
+            task_update = self._read_sse_frame(stream)
             self.assertEqual(task_update["run"]["updated_at"], initial_updated_at)
             self.assertEqual(task_update["tasks"][0]["status"], "RUNNING")
             self.assertEqual(task_update["tasks"][0]["attempts"], 1)
 
             # Triggering a provider quota cooldown without touching the run row must emit an SSE snapshot.
             store.trigger_provider_cooldown("dsh_opencode", [60], "429 rate limit", explicit_wait_sec=45.0)
-            event, quota_update = self._read_sse_frame(stream)
-            self.assertEqual(event, b"snapshot")
+            quota_update = self._read_sse_frame(stream)
             self.assertEqual(quota_update["run"]["updated_at"], initial_updated_at)
             self.assertEqual(quota_update["quotas"][0]["provider"], "dsh_opencode")
             self.assertEqual(quota_update["quotas"][0]["cooldown_hits"], 1)
 
             # Purely ticking remaining_sec with unchanged state must keep the stream idle (no spurious frame).
-            sig_t0 = _CanvasRequestHandler._sse_snapshot_signature(
-                {**quota_update, "quotas": [{**quota_update["quotas"][0], "remaining_sec": 44.8}]}
-            )
-            sig_t1 = _CanvasRequestHandler._sse_snapshot_signature(
-                {**quota_update, "quotas": [{**quota_update["quotas"][0], "remaining_sec": 43.2}]}
-            )
-            self.assertEqual(sig_t0, sig_t1)
+            def signature(remaining):
+                quota = {**quota_update["quotas"][0], "remaining_sec": remaining}
+                return _CanvasRequestHandler._sse_snapshot_signature({**quota_update, "quotas": [quota]})
+
+            self.assertEqual(signature(44.8), signature(43.2))
 
             stream.fp.raw._sock.settimeout(1.3)
             with self.assertRaises((TimeoutError, socket.timeout)):
@@ -1832,25 +1727,20 @@ class WindowsAndTempFileSafetyTests(unittest.TestCase):
         import sys
         from vibebaton import web_server
 
-        captured: dict[str, Any] = {}
         expected = "D:\\项目\\测试"
-
-        def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-            captured["cmd"] = cmd
-            captured["kwargs"] = kwargs
-            return subprocess.CompletedProcess(cmd, 0, stdout=f"{expected}\r\n", stderr="")
 
         with (
             patch.object(web_server.sys, "platform", "win32"),
             patch.dict(sys.modules, {"tkinter": None}),
-            patch.object(web_server.subprocess, "run", side_effect=fake_run),
+            patch.object(web_server.subprocess, "run") as run,
         ):
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=f"{expected}\r\n", stderr="")
             picked = web_server._pick_workspace_directory(None)
 
         self.assertEqual(picked, expected)
-        self.assertIn("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;", captured["cmd"][-1])
-        self.assertEqual(captured["kwargs"].get("encoding"), "utf-8")
-        self.assertEqual(captured["kwargs"].get("errors"), "replace")
+        self.assertIn("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;", run.call_args.args[0][-1])
+        self.assertEqual(run.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertEqual(run.call_args.kwargs.get("errors"), "replace")
 
     def test_replace_config_file_retries_transient_winerror_32(self) -> None:
         from vibebaton import web_server
