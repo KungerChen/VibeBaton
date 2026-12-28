@@ -1,4 +1,3 @@
-import { formatProviderDisplay } from '../i18n/presets';
 import { act, createElement, StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, expectTypeOf, test, vi } from 'vitest';
