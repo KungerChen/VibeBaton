@@ -67,7 +67,7 @@ async function mountWorkbench() {
   const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
     switch (url) {
       case '/api/guided/l0-models': return Response.json(l0Models);
-      case '/api/config/roles': return Response.json({
+      case '/api/config/roles?catalog=0': return Response.json({
         budget_profile: 'eco', model_catalog: [], config_path: '', providers: {}, roles: {},
       });
       case '/api/rfc/check': {

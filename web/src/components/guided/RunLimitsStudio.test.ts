@@ -812,6 +812,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       locale: 'en', snapshot: snap, projectLimits: { ...ZERO_LIMITS, max_invocations: 50 }, defaultsVersion: 1,
     });
     expect(wbEn.getRolesConfig).toHaveBeenCalledTimes(1);
+    expect(wbEn.getRolesConfig).toHaveBeenCalledWith('defaults');
     expect(wbEn.renderHtml()).toContain('Resume and allow 50 more invocations');
 
     wbEn.getRolesConfig.mockResolvedValueOnce(makeRolesConfig({ ...ZERO_LIMITS, max_invocations: 80 }));

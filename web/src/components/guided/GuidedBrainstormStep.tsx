@@ -1144,17 +1144,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     let current = true;
     setBudget(null);
     setRunLimits(null);
-    void services.getRolesConfig().then(
+    void services.getRolesConfig('defaults').then(
       (config) => {
         if (!current) return;
         setBudget(config.budget_profile);
         setRunLimits(config.limits);
       },
-      () => {
-        if (!current) return;
-        setBudget('unavailable');
-        setRunLimits(null);
-      },
+      () => { if (current) setBudget('unavailable'); },
     );
     return () => { current = false; };
   }, [readProjectDefaults, defaultsVersion, services]);

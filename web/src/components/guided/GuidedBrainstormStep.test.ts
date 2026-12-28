@@ -1026,6 +1026,7 @@ describe('paste RFC fast lane', () => {
     await lane.settle();
     expect(lane.services.recommendBlueprint).toHaveBeenCalledOnce();
     expect(lane.byClass('guided-launch-bar__team').textContent).toContain('Claude Opus 5.5');
+    expect(lane.services.getRolesConfig).toHaveBeenCalledWith('defaults');
     lane.services.getRolesConfig.mockResolvedValue({ budget_profile: 'eco' });
     lane.services.recommendBlueprint.mockResolvedValue({ recommendation: after, readiness });
     await lane.rerender({ defaultsVersion: 2 });

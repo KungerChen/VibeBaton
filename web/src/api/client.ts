@@ -2442,8 +2442,9 @@ export class BatonApiClient {
   }
 
   getRolesConfig(only: 'providers'): Promise<ConfiguredProvidersResponse>;
+  getRolesConfig(only: 'defaults'): Promise<RolesConfigResponse>;
   getRolesConfig(): Promise<RolesConfigResponse>;
-  async getRolesConfig(only?: 'providers'): Promise<RolesConfigResponse | ConfiguredProvidersResponse> {
+  async getRolesConfig(only?: 'providers' | 'defaults'): Promise<RolesConfigResponse | ConfiguredProvidersResponse> {
     if (this.mode === 'demo') {
       return {
         ...structuredClone(DEMO_ROLES_CONFIG),
@@ -2452,8 +2453,9 @@ export class BatonApiClient {
         policies: { approval_policy: structuredClone(this.demoApprovalPolicy) },
       };
     }
-    if (only) return this.readProviderNames<ConfiguredProvidersResponse>('/api/config/roles?providers=1');
-    const config = await this.readProviderNames<WireRolesConfigResponse>('/api/config/roles');
+    const path = '/api/config/roles';
+    if (only === 'providers') return this.readProviderNames<ConfiguredProvidersResponse>(path + '?providers=1');
+    const config = await this.readProviderNames<WireRolesConfigResponse>(only === 'defaults' ? path + '?catalog=0' : path);
     if (config.workspace) config.unattended ??= { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
     return {
       ...config,
