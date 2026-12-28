@@ -1460,7 +1460,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     if (failed) failRegistry(client);
     const { reports } = await mountReporting(client);
     const check = () => act(reports.at(-1)!.recheck);
-    for (const moved of [{ path: '/beta', generation: 4 }, { generation: 5 }]) {
+    for (const moved of [{ path: '/beta', generation: undefined }, { path: '/beta', generation: 4 }, { generation: 5 }]) {
       client.getWorkspaceInfo.mockResolvedValueOnce({ ...owner, ...moved });
       expect(await check()).toBeNull();
       expect(client.scanCliRegistry).toHaveBeenCalledTimes(failed ? 0 : 1);

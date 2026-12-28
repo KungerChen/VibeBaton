@@ -1241,14 +1241,21 @@ function GuidedSetupBody({
 
   // Another window can switch projects before this one receives the event.
   const readWorkspace = useCallback(async (shown?: WorkspaceInfo | null) => {
-    const owner = latest.current.owner ?? shown;
     const info = await api.getWorkspaceInfo();
+    // Legacy hosts without a session identity or a generation report the active path through GET.
+    const owner = latest.current.owner ?? (shown?.generation !== undefined || info.generation !== undefined ? shown : null);
     if (owner && (owner.path !== info.path || (owner.generation !== undefined
       && info.generation !== undefined && owner.generation !== info.generation))) {
       throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' });
     }
     return info;
   }, [api]);
+
+  function showWorkspace(info: WorkspaceInfo) {
+    const previous = workspacePath.current;
+    setWorkspace(info);
+    setPathInput(typed => !typed.trim() || typed === previous ? info.path : typed);
+  }
 
   /** Reads the required setup data; null when a newer load, a workspace switch or an unmount replaced it. */
   const loadSetup = useCallback(async () => {
@@ -1267,11 +1274,8 @@ function GuidedSetupBody({
       profiles,
     ]);
     if (!current()) return null;
-    const previousPath = workspacePath.current;
     loaded.current = true;
-    setWorkspace(info);
-    // A path typed meanwhile stays for the user to open or reset.
-    setPathInput((typed) => typed.trim() === '' || typed === previousPath ? info.path : typed);
+    showWorkspace(info);
     setDrivers(registry.drivers);
     setRegistryPrereqs(registry.prereqs ?? []);
     setConfiguredProviders(providers);
@@ -1548,15 +1552,14 @@ function GuidedSetupBody({
     // A new full check supersedes even a forced scan from before its workspace read.
     replaceScan(false);
     setDeferredScan(null);
-    const data = loaded.current
-      ? { ...readinessInputRef.current, workspace: await readWorkspace(readinessInputRef.current.workspace) }
-      : await loadSetup();
+    const input = readinessInputRef.current;
+    const data = loaded.current ? { ...input, workspace: await readWorkspace(input.workspace) } : await loadSetup();
     if (!data?.workspace || !current()) return;
     const scanned = await scanRegistry(data.workspace.path, true);
     if (!scanned || !current()) return;
     const newer = gitRead.current.info;
     const info = newer && sameFolder(data.workspace, newer) ? newer : data.workspace;
-    setWorkspace(info);
+    showWorkspace(info);
     return { ...data, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
   }), [loadSetup, readWorkspace, replaceScan, run, scanRegistry]);
   const credentialsSaved = () => {

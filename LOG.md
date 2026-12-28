@@ -9417,3 +9417,9 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 25（run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6）交还 91e48686，resume_event_id 45。预置后台读取保持锁内设置快照，表单增删以编辑起点为准，保留其他入口已保存的补充。定向 13 项与锁快照单例通过，见 b6d5aab29b13-3c7e5b9a01ba。450 ms 延迟下各切换只取 1 次预置，编辑器先可用且无额外写入。try25a 缺少测试辅助文件、try25b 非 Git 散包作废，后续均用完整交接树。原预置脚本在旧工作台的 A→B→A 上切换标题先于目标编辑器，提示框有概率刚开即关，take25final 和 take25supplement 各 1 项失败。另加目标归属、阶段回执和编辑可用性前置检查，setup-presets-after-entry-take25confirmed.json 10 组通过。仍须原脚本在 19、32 整合后联测。
 - 32 的 0c658f89 预检，临时 Git 和 Chrome 19 组打开及 3 组往返通过，早期 12 组强化检查中 6 组路径保存错误被工具面板遮挡，见 path-entry-early32{round,replay,verify}.json。后续需结合 19 处理首次同意和缺工具，保留手动打开的意图。另有跨窗口旧元数据与当前会话不符会暂时锁住输入，见 entry-duo-tab-base.json。维持严格的草稿归属检查。
 - 44 run-20261227-002942-2f88041df9de47778d1bc7ad5bd4aedb，36 已从 8d768da5 重新登记和导出干净种子，fa52aa6d 启动 run-20261227-003740-2fab6de35602488a9858126b649b1044。47 已在 bd707d00 准备。26、20+30 已自测，待用户验收。其余为独立工作树验证或流程在途。回退参考为各自集成之前的本地提交，未提交到主线、未推送。
+
+## 20261228-042956-ux39-legacy-refresh
+
+- 2026-12-28 04:29 PST，baton/77fff7/ms-m1，RFC_STUDIO_UX_39 的 M1 门禁修复。ff978bc2 上按 cooldown expiry 和 Cooldown keyboard 筛选复现两处失败，目录停在 repo，状态为 blocked。
+- GuidedSetupStep 在无会话身份且前后工作区均无代次时允许完整重查更新目录，保留手填路径。Phase 31 生命周期用例通过 testSupport 明确模拟旧宿主，保留目录、状态和计数断言。GuidedSetupStep.test.ts 增加绑定会话拒绝异路径无代次响应的检查。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.lifecycle.test.tsx launchShell.integration.test.tsx GuidedSetupStep.test.ts GuidedWorkbench.test.ts 通过 450 项。相对 19e4c997 按 Git 行数统计生产 −47、合计 0。已定向自测，待引擎门禁、宿主浏览器复测和用户验收。回退参考 ff978bc2。

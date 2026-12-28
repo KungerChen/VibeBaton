@@ -227,33 +227,32 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
       provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
       quota_kind: 'unknown', rate_limit_summary: '',
     }];
-    const { api, client } = server({ draft: true, quotas: cooldown });
+    const { api, client } = server({ draft: true, quotas: cooldown, legacy: true });
     const container = await mount(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
     const both = (state: string, count: number) => {
-      const capsule = collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule'))[0];
-      const dock = collectElements(container, el => el.className.split(/\s+/).includes('guided-launch-bar'))[0];
-      expect(capsule.getAttribute('data-state')).toBe(state);
-      expect(dock.getAttribute('data-state')).toBe(state);
-      expect(capsule.getAttribute('data-pending-count')).toBe(String(count));
-      expect(dock.getAttribute('data-pending-count')).toBe(String(count));
+      const capsule = within(container, 'readiness-capsule')[0];
+      const dock = within(container, 'guided-launch-bar')[0];
+      for (const element of [capsule, dock]) {
+        expect(element.getAttribute('data-state')).toBe(state);
+        expect(element.getAttribute('data-pending-count')).toBe(String(count));
+      }
       // What both ends actually show, in the user's language.
       const shown = MESSAGES.en.guided.m3.readiness;
       const label = shown[state as 'ready' | 'partial' | 'blocked' | 'cooldown' | 'checking'];
       const pending = shown.pendingCount.replace('{count}', String(count));
-      const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
       expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([count ? MESSAGES.en.guided.workbench.issueCount.replace('{count}', String(count)) : label]);
       expect(within(dock, 'action-dock__summary').map(el => el.textContent)).toEqual([count ? `${label} · ${pending}` : label]);
       return capsule;
     };
-    const quotaPills = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__quota-pill'));
-    const refresh = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__refresh'))[0];
+    const refresh = () => within(container, 'readiness-capsule__refresh')[0];
 
     expect(both('cooldown', 1)).toBeDefined();
-    expect(quotaPills()).toHaveLength(1);
+    expect(within(container, 'readiness-capsule__quota-pill')).toHaveLength(1);
     await renderWorkbench(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC + 60 });
     both('ready', 0);
-    expect(quotaPills()).toHaveLength(0);
+    expect(within(container, 'readiness-capsule__quota-pill')).toHaveLength(0);
 
     let finishWorkspace!: (workspace: Awaited<ReturnType<typeof api.getWorkspaceInfo>>) => void;
     api.getWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishWorkspace = resolve; }));
@@ -265,8 +264,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     both('checking', 0);
     await act(async () => finishWorkspace({ path: '/other', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false }));
     both('partial', 1);
-    expect(collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__folder'))[0].textContent)
-      .toBe('other');
+    expect(within(container, 'readiness-capsule__folder')[0].textContent).toBe('other');
 
     api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
     await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
@@ -276,7 +274,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     api.scanCliRegistry.mockResolvedValueOnce(structuredClone(scan));
     await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
     both('ready', 0);
-    expect(quotaPills()).toHaveLength(0);
+    expect(within(container, 'readiness-capsule__quota-pill')).toHaveLength(0);
   });
 
   test.each(['en', 'zh'] as const)('a configured user reaches Blueprint automatically (%s)', async (locale) => {
