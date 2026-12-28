@@ -407,49 +407,28 @@ command = ["opencode", "run", "--auto", "--model", "{opencode_model}", "--format
 """
         self.config_path.write_text(opencode_cfg, encoding="utf-8")
         self.cfg = self.server.loader.reload(force=True)
+
+        def entry(model_id, label, family, cost_tier, *, supports_effort=True):
+            efforts = ["low", "high", "max"] if supports_effort else []
+            return {
+                "id": model_id,
+                "label": label,
+                "family": family,
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": cost_tier,
+                "rank": 50,
+                "efforts": efforts,
+                "default_effort": "high" if supports_effort else "",
+                "provider_efforts": {"opencode_cli": efforts.copy()},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            }
+
         extra_entries = [
-            {
-                "id": "opencode-go/deepseek-v4.1-flash",
-                "label": "OpenCode Go · DeepSeek V4.1 Flash",
-                "family": "deepseek",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
-                "cost_tier": "eco",
-                "rank": 50,
-                "efforts": ["low", "high", "max"],
-                "default_effort": "high",
-                "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
-                "effort_sources": {"opencode_cli": "opencode_api"},
-            },
-            {
-                "id": "opencode/gpt-6.1-sol",
-                "label": "OpenCode API · GPT-6.1 Sol",
-                "family": "openai",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
-                "cost_tier": "standard",
-                "rank": 50,
-                "efforts": ["low", "high", "max"],
-                "default_effort": "high",
-                "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
-                "effort_sources": {"opencode_cli": "opencode_api"},
-            },
-            {
-                "id": "opencode/big-pickle",
-                "label": "OpenCode Free · Big Pickle",
-                "family": "opencode",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
-                "cost_tier": "eco",
-                "rank": 50,
-                "efforts": [],
-                "default_effort": "",
-                "provider_efforts": {"opencode_cli": []},
-                "effort_sources": {"opencode_cli": "opencode_api"},
-            },
+            entry("opencode-go/deepseek-v4.1-flash", "OpenCode Go · DeepSeek V4.1 Flash", "deepseek", "eco"),
+            entry("opencode/gpt-6.1-sol", "OpenCode API · GPT-6.1 Sol", "openai", "standard"),
+            entry("opencode/big-pickle", "OpenCode Free · Big Pickle", "opencode", "eco", supports_effort=False),
         ]
         base_catalog = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
         base_snapshot = make_readiness_snapshot(self.cfg)

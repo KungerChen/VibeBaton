@@ -11,10 +11,18 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 from vibebaton import model_catalog
+
+
+def _assert_recommendations(test: unittest.TestCase, cases, **options) -> None:
+    for role, ready, provider, model, effort in cases:
+        with test.subTest(role=role, ready=ready):
+            actual = model_catalog.recommend_role_assignment(role, ready, **options)
+            test.assertEqual(actual, {"provider": provider, "model": model, "effort": effort})
 
 
 class ModelCatalogTests(unittest.TestCase):
@@ -23,60 +31,25 @@ class ModelCatalogTests(unittest.TestCase):
     # Gemini CLI does not offer the Gemini 4 line and takes no effort at all.
     def test_tiered_recommendations_on_full_host(self) -> None:
         all_providers = ["agy_sub", "gemini_sub", "claude_sub", "codex_sub", "dsh_opencode"]
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", all_providers),
-            {"provider": "agy_sub", "model": "gemini-4-carbon", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_sub", "claude_sub", "codex_sub"]),
-            {"provider": "claude_sub", "model": "claude-fable-5-2", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("tactical_planner", all_providers),
-            {"provider": "claude_sub", "model": "claude-opus-5-5", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("critical_executor", all_providers),
-            {"provider": "codex_sub", "model": "gpt-6.2-sol", "effort": "high"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", all_providers),
-            {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash", "effort": "max"},
-        )
+        _assert_recommendations(self, [
+            ("brainstorm_and_final_gate", all_providers, "agy_sub", "gemini-4-carbon", "medium"),
+            ("brainstorm_and_final_gate", ["gemini_sub", "claude_sub", "codex_sub"],
+             "claude_sub", "claude-fable-5-2", "medium"),
+            ("tactical_planner", all_providers, "claude_sub", "claude-opus-5-5", "medium"),
+            ("critical_executor", all_providers, "codex_sub", "gpt-6.2-sol", "high"),
+            ("bulk_worker", all_providers, "dsh_opencode", "deepseek-v4.1-flash", "max"),
+        ])
 
     def test_tiered_fallback_ranks_when_primary_absent(self) -> None:
-        # L0: Gemini absent -> Fable 5.2 (Claude), Gemini & Claude absent -> GPT-6.2 Astra XHigh
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["claude_sub", "codex_sub"]),
-            {"provider": "claude_sub", "model": "claude-fable-5-2", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["codex_sub"]),
-            {"provider": "codex_sub", "model": "gpt-6.2-astra", "effort": "high"},
-        )
-        # L1: Claude absent -> Gemini 4N Medium
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("tactical_planner", ["gemini_sub", "codex_sub"]),
-            {"provider": "codex_sub", "model": "gpt-6.2-sol", "effort": "high"},
-        )
-        # L2: Codex absent -> Sonnet 5.5 Max, Codex & Claude absent -> Gemini 4H Max
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("critical_executor", ["claude_sub", "gemini_sub"]),
-            {"provider": "claude_sub", "model": "claude-sonnet-5-5", "effort": "high"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("critical_executor", ["gemini_sub"]),
-            {"provider": "gemini_sub", "model": "gemini-2.5-pro", "effort": ""},
-        )
-        # L3: DSH absent -> Haiku 5.5 Max -> GPT-6.1 Terra Max
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["claude_sub", "codex_sub"]),
-            {"provider": "claude_sub", "model": "claude-haiku-5-5", "effort": "high"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["codex_sub"]),
-            {"provider": "codex_sub", "model": "gpt-6.1-terra", "effort": "high"},
-        )
+        _assert_recommendations(self, [
+            ("brainstorm_and_final_gate", ["claude_sub", "codex_sub"], "claude_sub", "claude-fable-5-2", "medium"),
+            ("brainstorm_and_final_gate", ["codex_sub"], "codex_sub", "gpt-6.2-astra", "high"),
+            ("tactical_planner", ["gemini_sub", "codex_sub"], "codex_sub", "gpt-6.2-sol", "high"),
+            ("critical_executor", ["claude_sub", "gemini_sub"], "claude_sub", "claude-sonnet-5-5", "high"),
+            ("critical_executor", ["gemini_sub"], "gemini_sub", "gemini-2.5-pro", ""),
+            ("bulk_worker", ["claude_sub", "codex_sub"], "claude_sub", "claude-haiku-5-5", "high"),
+            ("bulk_worker", ["codex_sub"], "codex_sub", "gpt-6.1-terra", "high"),
+        ])
 
     def test_sync_merges_remote_models_while_preserving_all_bundled_legacy_models(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -726,27 +699,14 @@ class RecommendationAvailabilityTests(unittest.TestCase):
         models = self._cli_catalog()
         # gemini-4-carbon is not on the Gemini CLI, so no recommendation names gemini_sub; on its own the
         # CLI falls back to its flagship gemini-2.5-pro, with no effort because the CLI takes none.
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_sub", "claude_sub"], models),
-            {"provider": "claude_sub", "model": "claude-fable-5-2", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_sub"], models),
-            {"provider": "gemini_sub", "model": "gemini-2.5-pro", "effort": ""},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_http"], models),
-            {"provider": "gemini_http", "model": "gemini-4-carbon", "effort": "medium"},
-        )
-        # deepseek-v4.1-flash is OpenCode-only; the official API gets its own eco model.
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["dsh_deepseek"], models),
-            {"provider": "dsh_deepseek", "model": "deepseek-flash", "effort": "max"},  # the measured effort table
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["dsh_opencode"], models),
-            {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash", "effort": "max"},
-        )
+        _assert_recommendations(self, [
+            ("brainstorm_and_final_gate", ["gemini_sub", "claude_sub"], "claude_sub", "claude-fable-5-2", "medium"),
+            ("brainstorm_and_final_gate", ["gemini_sub"], "gemini_sub", "gemini-2.5-pro", ""),
+            ("brainstorm_and_final_gate", ["gemini_http"], "gemini_http", "gemini-4-carbon", "medium"),
+            # deepseek-v4.1-flash is OpenCode-only. The official API gets its own eco model.
+            ("bulk_worker", ["dsh_deepseek"], "dsh_deepseek", "deepseek-flash", "max"),
+            ("bulk_worker", ["dsh_opencode"], "dsh_opencode", "deepseek-v4.1-flash", "max"),
+        ], models=models)
 
     def test_dsh_opencode_models_preserve_provider_supported_efforts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -805,33 +765,23 @@ class LiveModelDiscoveryTests(unittest.TestCase):
         self.assertEqual(openai_models[0].get("provider_speeds", {}).get("codex_sub"), ["fast"])
 
     def test_probe_vendor_api_models_discovers_vendors_and_isolates_failures(self) -> None:
-        class _Resp:
-            def __init__(self, body: object) -> None:
-                self._raw = json.dumps(body).encode("utf-8")
+        def response(body: object) -> io.BytesIO:
+            return io.BytesIO(json.dumps(body).encode("utf-8"))
 
-            def read(self, _limit: int = -1) -> bytes:
-                return self._raw
-
-            def __enter__(self) -> "_Resp":
-                return self
-
-            def __exit__(self, *_args: object) -> None:
-                return None
-
-        def fake_opener(request: object, timeout: float = 0.0) -> _Resp:
+        def fake_opener(request: object, timeout: float = 0.0) -> io.BytesIO:
             del timeout
             url = getattr(request, "full_url", "")
             self.assertEqual(getattr(request, "headers", {}), {})
             headers = {k.lower(): v for k, v in request.header_items()}  # type: ignore[attr-defined]
             if "api.openai.com" in url:
                 self.assertEqual(headers.get("authorization"), "Bearer sk-openai")
-                return _Resp({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-4o-transcribe"}, {"id": "gpt-3.5-turbo-instruct"}]})
+                return response({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-4o-transcribe"}, {"id": "gpt-3.5-turbo-instruct"}]})
             if "api.anthropic.com" in url:
                 self.assertEqual(headers.get("x-api-key"), "sk-ant-api-key")
-                return _Resp({"data": [{"id": "claude-opus-5-8"}]})
+                return response({"data": [{"id": "claude-opus-5-8"}]})
             if "generativelanguage.googleapis.com" in url:
                 self.assertEqual(headers.get("x-goog-api-key"), "gm-key")
-                return _Resp({"models": [
+                return response({"models": [
                     {"name": "models/gemini-4.5-pro", "supportedGenerationMethods": ["generateContent"]},
                     {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
                 ]})
@@ -1024,46 +974,36 @@ class CorruptCatalogCacheTests(unittest.TestCase):
             oc_cache = root / "opencode_models_cache.json"
             settings_file = root / "studio_settings.json"
 
+            def bucket(provider, model_id, name, efforts, window, *, cached_at=1700000000.0):
+                model = {
+                    "id": model_id,
+                    "name": name,
+                    "provider_bucket": provider,
+                    "efforts": efforts,
+                    "context_window": window,
+                }
+                return {"cached_at": cached_at, "models": [model]}
+
+            def read_repeatedly(count):
+                with (
+                    patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc,
+                    patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings,
+                ):
+                    catalogs = [
+                        model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+                        for _ in range(count)
+                    ]
+                # Both buckets share a single disk read, even across repeated requests.
+                read_oc.assert_called_once()
+                read_settings.assert_called_once()
+                return catalogs
+
             oc_cache.write_text(json.dumps({
-                "opencode-go": {
-                    "cached_at": 1700000000.0,
-                    "models": [
-                        {
-                            "id": "go-only-model",
-                            "name": "Go Only Model",
-                            "provider_bucket": "opencode-go",
-                            "efforts": ["low", "high"],
-                            "context_window": 256_000,
-                        },
-                    ],
-                },
-                "opencode": {
-                    "cached_at": 1700000000.0,
-                    "models": [
-                        {
-                            "id": "std-only-model",
-                            "name": "Std Only Model",
-                            "provider_bucket": "opencode",
-                            "efforts": ["medium"],
-                            "context_window": 128_000,
-                        },
-                    ],
-                },
+                "opencode-go": bucket("opencode-go", "go-only-model", "Go Only Model", ["low", "high"], 256_000),
+                "opencode": bucket("opencode", "std-only-model", "Std Only Model", ["medium"], 128_000),
             }), encoding="utf-8")
             studio_settings.save_opencode_use_go(creds_path, True)
-
-            with (
-                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc,
-                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings,
-            ):
-                first = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                second = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                third = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-
-            # Single read of opencode_models_cache.json (covering both buckets) and single read of studio_settings.json.
-            self.assertEqual(read_oc.call_count, 1)
-            self.assertEqual(read_settings.call_count, 1)
-
+            first, second, third = read_repeatedly(3)
             first_by_id = {m["id"]: m for m in first["models"]}
             self.assertIn("go-only-model", first_by_id)
             self.assertNotIn("std-only-model", first_by_id)
@@ -1085,15 +1025,7 @@ class CorruptCatalogCacheTests(unittest.TestCase):
 
             # Updating studio_settings.json immediately reflects on next call.
             studio_settings.save_opencode_use_go(creds_path, False)
-            with (
-                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc_2,
-                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings_2,
-            ):
-                switched = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                switched_again = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-
-            self.assertEqual(read_oc_2.call_count, 1)
-            self.assertEqual(read_settings_2.call_count, 1)
+            switched, switched_again = read_repeatedly(2)
             switched_by_id = {m["id"]: m for m in switched["models"]}
             self.assertIn("std-only-model", switched_by_id)
             self.assertNotIn("go-only-model", switched_by_id)
@@ -1101,28 +1033,11 @@ class CorruptCatalogCacheTests(unittest.TestCase):
 
             # Updating opencode_models_cache.json immediately reflects on next call.
             oc_cache.write_text(json.dumps({
-                "opencode": {
-                    "cached_at": 1700000100.0,
-                    "models": [
-                        {
-                            "id": "fresh-std-model",
-                            "name": "Fresh Std Model",
-                            "provider_bucket": "opencode",
-                            "efforts": ["high"],
-                            "context_window": 512_000,
-                        },
-                    ],
-                },
+                "opencode": bucket(
+                    "opencode", "fresh-std-model", "Fresh Std Model", ["high"], 512_000, cached_at=1700000100.0,
+                ),
             }), encoding="utf-8")
-            with (
-                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc_3,
-                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings_3,
-            ):
-                updated = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                _ = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-
-            self.assertEqual(read_oc_3.call_count, 1)
-            self.assertEqual(read_settings_3.call_count, 1)
+            updated, _ = read_repeatedly(2)
             updated_by_id = {m["id"]: m for m in updated["models"]}
             self.assertIn("fresh-std-model", updated_by_id)
             self.assertNotIn("std-only-model", updated_by_id)
@@ -1178,44 +1093,33 @@ class CorruptCatalogCacheTests(unittest.TestCase):
     def test_default_fetcher_and_fetch_json_request_close_http_error(self) -> None:
         url = "https://example.invalid/models.json"
 
-        fp1 = io.BytesIO(b"error")
-        exc1 = urllib.error.HTTPError(url, 503, "Service Unavailable", None, fp1)
-        with (
-            patch.object(exc1, "close", wraps=exc1.close) as close_spy1,
-            patch("vibebaton.model_catalog.urllib.request.urlopen", side_effect=exc1),
-        ):
-            with self.assertRaises(urllib.error.HTTPError) as raised1:
+        @contextmanager
+        def failing_opener(status, message, body):
+            fp = io.BytesIO(body)
+            error = urllib.error.HTTPError(url, status, message, None, fp)
+
+            def fail(request, timeout):
+                raise error
+
+            with patch.object(error, "close", wraps=error.close) as close_spy:
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    yield fail
+            self.assertIs(raised.exception, error)
+            close_spy.assert_called_once()
+            self.assertTrue(fp.closed)
+
+        with failing_opener(503, "Service Unavailable", b"error") as fail:
+            with patch("vibebaton.model_catalog.urllib.request.urlopen", new=fail):
                 model_catalog._default_fetcher(url, 5.0)
-        self.assertIs(raised1.exception, exc1)
-        close_spy1.assert_called_once()
-        self.assertTrue(fp1.closed)
 
-        fp2 = io.BytesIO(b"unauthorized")
-        exc2 = urllib.error.HTTPError(url, 401, "Unauthorized", None, fp2)
         req = urllib.request.Request(url)
+        with failing_opener(401, "Unauthorized", b"unauthorized") as fail:
+            model_catalog._fetch_json_request(req, 5.0, fail)
 
-        def failing_opener(request, timeout):
-            raise exc2
-
-        with patch.object(exc2, "close", wraps=exc2.close) as close_spy2:
-            with self.assertRaises(urllib.error.HTTPError) as raised2:
-                model_catalog._fetch_json_request(req, 5.0, failing_opener)
-        self.assertIs(raised2.exception, exc2)
-        close_spy2.assert_called_once()
-        self.assertTrue(fp2.closed)
-
-        fp3 = io.BytesIO(b"rate limited")
-        exc3 = urllib.error.HTTPError(url, 429, "Too Many Requests", None, fp3)
-        fake_opener = type("_FakeOpener", (), {"open": staticmethod(lambda request, timeout: (_ for _ in ()).throw(exc3))})()
-        with (
-            patch.object(exc3, "close", wraps=exc3.close) as close_spy3,
-            patch("vibebaton.model_catalog.urllib.request.build_opener", return_value=fake_opener),
-        ):
-            with self.assertRaises(urllib.error.HTTPError) as raised3:
+        with failing_opener(429, "Too Many Requests", b"rate limited") as fail:
+            with patch("vibebaton.model_catalog.urllib.request.build_opener") as build:
+                build.return_value.open = fail
                 model_catalog._fetch_json_request(req, 5.0, None)
-        self.assertIs(raised3.exception, exc3)
-        close_spy3.assert_called_once()
-        self.assertTrue(fp3.closed)
 
     def test_safe_redirect_handler_closes_fp_and_fetch_json_uses_patched_urlopen(self) -> None:
         handler = model_catalog._SafeRedirectHandler()
@@ -1226,17 +1130,8 @@ class CorruptCatalogCacheTests(unittest.TestCase):
                 handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
             self.assertTrue(fp.closed)
 
-        class _FakeResp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self, _n: int = -1) -> bytes:
-                return b'{"data": []}'
-
-        with patch("vibebaton.model_catalog.urllib.request.urlopen", return_value=_FakeResp()) as mock_urlopen:
+        response = io.BytesIO(b'{"data": []}')
+        with patch("vibebaton.model_catalog.urllib.request.urlopen", return_value=response) as mock_urlopen:
             payload = model_catalog._fetch_json_request(req, 5.0, None)
         self.assertEqual(payload, {"data": []})
         mock_urlopen.assert_called_once_with(req, timeout=5.0)
