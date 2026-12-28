@@ -1232,7 +1232,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   const waiting = mode !== 'local' || !active || landingPending || workspaceSwitchPending || setupConflict
-    || resetBusy || childBusy || guidedSession.saving || shownRunId ? undefined
+    || resetBusy || childBusy || guidedSession.saving ? undefined
     : session ? setupReport?.waiting : guidedSession.loading && shownStep === 'setup' ? 'session' : undefined;
   const attempt = useMemo(() => ({ waiting }), [waiting, sessionApi, setupReport?.signal, workspaceGeneration]);
   const [slow, setSlow] = useState<typeof attempt>();
