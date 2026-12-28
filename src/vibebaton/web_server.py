@@ -3753,9 +3753,14 @@ def _switch_workspace_locked(
     return 200, {**info, "generation": server.workspace_generation}
 
 
-def _current_workspace_info(server: _CanvasHTTPServer) -> dict[str, Any]:
+def _current_workspace_info(server: _CanvasHTTPServer, identity: list[str] | None = None) -> dict[str, Any]:
     with server.config_lock:
         repo, generation, config_path = server.repo_path, server.workspace_generation, server.loader.path
+    # The assistant only checks which workspace is open; the git facts below cost three processes.
+    if [value for value in identity or () if value] == ["1"]:
+        return {"path": str(repo), "generation": generation}
+    if identity == ["key"]:
+        return {"path": str(repo), "generation": generation, "workspace_key": workspace_key(repo)}
     return {**_workspace_info(repo, config_path=config_path), "generation": generation}
 
 
@@ -5799,13 +5804,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, result)
 
     def _get_workspace_info(self) -> None:
-        if parse_qs(urlsplit(self.path).query).get("identity") == ["1"]:
-            # The assistant only checks which workspace is open; the git facts below cost three processes.
-            with self.server.config_lock:
-                repo, generation = self.server.repo_path, self.server.workspace_generation
-            self._send_json(200, {"path": str(repo), "generation": generation})
-            return
-        self._send_json(200, _current_workspace_info(self.server))
+        identity = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("identity")
+        self._send_json(200, _current_workspace_info(self.server, identity))
 
     def _get_workspace_launch_base(self) -> None:
         with self.server.config_lock:

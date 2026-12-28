@@ -1,4 +1,4 @@
-import { act, createElement, Fragment, StrictMode, useCallback, useState, type ReactElement } from 'react';
+import { act, createElement, Fragment, StrictMode, type ReactElement } from 'react';
 import { afterEach, beforeEach, assert, expect, test, vi } from 'vitest';
 import App, { REMOTE_AUTH_LOCK_STORAGE_KEY } from './App';
 import { assistantStore } from './components/assistant/assistantStore';
@@ -6,6 +6,8 @@ import { isTermLensOn, setTermLensOn } from './components/term/termStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
 import { GuidedWorkbench } from './components/guided';
 import { SETTINGS_COPY } from './components/settings/copy';
+// Loaded up front so that transforming the lazy settings page is not timed as part of the first test.
+import './components/settings/SettingsCentre';
 import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
 import { GlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import { RemoteLoginView, type RemoteLoginViewProps } from './components/guided/RemoteLoginView';
@@ -185,17 +187,7 @@ test('opening a glossary address strips React route state and replaces the curre
     get hash() { return entries.at(-1)!; },
     set hash(hash: string) { entries.push(hash); },
   };
-  type Navigate = ReturnType<typeof hashRoute.useHashRoute>['navigate'];
-  const hook = vi.spyOn(hashRoute, 'useHashRoute').mockImplementation(function useTestHashRoute() {
-    const [route, setRoute] = useState(() => hashRoute.parseHash(location.hash));
-    const navigate = useCallback<Navigate>((next, opts) => {
-      const hash = hashRoute.formatRoute(next);
-      if (opts?.replace) history.replaceState(opts.state, '', hash);
-      else history.pushState(opts?.state, '', hash);
-      setRoute(hashRoute.parseHash(hash));
-    }, []);
-    return { route, navigate };
-  });
+  const hook = vi.spyOn(hashRoute, 'useHashRoute');
   const actual = await vi.importActual<typeof import('./components/guided/GlossaryDrawer')>('./components/guided/GlossaryDrawer');
   vi.mocked(GlossaryDrawer).mockImplementation(actual.GlossaryDrawer);
 
@@ -309,6 +301,7 @@ test('assistant run links follow the latest workspace check and never use the un
     const expected = url.searchParams.get('expected_workspace');
     switch (url.pathname) {
       case '/api/workspace/info':
+        if (!url.search) return Response.json(workspace);
         return new Promise<Response>((resolve) => { workspaceReads.push(resolve); });
       case '/api/assistant/config':
       case '/api/assistant/models': return Response.json({}, { status: 503 });
@@ -327,7 +320,7 @@ test('assistant run links follow the latest workspace check and never use the un
     }
   });
   const readRun = (id: string) => fetchImpl.mock.calls.map(([input]) => new URL(String(input), 'http://studio.test'))
-    .filter((url) => url.pathname === `/api/runs/${id}`);
+    .filter(url => url.pathname === `/api/runs/${id}`).map(url => Object.fromEntries(url.searchParams));
 
   let stream: EventTarget;
   function publish(id: string) {
@@ -353,7 +346,10 @@ test('assistant run links follow the latest workspace check and never use the un
       assert(link.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })));
       // The test DOM has no default anchor navigation.
       location.hash = link.attributes.href;
-      browser.dispatchEvent(new Event('hashchange'));
+      browser.dispatchEvent(new Event('popstate'));
+    });
+    await act(async () => {
+      browser.dispatchEvent(Object.defineProperty(new Event('hashchange'), 'isTrusted', { value: true }));
     });
   }
 
@@ -364,7 +360,7 @@ test('assistant run links follow the latest workspace check and never use the un
       workbench().onWorkspaceLoaded!(source);
       workbench().onFollowRun('current');
     });
-    expect(readRun('current').map(url => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    expect(readRun('current')).toMatchObject([{ expected_workspace: JSON.stringify(source) }]);
     for (const action of ['pause', 'resume', 'retry', 'approve'] as const) {
       await act(async () => { expect(await workbench().onChangeRun!('current', action)).toBe(true); });
     }
@@ -384,7 +380,7 @@ test('assistant run links follow the latest workspace check and never use the un
     expect(workspaceReads).toHaveLength(2);
     expect(readRun('first')).toEqual([]);
     await act(async () => { workspaceReads[1](Response.json({ ...source, workspace_key: 'alpha' })); });
-    expect(readRun('first').map((url) => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    expect(readRun('first')).toMatchObject([{ events: 'recent', expected_workspace: JSON.stringify(source) }]);
     await act(async () => { workspaceReads[0](Response.json({ ...source, workspace_key: 'alpha' })); });
     expect(location.hash).toContain('/first/');
     expect(readRun('first')).toHaveLength(1);
@@ -408,8 +404,33 @@ test('assistant run links follow the latest workspace check and never use the un
     expect(location.hash).toBe('#/blueprint');
     expect(readRun('second')).toEqual([]);
     await openLegacy(target.path, 4);
+    expect(readRun('second')).toHaveLength(1);
     expect(location.hash).toBe('#/run/second/signoff?ws=beta');
-    expect(readRun('second')[0].searchParams.get('expected_workspace')).toBe(JSON.stringify(target));
+    const run = workbench().route;
+    assert(run?.view === 'run');
+    await act(async () => { workbench().onRouteChange!({ ...run, stage: 'build' }, { replace: true }); });
+    const canonical = location.hash;
+    expect(canonical).toBe('#/run/second/build?ws=beta');
+    const visit = (hash: string, type = 'popstate') => act(async () => {
+      location.hash = hash;
+      browser.dispatchEvent(new Event(type));
+    });
+    await visit('#/settings/preferences');
+    expect(workbench().route).toMatchObject({ runId: 'second', stage: 'build' });
+    expect(workspaceReads).toHaveLength(5);
+    await visit(canonical);
+    expect(workspaceReads).toHaveLength(6);
+    await visit(canonical, 'hashchange');
+    expect(workspaceReads).toHaveLength(7);
+    await visit(canonical);
+    expect(workspaceReads).toHaveLength(8);
+    await visit(canonical + '&unknown=1', 'hashchange');
+    expect(workspaceReads).toHaveLength(9);
+    expect(location.hash).toBe(canonical);
+    await act(async () => { workspaceReads[8](Response.json({ ...target, workspace_key: 'beta' })); });
+    await act(async () => { workspaceReads[5](Response.json(source)); });
+    expect(location.hash).toBe(canonical);
+    expect(readRun('second')).toMatchObject(Array(2).fill({ events: 'recent', expected_workspace: JSON.stringify(target) }));
   } finally {
     await act(async () => { assistantStore.setOpen(false); });
   }
@@ -431,7 +452,7 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
         briefing: { window: 20, cursor: { event_id: 1, at: 10 }, has_attention: true, runs: [] },
       });
       case '/api/briefing/seen': return Response.json({ cursor: { event_id: 1, at: 10 }, run_id: null });
-      case '/api/workspace/info': return Response.json({ path: '/repo', generation: 1, workspace_key: 'snapkey' });
+      case '/api/workspace/info?identity=key': return Response.json({ path: '/repo', generation: 1, workspace_key: 'snapkey' });
       default:
         return String(path).startsWith('/api/runs/run-1')
           ? Response.json({ run: { id: 'run-1', status: 'WAITING_HUMAN' }, milestones: [], tasks: [], events: [] })

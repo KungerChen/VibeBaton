@@ -43,6 +43,8 @@ function scriptedChats() {
 const sessionId = 'session-1';
 const workspaceA: WorkspaceIdentity = { path: '/home/test/fixture', generation: 7 };
 const workspaceB: WorkspaceIdentity = { path: '/projects/other', generation: 8 };
+// A Studio older than the keyed read answers it with every detail.
+const detailsA = { ...workspaceA, workspace_key: 'key-a', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true };
 const boundary: BoundaryView = {
   code: 'BOUNDARY_CREDENTIALS', title: 'Credentials are protected', reason: 'Keys are private.',
   alternative: 'Manage them in settings.', entryRoute: { view: 'settings', section: 'providers' },
@@ -955,8 +957,7 @@ describe('Assistant turn attachments and cards', () => {
   test('does not let a workspace read started before a switch overwrite its receipt', async () => {
     const fixture = scriptedChats();
     const { store, confirmCard, fetchWorkspaceInfo } = fixture;
-    const infoA = { ...workspaceA, is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true };
-    let finishRead!: (workspace: typeof infoA) => void;
+    let finishRead!: (workspace: typeof detailsA) => void;
     fetchWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
     confirmCard.mockResolvedValue({ ok: true, data: { status: 'executed', receipt: { ...workspaceB } } });
     await showCards(fixture, { ...card, action: 'switch_workspace' });
@@ -964,7 +965,7 @@ describe('Assistant turn attachments and cards', () => {
     const reading = store.refreshWorkspaceInfo();
     await store.confirmCard(card.cardId);
     await expect(reading).resolves.toEqual(workspaceB);
-    finishRead(infoA);
+    finishRead(detailsA);
     await Promise.resolve();
 
     expect(store.getSnapshot().currentWorkspace).toEqual(workspaceB);
@@ -972,13 +973,12 @@ describe('Assistant turn attachments and cards', () => {
 
   test('verifies a workspace already loaded by the workbench while the read was pending', async () => {
     const { store, fetchWorkspaceInfo } = scriptedChats();
-    const info = { ...workspaceA, is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true };
-    let finishRead!: (workspace: typeof info) => void;
+    let finishRead!: (workspace: typeof detailsA) => void;
     fetchWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
 
     const reading = store.refreshWorkspaceInfo();
     store.noteLoadedWorkspace(workspaceA);
-    finishRead(info);
+    finishRead(detailsA);
 
     await expect(reading).resolves.toEqual(workspaceA);
     expect(store.getSnapshot().currentWorkspace).toEqual(workspaceA);
@@ -986,9 +986,8 @@ describe('Assistant turn attachments and cards', () => {
 
   test.each([true, false])('waits for the newest overlapping read (verified: %s)', async (verified) => {
     const { store, fetchWorkspaceInfo } = scriptedChats();
-    const info = { ...workspaceA, is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true };
-    let finishFirst!: (workspace: typeof info) => void;
-    let finishLatest!: (workspace: typeof info) => void;
+    let finishFirst!: (workspace: typeof detailsA) => void;
+    let finishLatest!: (workspace: typeof detailsA) => void;
     let failLatest!: (error: Error) => void;
     fetchWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishFirst = resolve; }))
       .mockReturnValueOnce(new Promise((resolve, reject) => { finishLatest = resolve; failLatest = reject; }));
@@ -997,12 +996,12 @@ describe('Assistant turn attachments and cards', () => {
     const settled = vi.fn();
     void first.then(settled);
 
-    finishFirst(info);
+    finishFirst(detailsA);
     await Promise.resolve();
     expect(settled).not.toHaveBeenCalled();
     expect(store.getSnapshot().workspaceVerification).toBe('checking');
 
-    if (verified) finishLatest(info);
+    if (verified) finishLatest(detailsA);
     else failLatest(new TypeError('Network down'));
     const result = verified ? workspaceA : null;
     await expect(Promise.all([first, latest])).resolves.toEqual([result, result]);
@@ -1015,12 +1014,14 @@ describe('Assistant turn attachments and cards', () => {
     vi.stubGlobal('window', window);
     const switched = vi.fn();
     window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
-    fetchWorkspaceInfo.mockResolvedValue({ ...workspaceA, is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true });
+    fetchWorkspaceInfo.mockResolvedValue(detailsA);
 
     store.noteLoadedWorkspace(workspaceA);
     await store.refreshWorkspaceInfo();
 
+    expect(fetchWorkspaceInfo).toHaveBeenCalledExactlyOnceWith('key');
     expect(store.getSnapshot().currentWorkspace).toEqual(workspaceA);
+    expect(store.getSnapshot().currentWorkspace?.workspace_key).toBe('key-a');
     expect(switched).not.toHaveBeenCalled();
   });
 

@@ -1474,11 +1474,15 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   );
 
   const liveSnapshotRunId = runIdOf(liveSnapshot);
+  const routeKey = landingRouteKey(route);
+  const linkedRunId = runWorkspace && route?.view === 'run' && (route.workspaceKey || route.workspacePath)
+    ? route.runId : null;
   useEffect(() => {
     if (!shownRunId || !liveSnapshotRunId || liveSnapshotRunId === shownRunId) return;
     if (syncStatus === 'loading' || syncStatus === 'error' || pendingRouteRunRef.current !== null) return;
+    if (linkedRunId === liveSnapshotRunId && handledRouteKey.current !== routeKey) return;
     onSelectRun?.(shownRunId);
-  }, [shownRunId, liveSnapshotRunId, syncStatus, onSelectRun]);
+  }, [shownRunId, liveSnapshotRunId, syncStatus, onSelectRun, linkedRunId, routeKey]);
 
   // Read the handoffs (and with them the run's gate receipts for the dock) again whenever the run, its latest
   // event or its status changes; late answers are dropped. A finished read also covers plain progress after it.
@@ -1587,7 +1591,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     if (runId) onFollowRun(runId);
   }
 
-  const routeKey = landingRouteKey(route);
   useEffect(() => {
     if (!route || route.view === 'lab') {
       handledRouteKey.current = null;
@@ -1611,10 +1614,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       if (toBlueprint) setLookBack({ runId, step: 'brainstorm' });
       if (route.view === 'run' && route.runId !== runId && route.runId !== viewedRunId) {
         pendingRouteRunRef.current = route.runId;
-        setViewedRunId(route.runId);
-        // Landings run after this render, so nothing of the previous run survives into them.
-        setSelection(null);
-        onSelectRun?.(route.runId);
+        viewRun(route.runId);
         return;
       }
       if (viewedRunId && (route.view === 'blueprint' || (route.view === 'run' && route.runId === runId))) {
