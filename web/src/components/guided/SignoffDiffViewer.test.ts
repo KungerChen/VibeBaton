@@ -207,14 +207,9 @@ async function mountDiffViewer(overrides: Partial<HarnessProps> = {}, storage?: 
     await click(lineButton(path, side, line));
     await type(text);
   };
-  const typeAndSave = async (text: string) => {
-    await type(text);
-    await click(button('save'));
-  };
-  const writeAndSave = async (path: string, side: string, line: number, text: string) => {
-    await write(path, side, line, text);
-    await click(button('save'));
-  };
+  const save = () => click(button('save'));
+  const typeAndSave = (text: string) => type(text).then(save);
+  const writeAndSave = (path: string, side: string, line: number, text: string) => write(path, side, line, text).then(save);
   const radio = (name: 'priority' | 'task') => all((el) => el.attributes.role === 'radio')[name === 'priority' ? 0 : 1];
   const rows = (path: string) => inside(section(path), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
   const badges = (path: string) => inside(section(path), (el) => 'data-reason' in el.attributes).map((el) => el.textContent);
@@ -698,6 +693,33 @@ describe('a long file', () => {
     expect(view.rows(LONG).length).toBe(loaded ? 2000 : 128 + 128 + 80);
     await view.finish();
     expect([view.rows(LONG).length, scrolled.length]).toEqual([2000, 5]);
+  });
+
+  test('reveal a suffix across changed spans again, then return to the line number', async () => {
+    const hunks = long(500);
+    const prefix = 'İ汉\t'.repeat(40);
+    for (const line of hunks[0].lines) line.text = prefix + line.text;
+    const view = await openLong(hunks);
+    const box = Object.assign(view.section(LONG).querySelectorAll('.signoff-diff__scroll')[0], { clientWidth: 200, clientLeft: 1, scrollLeft: 0 });
+    const range = { setStart: vi.fn(), setEnd: vi.fn(), getBoundingClientRect: () => ({ left: 901 - box.scrollLeft, width: 100 }) };
+    Object.assign(view.container.ownerDocument, { createRange: () => range });
+    await view.find('(AFTER, 499');
+    expect(range.setStart).not.toHaveBeenCalled();
+    for (const key of ['Enter', 'find-next']) {
+      box.scrollLeft = 0;
+      if (key === 'Enter') await view.press(key);
+      else await view.click(view.button(key));
+      expect(box.scrollLeft).toBeGreaterThanOrEqual(700);
+      expect(box.scrollLeft).toBeLessThanOrEqual(800);
+    }
+    expect(range.setStart).toHaveBeenCalledWith(expect.objectContaining({ textContent: prefix + 'call(' }), prefix.length + 4);
+    expect(range.setEnd).toHaveBeenCalledWith(expect.objectContaining({ textContent: ', 499)' }), 5);
+    box.clientWidth = 60;
+    await view.click(view.button('find-previous'));
+    expect(box.scrollLeft).toBe(800);
+    await view.find(':500');
+    await view.press('Enter');
+    expect(box.scrollLeft).toBe(0);
   });
 
   test('a search reads the code as written, on every kind of line and in this file alone; :number is a line after the change', async () => {
