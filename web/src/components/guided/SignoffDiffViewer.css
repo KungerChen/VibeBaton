@@ -22,7 +22,6 @@
 .signoff-diff__line-button,
 .signoff-diff__note-link {
   border-radius: var(--radius-sm);
-  cursor: pointer;
 }
 
 .signoff-diff__count {
@@ -57,13 +56,6 @@
   font-weight: var(--fw-medium);
 }
 
-.signoff-diff__path {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-family: var(--font-mono);
-  font-size: var(--fs-meta);
-}
-
 .signoff-diff__file-actions {
   display: flex;
   flex-wrap: wrap;
@@ -78,12 +70,6 @@
 
 .signoff-diff__notice {
   line-height: 1.5;
-}
-
-.signoff-diff__scroll {
-  overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
 }
 
 /* A long file: tables one after another, laid out only near the screen. The strut gives the longest line its
@@ -111,63 +97,14 @@
   min-height: calc(var(--rows) * 1.5em);
 }
 
-.signoff-diff__table {
-  width: 100%;
-  font-size: var(--fs-meta);
-  line-height: 1.5;
-}
-
-.signoff-diff__num,
-.signoff-diff__code {
-  font-family: var(--font-mono);
-}
-
-.signoff-diff__num {
-  width: 1%;
-  min-width: 2.5rem;
-  padding: 0 0.5rem;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  vertical-align: top;
-  white-space: nowrap;
-  user-select: none;
-}
-
 .signoff-diff__line-button:hover:not(:disabled),
 .signoff-diff__note-link:hover {
   color: var(--text-strong);
   text-decoration: underline;
 }
 
-.signoff-diff__line-button:disabled {
-  cursor: not-allowed;
-}
-
-.signoff-diff__code {
-  padding: 0 0.5rem;
-  color: var(--text-strong);
-  white-space: pre;
-}
-
 .signoff-diff__blocks .signoff-diff__num {
   width: calc(var(--digits) * 1ch + 1.5rem);
-}
-
-.signoff-diff__sign {
-  display: inline-block;
-  width: 1ch;
-  margin-right: 0.5rem;
-  color: var(--muted-foreground);
-  user-select: none;
-}
-
-.signoff-diff__line[data-line-type='add'] {
-  background: var(--accent-soft);
-}
-
-.signoff-diff__line[data-line-type='del'] {
-  background: var(--status-failed-soft);
 }
 
 /* 行内真正改动的片段。新增行的底色是中性的，片段沿用同一色系加深。 */
@@ -188,26 +125,12 @@
   box-shadow: inset 2px 0 0 var(--ring);
 }
 
-.signoff-diff__note-row > td {
-  padding: 0.5rem;
-  border-block: 1px solid var(--border);
-  background: var(--panel-subtle);
-}
-
 .signoff-diff__annotation,
 .signoff-diff__editor {
   position: sticky;
   left: 0.5rem;
   display: grid;
   gap: 0.25rem;
-  max-width: 40rem;
-}
-
-.signoff-diff__annotation-text,
-.signoff-diff__note-text {
-  color: var(--text-strong);
-  font-size: var(--fs-body);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  max-width: min(40rem, 100cqi - 1rem);
+  grid-template-columns: minmax(0, 1fr);
 }
