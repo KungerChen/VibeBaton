@@ -167,8 +167,7 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
                 source = fixture(10, 2.5, 1.25)
                 self.config_path.write_bytes(source.encode("utf-8"))
 
-                status, _, body = self.put_limits()
-                self.assertEqual(status, 200)
+                body = self._ok(self.put_limits())
                 self.assert_limits(body["limits"])
 
                 updated_bytes = self.config_path.read_bytes()
@@ -190,8 +189,7 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         source = b"# existing config\r\n[daemon]\r\npoll_interval_sec = 0.5 # keep this"
         self.config_path.write_bytes(source)
 
-        status, _, body = self.put_limits()
-        self.assertEqual(status, 200)
+        body = self._ok(self.put_limits())
         self.assert_limits(body["limits"])
         written = self.config_path.read_bytes()
         self.assertTrue(written.startswith(source + b"\r\n\r\n[limits]\r\n"))
@@ -201,35 +199,21 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
     def test_put_config_limits_validation_rejections_leave_file_unchanged(self) -> None:
         original = self.config_path.read_bytes()
 
-        bad_payloads: list[tuple[dict[str, Any], str]] = [
-            # Missing required keys
-            ({}, "limits.max_invocations"),
-            ({"max_model_minutes": 1, "max_reported_cost_usd": 1}, "limits.max_invocations"),
-            ({"max_invocations": 1, "max_reported_cost_usd": 1}, "limits.max_model_minutes"),
-            ({"max_invocations": 1, "max_model_minutes": 1}, "limits.max_reported_cost_usd"),
-            # Unknown key
-            (
-                {"max_invocations": 1, "max_model_minutes": 1, "max_reported_cost_usd": 1, "max_tokens": 100},
-                "limits.max_tokens",
-            ),
-            # Invalid max_invocations values
-            ({"max_invocations": True, "max_model_minutes": 0, "max_reported_cost_usd": 0}, "limits.max_invocations"),
-            ({"max_invocations": "5", "max_model_minutes": 0, "max_reported_cost_usd": 0}, "limits.max_invocations"),
-            ({"max_invocations": None, "max_model_minutes": 0, "max_reported_cost_usd": 0}, "limits.max_invocations"),
-            ({"max_invocations": -1, "max_model_minutes": 0, "max_reported_cost_usd": 0}, "limits.max_invocations"),
-            ({"max_invocations": 1.5, "max_model_minutes": 0, "max_reported_cost_usd": 0}, "limits.max_invocations"),
-            ({"max_invocations": 50.0, "max_model_minutes": 0, "max_reported_cost_usd": 0}, "limits.max_invocations"),
-            # Invalid max_model_minutes values
-            ({"max_invocations": 0, "max_model_minutes": True, "max_reported_cost_usd": 0}, "limits.max_model_minutes"),
-            ({"max_invocations": 0, "max_model_minutes": "5", "max_reported_cost_usd": 0}, "limits.max_model_minutes"),
-            ({"max_invocations": 0, "max_model_minutes": None, "max_reported_cost_usd": 0}, "limits.max_model_minutes"),
-            ({"max_invocations": 0, "max_model_minutes": -0.5, "max_reported_cost_usd": 0}, "limits.max_model_minutes"),
-            # Invalid max_reported_cost_usd values
-            ({"max_invocations": 0, "max_model_minutes": 0, "max_reported_cost_usd": True}, "limits.max_reported_cost_usd"),
-            ({"max_invocations": 0, "max_model_minutes": 0, "max_reported_cost_usd": "5"}, "limits.max_reported_cost_usd"),
-            ({"max_invocations": 0, "max_model_minutes": 0, "max_reported_cost_usd": None}, "limits.max_reported_cost_usd"),
-            ({"max_invocations": 0, "max_model_minutes": 0, "max_reported_cost_usd": -0.5}, "limits.max_reported_cost_usd"),
-        ]
+        valid = {"max_invocations": 1, "max_model_minutes": 1, "max_reported_cost_usd": 1}
+        bad_payloads: list[tuple[dict[str, Any], str]] = [({}, "limits.max_invocations")]
+        for missing in valid:
+            partial = {key: value for key, value in valid.items() if key != missing}
+            bad_payloads.append((partial, f"limits.{missing}"))
+        bad_payloads.append(({**valid, "max_tokens": 100}, "limits.max_tokens"))
+
+        zeros = dict.fromkeys(valid, 0)
+        for field, invalid_values in (
+            ("max_invocations", (True, "5", None, -1, 1.5, 50.0)),
+            ("max_model_minutes", (True, "5", None, -0.5)),
+            ("max_reported_cost_usd", (True, "5", None, -0.5)),
+        ):
+            for value in invalid_values:
+                bad_payloads.append(({**zeros, field: value}, f"limits.{field}"))
 
         for payload, expected_key in bad_payloads:
             with self.subTest(payload=payload, expected_key=expected_key):
@@ -277,9 +261,7 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         other_config = other / ".baton" / "baton.toml"
         other_config.parent.mkdir(parents=True)
         shutil.copy2(self.example_path, other_config)
-        status, _, roles = self.get("/api/config/roles")
-        self.assertEqual(status, 200)
-        workspace = roles["workspace"]
+        workspace = self._ok(self.get("/api/config/roles"))["workspace"]
         self.assertEqual(workspace["path"], str(self.repo))
         before_a, before_b = self.config_path.read_bytes(), other_config.read_bytes()
 
@@ -292,9 +274,9 @@ class TestLimitsConfigApi(_LimitsApiTestCase):
         self.assertEqual(self.config_path.read_bytes(), before_a)
         self.assertEqual(other_config.read_bytes(), before_b)
 
-        status, _, current = self.get("/api/config/roles")
+        current = self._ok(self.get("/api/config/roles"))["workspace"]
         status, _, result = self.send_json(
-            "/api/config/limits", {"max_invocations": 47, "expected_workspace": current["workspace"]}, method="PATCH")
+            "/api/config/limits", {"max_invocations": 47, "expected_workspace": current}, method="PATCH")
         self.assertEqual(status, 200, result)
         self.assertEqual(result["limits"]["max_invocations"], 47)
         self.assertEqual(self.config_path.read_bytes(), before_a)
@@ -317,43 +299,36 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
         store.update_run_status(run_id, RunStatus.RUNNING)
         limits = {"max_invocations": 50, "max_model_minutes": 10.0, "max_reported_cost_usd": 5.0}
         store.log_event(run_id, "limits_in_force", message="Run limits in force", payload=limits)
-        store.log_event(
-            run_id,
-            "role_invoked",
-            actor="critical_executor:gpt-6.2-sol",
-            task_id="T1",
-            message="Invoking critical_executor (codex_sub/gpt-6.2-sol)",
-            payload={"role": "critical_executor", "provider": "codex_sub", "model": "gpt-6.2-sol"},
-        )
-        store.log_event(
-            run_id,
-            "role_completed",
-            actor="critical_executor:gpt-6.2-sol",
-            task_id="T1",
-            message="Completed critical_executor (codex_sub/gpt-6.2-sol)",
-            payload={
-                "role": "critical_executor",
-                "provider": "codex_sub",
-                "model": "gpt-6.2-sol",
-                "duration_sec": 90.0,
-                "cost_usd": 1.25,
-            },
-        )
+        role = {"role": "critical_executor", "provider": "codex_sub", "model": "gpt-6.2-sol"}
+        for kind, action, metrics in (
+            ("role_invoked", "Invoking", {}),
+            ("role_completed", "Completed", {"duration_sec": 90.0, "cost_usd": 1.25}),
+        ):
+            store.log_event(
+                run_id,
+                kind,
+                actor="critical_executor:gpt-6.2-sol",
+                task_id="T1",
+                message=f"{action} critical_executor (codex_sub/gpt-6.2-sol)",
+                payload={**role, **metrics},
+            )
 
-        for path in (f"/api/runs/{run_id}", "/api/runs/latest"):
+        def check_snapshot(path, status, decisions):
+            snapshot = self._ok(self.get(path))
+            self.assertEqual(set(snapshot), snapshot_keys)
+            self.assertEqual(snapshot["run"]["status"], status)
+            self.assertEqual(snapshot["approval_policy"], approval_policy)
+            self.assertEqual(snapshot["open_decisions"], decisions)
+            limit_state = snapshot["telemetry"]["limit_state"]
+            self.assertEqual(limit_state, compute_run_limit_state(snapshot["events"]))
+            return limit_state
+
+        paths = (f"/api/runs/{run_id}", "/api/runs/latest")
+        for path in paths:
             with self.subTest(stage="running", path=path):
-                get_status, _, snapshot = self.get(path)
-                self.assertEqual(get_status, 200)
-                self.assertEqual(set(snapshot), snapshot_keys)
-                self.assertEqual(snapshot["run"]["status"], RunStatus.RUNNING)
-                self.assertEqual(snapshot["approval_policy"], approval_policy)
-                self.assertEqual(snapshot["open_decisions"], [])
-                self.assertEqual(
-                    snapshot["telemetry"]["limit_state"],
-                    compute_run_limit_state(snapshot["events"]),
-                )
-                self.assertEqual(snapshot["telemetry"]["limit_state"]["limits"], limits)
-                self.assertIsNone(snapshot["telemetry"]["limit_state"]["limit_pause"])
+                state = check_snapshot(path, RunStatus.RUNNING, [])
+                self.assertEqual(state["limits"], limits)
+                self.assertIsNone(state["limit_pause"])
 
         store.log_event(
             run_id,
@@ -374,21 +349,15 @@ class TestLimitsRunSnapshotApi(_LimitsApiTestCase):
         )
         decision_id = store.open_decision(run_id, "general", None, None, None, prompt="Review required")
 
-        for path in (f"/api/runs/{run_id}", "/api/runs/latest"):
+        decisions = [{
+            "decision_id": decision_id, "decision_kind": "general",
+            "task_id": None, "milestone_id": None, "candidate_sha": None, "prompt": "Review required",
+        }]
+        for path in paths:
             with self.subTest(stage="paused", path=path):
-                get_status, _, snapshot = self.get(path)
-                self.assertEqual(get_status, 200)
-                self.assertEqual(set(snapshot), snapshot_keys)
-                self.assertEqual(snapshot["run"]["status"], RunStatus.PAUSED)
-                self.assertEqual(snapshot["approval_policy"], approval_policy)
-                self.assertEqual(snapshot["open_decisions"], [{
-                    "decision_id": decision_id, "decision_kind": "general",
-                    "task_id": None, "milestone_id": None, "candidate_sha": None, "prompt": "Review required",
-                }])
-                expected_limit_state = compute_run_limit_state(snapshot["events"])
-                self.assertEqual(snapshot["telemetry"]["limit_state"], expected_limit_state)
-                self.assertIsNotNone(snapshot["telemetry"]["limit_state"]["limit_pause"])
-                self.assertEqual(snapshot["telemetry"]["limit_state"]["limit_pause"]["limit"], "max_invocations")
+                state = check_snapshot(path, RunStatus.PAUSED, decisions)
+                self.assertIsNotNone(state["limit_pause"])
+                self.assertEqual(state["limit_pause"]["limit"], "max_invocations")
 
     def test_put_config_limits_enforces_expected_workspace(self) -> None:
         limits_payload = {
