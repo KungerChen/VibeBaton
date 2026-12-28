@@ -1272,12 +1272,9 @@ def _get_run_artifact(context: ToolContext, arguments: Mapping[str, object]) -> 
             **evidence.derive_evidence(rfc_text, events, run_dir=run_dir),
         })
     if kind == "handoffs":
-        return ToolResult(ok=True, data={
-            "run_id": run_id,
-            "kind": kind,
-            "handoffs": evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id)),
-            "receipts": evidence.gate_receipts(events),
-        })
+        receipts = evidence.gate_receipts(events)
+        handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id), receipts=receipts)
+        return ToolResult(ok=True, data={"run_id": run_id, "kind": kind, "handoffs": handoffs, "receipts": receipts})
     if kind == "relay_timeline":
         return ToolResult(ok=True, data={
             "run_id": run_id,

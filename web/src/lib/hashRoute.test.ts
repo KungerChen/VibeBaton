@@ -226,7 +226,6 @@ describe('useHashRoute', () => {
   test('reads initial hash, reacts to hashchange, and supports push vs replace navigation', async () => {
     let currentHash = '#/run/run-20261129-abc123/build';
     let pushCount = 0;
-    const hashchangeListeners = new Set<() => void>();
 
     const locationStub = {
       get hash() {
@@ -238,37 +237,23 @@ describe('useHashRoute', () => {
         pushCount += 1;
       },
     };
-    const replaceState = vi.fn((_data: unknown, _unused: string, url?: string | URL | null) => {
-      if (typeof url === 'string' && url.startsWith('#')) {
-        currentHash = url;
-      }
-    });
-    const windowStub = {
-      location: locationStub,
-      history: { replaceState },
-      addEventListener: vi.fn((type: string, cb: () => void) => {
-        if (type === 'hashchange') hashchangeListeners.add(cb);
-      }),
-      removeEventListener: vi.fn((type: string, cb: () => void) => {
-        if (type === 'hashchange') hashchangeListeners.delete(cb);
-      }),
-    };
-
+    const replaceState = vi.fn((_data: unknown, _unused: string, hash: string) => { currentHash = hash; });
+    const windowStub = { location: locationStub, history: { replaceState } };
     let snapshot!: ReturnType<typeof useHashRoute>;
     function Harness() {
       snapshot = useHashRoute();
       return createElement('div', null, snapshot.route.view);
     }
 
-    const { unmount } = await mount(createElement(Harness), { setup: ({ win }) => { Object.assign(win, windowStub); } });
+    const { unmount, win } = await mount(createElement(Harness), { setup: ({ win }) => { Object.assign(win, windowStub); } });
+    const removed = vi.spyOn(win, 'removeEventListener');
+    const sync = () => act(async () => { win.dispatchEvent(new Event('hashchange')); });
     try {
       expect(snapshot?.route).toEqual({ view: 'run', runId: 'run-20261129-abc123', stage: 'build' });
 
       // Simulate browser Back/Forward changing location.hash and firing hashchange.
       currentHash = '#/run/run-20261129-abc123/signoff';
-      await act(async () => {
-        for (const listener of hashchangeListeners) listener();
-      });
+      await sync();
       expect(snapshot?.route).toEqual({ view: 'run', runId: 'run-20261129-abc123', stage: 'signoff' });
 
       // Push navigation assigns window.location.hash.
@@ -292,14 +277,14 @@ describe('useHashRoute', () => {
       expect(snapshot?.route).toEqual({ view: 'blueprint' });
       for (const hash of ['#/settings', '#/settings/', '#/settings/unknown']) {
         currentHash = hash;
-        await act(async () => { for (const listener of hashchangeListeners) listener(); });
+        await sync();
         expect(snapshot.route).toEqual({ view: 'settings', section: 'preferences' });
         expect(currentHash).toBe('#/settings/preferences');
         expect(pushCount).toBe(pushesBeforeReplace);
       }
     } finally {
       unmount();
-      expect(windowStub.removeEventListener).toHaveBeenCalled();
+      expect(removed).toHaveBeenCalledWith('hashchange', expect.any(Function));
     }
   });
 });

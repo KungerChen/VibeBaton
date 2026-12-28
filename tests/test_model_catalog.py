@@ -11,10 +11,18 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 from vibebaton import model_catalog
+
+
+def _assert_recommendations(test: unittest.TestCase, cases, **options) -> None:
+    for role, ready, provider, model, effort in cases:
+        with test.subTest(role=role, ready=ready):
+            actual = model_catalog.recommend_role_assignment(role, ready, **options)
+            test.assertEqual(actual, {"provider": provider, "model": model, "effort": effort})
 
 
 class ModelCatalogTests(unittest.TestCase):
@@ -23,107 +31,61 @@ class ModelCatalogTests(unittest.TestCase):
     # Gemini CLI does not offer the Gemini 4 line and takes no effort at all.
     def test_tiered_recommendations_on_full_host(self) -> None:
         all_providers = ["agy_sub", "gemini_sub", "claude_sub", "codex_sub", "dsh_opencode"]
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", all_providers),
-            {"provider": "agy_sub", "model": "gemini-4-carbon", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_sub", "claude_sub", "codex_sub"]),
-            {"provider": "claude_sub", "model": "claude-fable-5-2", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("tactical_planner", all_providers),
-            {"provider": "claude_sub", "model": "claude-opus-5-5", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("critical_executor", all_providers),
-            {"provider": "codex_sub", "model": "gpt-6.2-sol", "effort": "high"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", all_providers),
-            {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash", "effort": "max"},
-        )
+        _assert_recommendations(self, [
+            ("brainstorm_and_final_gate", all_providers, "agy_sub", "gemini-4-carbon", "medium"),
+            ("brainstorm_and_final_gate", ["gemini_sub", "claude_sub", "codex_sub"],
+             "claude_sub", "claude-fable-5-2", "medium"),
+            ("tactical_planner", all_providers, "claude_sub", "claude-opus-5-5", "medium"),
+            ("critical_executor", all_providers, "codex_sub", "gpt-6.2-sol", "high"),
+            ("bulk_worker", all_providers, "dsh_opencode", "deepseek-v4.1-flash", "max"),
+        ])
 
     def test_tiered_fallback_ranks_when_primary_absent(self) -> None:
-        # L0: Gemini absent -> Fable 5.2 (Claude), Gemini & Claude absent -> GPT-6.2 Astra XHigh
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["claude_sub", "codex_sub"]),
-            {"provider": "claude_sub", "model": "claude-fable-5-2", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["codex_sub"]),
-            {"provider": "codex_sub", "model": "gpt-6.2-astra", "effort": "high"},
-        )
-        # L1: Claude absent -> Gemini 4N Medium
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("tactical_planner", ["gemini_sub", "codex_sub"]),
-            {"provider": "codex_sub", "model": "gpt-6.2-sol", "effort": "high"},
-        )
-        # L2: Codex absent -> Sonnet 5.5 Max, Codex & Claude absent -> Gemini 4H Max
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("critical_executor", ["claude_sub", "gemini_sub"]),
-            {"provider": "claude_sub", "model": "claude-sonnet-5-5", "effort": "high"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("critical_executor", ["gemini_sub"]),
-            {"provider": "gemini_sub", "model": "gemini-2.5-pro", "effort": ""},
-        )
-        # L3: DSH absent -> Haiku 5.5 Max -> GPT-6.1 Terra Max
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["claude_sub", "codex_sub"]),
-            {"provider": "claude_sub", "model": "claude-haiku-5-5", "effort": "high"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["codex_sub"]),
-            {"provider": "codex_sub", "model": "gpt-6.1-terra", "effort": "high"},
-        )
+        _assert_recommendations(self, [
+            ("brainstorm_and_final_gate", ["claude_sub", "codex_sub"], "claude_sub", "claude-fable-5-2", "medium"),
+            ("brainstorm_and_final_gate", ["codex_sub"], "codex_sub", "gpt-6.2-astra", "high"),
+            ("tactical_planner", ["gemini_sub", "codex_sub"], "codex_sub", "gpt-6.2-sol", "high"),
+            ("critical_executor", ["claude_sub", "gemini_sub"], "claude_sub", "claude-sonnet-5-5", "high"),
+            ("critical_executor", ["gemini_sub"], "gemini_sub", "gemini-2.5-pro", ""),
+            ("bulk_worker", ["claude_sub", "codex_sub"], "claude_sub", "claude-haiku-5-5", "high"),
+            ("bulk_worker", ["codex_sub"], "codex_sub", "gpt-6.1-terra", "high"),
+        ])
 
     def test_sync_merges_remote_models_while_preserving_all_bundled_legacy_models(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cache_path = Path(tmp) / "model_catalog_cache.json"
-            clock = [1_795_564_800.0]  # 2026-11-25; the feed retirement date below is in the past
+            now = NOW_2026_11_25
+            feed = {
+                "gpt-6.3-nova": {"litellm_provider": "openai", "mode": "chat"},
+                "text-embedding-3-large": {"litellm_provider": "openai", "mode": "embedding"},
+                "deprecated-gpt-3": {"litellm_provider": "openai", "deprecation_date": "2025-01-01"},
+            }
+            first = _sync(cache_path, feed, now)
+            self.assertTrue(first["ok"])
+            self.assertTrue(first["fetched"])
+            self.assertEqual(first["added_count"], 1)
+            ids = {m["id"] for m in first["catalog"]["models"]}
+            # Bundled latest + legacy models are all preserved alongside synced models.
+            self.assertIn("gpt-6.3-nova", ids)
+            self.assertIn("gemini-4-carbon", ids)
+            self.assertIn("claude-opus-4-6", ids)
+            # The feed carries OpenAI rows but no gpt-4o row at all, so the bundled entry is treated as gone.
+            self.assertNotIn("gpt-4o", ids)
+            self.assertIn("deepseek-flash", ids)
+            self.assertNotIn("text-embedding-3-large", ids)
+            self.assertNotIn("deprecated-gpt-3", ids)
 
-            def fake_fetch(_url: str, _timeout: float) -> dict[str, object]:
-                return {
-                    "gpt-6.3-nova": {"litellm_provider": "openai", "mode": "chat"},
-                    "text-embedding-3-large": {"litellm_provider": "openai", "mode": "embedding"},
-                    "deprecated-gpt-3": {"litellm_provider": "openai", "deprecation_date": "2025-01-01"},
-                }
+            # Within 24 hours, non-forced sync skips remote fetch.
+            now += 3600.0
+            fresh = _sync(cache_path, feed, now)
+            self.assertFalse(fresh["fetched"])
+            self.assertTrue(fresh["skipped_fresh"])
 
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("VIBEBATON_DISABLE_MODEL_SYNC", None)
-                first = model_catalog.sync_model_catalog(
-                    cache_path=cache_path, fetcher=fake_fetch, now_fn=lambda: clock[0],
-                )
-                self.assertTrue(first["ok"])
-                self.assertTrue(first["fetched"])
-                self.assertEqual(first["added_count"], 1)
-                ids = {m["id"] for m in first["catalog"]["models"]}
-                # Bundled latest + legacy models are all preserved alongside synced models.
-                self.assertIn("gpt-6.3-nova", ids)
-                self.assertIn("gemini-4-carbon", ids)
-                self.assertIn("claude-opus-4-6", ids)
-                # The feed carries OpenAI rows but no gpt-4o row at all, so the bundled entry is treated as gone.
-                self.assertNotIn("gpt-4o", ids)
-                self.assertIn("deepseek-flash", ids)
-                self.assertNotIn("text-embedding-3-large", ids)
-                self.assertNotIn("deprecated-gpt-3", ids)
-
-                # Within 24 hours, non-forced sync skips remote fetch.
-                clock[0] += 3600.0
-                fresh = model_catalog.sync_model_catalog(
-                    cache_path=cache_path, fetcher=fake_fetch, now_fn=lambda: clock[0],
-                )
-                self.assertFalse(fresh["fetched"])
-                self.assertTrue(fresh["skipped_fresh"])
-
-                # Past 24 hours (or force=True), refreshes again.
-                clock[0] += model_catalog.DAILY_SYNC_INTERVAL_SEC + 1.0
-                daily = model_catalog.sync_model_catalog(
-                    cache_path=cache_path, fetcher=fake_fetch, now_fn=lambda: clock[0],
-                )
-                self.assertTrue(daily["fetched"])
-                self.assertFalse(daily["skipped_fresh"])
+            # Past 24 hours (or force=True), refreshes again.
+            now += model_catalog.DAILY_SYNC_INTERVAL_SEC + 1.0
+            daily = _sync(cache_path, feed, now)
+            self.assertTrue(daily["fetched"])
+            self.assertFalse(daily["skipped_fresh"])
 
 
 DAY = 86_400.0
@@ -138,6 +100,15 @@ def _sync(cache_path: Path, feed: dict[str, object], now: float = NOW_2026_11_25
             cache_path=cache_path, fetcher=lambda _u, _t: feed, now_fn=lambda: now, **kwargs,
         )
 
+
+
+def _chat_feed(provider: str, *ids: str) -> dict[str, object]:
+    return {model: {"litellm_provider": provider, "mode": "chat"} for model in ids}
+
+
+def _synced_models(feed, **kwargs):
+    with tempfile.TemporaryDirectory() as tmp:
+        return _sync(Path(tmp) / "c.json", feed, **kwargs)["catalog"]["models"]
 
 
 class CatalogSnapshotTests(unittest.TestCase):
@@ -200,10 +171,8 @@ class BundledIdTests(unittest.TestCase):
         self.assertEqual(api_only, {"gpt-5-codex", "gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4o", "o3", "o4-mini"})
 
     def test_synced_feed_does_not_duplicate_bundled_claude_models(self) -> None:
-        feed = {"claude-opus-5-5": {"litellm_provider": "anthropic", "mode": "chat"},
-                "claude-opus-6": {"litellm_provider": "anthropic", "mode": "chat"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            models = _sync(Path(tmp) / "c.json", feed)["catalog"]["models"]
+        feed = _chat_feed("anthropic", "claude-opus-5-5", "claude-opus-6")
+        models = _synced_models(feed)
         self.assertEqual([m["id"] for m in models].count("claude-opus-5-5"), 1)
         self.assertEqual(next(m for m in models if m["id"] == "claude-opus-5-5")["status"], "latest")
 
@@ -216,9 +185,7 @@ class RetirementTests(unittest.TestCase):
             "gpt-7.2-today": {"litellm_provider": "openai", "mode": "chat", "deprecation_date": "2026-11-25"},
             "gpt-7.3-garbled": {"litellm_provider": "openai", "mode": "chat", "deprecation_date": "soon"},
         }
-        with tempfile.TemporaryDirectory() as tmp:
-            result = _sync(Path(tmp) / "c.json", feed)
-        ids = {m["id"] for m in result["catalog"]["models"]}
+        ids = {m["id"] for m in _synced_models(feed)}
         self.assertIn("gpt-7.1-future", ids)
         self.assertIn("gpt-7.3-garbled", ids)
         self.assertNotIn("gpt-7.0-past", ids)
@@ -248,9 +215,7 @@ class RetirementTests(unittest.TestCase):
             "gemini/gemini-4-argon": {"litellm_provider": "gemini", "mode": "chat"},
             "gemini/gemini-2.5-flash": {"litellm_provider": "gemini", "mode": "chat", "deprecation_date": "2026-11-01"},
         }
-        with tempfile.TemporaryDirectory() as tmp:
-            result = _sync(Path(tmp) / "c.json", feed)
-        ids = {m["id"] for m in result["catalog"]["models"]}
+        ids = {m["id"] for m in _synced_models(feed)}
         self.assertIn("gemini-2.5-pro", ids)
         self.assertIn("gemini-4-argon", ids)
         self.assertNotIn("gemini-2.5-flash", ids)
@@ -272,39 +237,25 @@ class RetirementTests(unittest.TestCase):
 
 class NoiseAndLabelTests(unittest.TestCase):
     FEED = {
-        "gpt-7.1": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-7.1-2026-09-01": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-7.0-mini": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-7.3-2026-10-01": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-sol-latest": {"litellm_provider": "openai", "mode": "chat"},
-        "chat-latest": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-7.1-healthcare": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-7.1-astra-law": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-7-cyber": {"litellm_provider": "openai", "mode": "chat"},
-        "gpt-4o-search-preview": {"litellm_provider": "openai", "mode": "chat"},
-        "claude-opus-6-1": {"litellm_provider": "anthropic", "mode": "chat"},
-        "claude-opus-6-1-20261001": {"litellm_provider": "anthropic", "mode": "chat"},
-        "claude-sonnet-6": {"litellm_provider": "anthropic", "mode": "chat"},
-        "claude-opus-latest": {"litellm_provider": "anthropic", "mode": "chat"},
-        "gemini/gemini-5-pro-preview": {"litellm_provider": "gemini", "mode": "chat"},
-        "gemini/gemini-5-pro-preview-customtools": {"litellm_provider": "gemini", "mode": "chat"},
-        "gemini/gemini-robotics-er-2-preview": {"litellm_provider": "gemini", "mode": "chat"},
-        "gemini/gemini-5-computer-use-preview": {"litellm_provider": "gemini", "mode": "chat"},
-        "gemini/gemini-exp-1206": {"litellm_provider": "gemini", "mode": "chat"},
-        "gemini/gemini-flash-latest": {"litellm_provider": "gemini", "mode": "chat"},
-        "deepseek-v5-flash": {"litellm_provider": "deepseek", "mode": "chat"},
-        "deepseek-v5-flash-vision-exp": {"litellm_provider": "deepseek", "mode": "chat"},
-        "o5-mini": {"litellm_provider": "openai", "mode": "chat"},
-        "ft:gpt-4o-2024-08-06": {"litellm_provider": "openai", "mode": "chat"},
-        "gemini/gemma-4-31b-it": {"litellm_provider": "gemini", "mode": "chat"},
-        "gemini/gemini-gemma-2-9b-it": {"litellm_provider": "gemini", "mode": "chat"},
-        "gemini/lyria-3.5": {"litellm_provider": "gemini", "mode": "chat"},
+        **_chat_feed("openai",
+               "gpt-7.1", "gpt-7.1-2026-09-01", "gpt-7.0-mini", "gpt-7.3-2026-10-01",
+               "gpt-sol-latest", "chat-latest", "gpt-7.1-healthcare", "gpt-7.1-astra-law",
+               "gpt-7-cyber", "gpt-4o-search-preview"),
+        **_chat_feed("anthropic",
+               "claude-opus-6-1", "claude-opus-6-1-20261001", "claude-sonnet-6",
+               "claude-opus-latest"),
+        **_chat_feed("gemini",
+               "gemini/gemini-5-pro-preview", "gemini/gemini-5-pro-preview-customtools",
+               "gemini/gemini-robotics-er-2-preview", "gemini/gemini-5-computer-use-preview",
+               "gemini/gemini-exp-1206", "gemini/gemini-flash-latest"),
+        **_chat_feed("deepseek", "deepseek-v5-flash", "deepseek-v5-flash-vision-exp"),
+        **_chat_feed("openai", "o5-mini", "ft:gpt-4o-2024-08-06"),
+        **_chat_feed("gemini",
+               "gemini/gemma-4-31b-it", "gemini/gemini-gemma-2-9b-it", "gemini/lyria-3.5"),
     }
 
     def _synced(self) -> dict[str, dict[str, object]]:
-        with tempfile.TemporaryDirectory() as tmp:
-            result = _sync(Path(tmp) / "c.json", self.FEED)
-        return {m["id"]: m for m in result["catalog"]["models"] if m["status"] == "synced"}
+        return {m["id"]: m for m in _synced_models(self.FEED) if m["status"] == "synced"}
 
     def test_aliases_snapshots_and_vertical_variants_are_filtered(self) -> None:
         self.assertEqual(
@@ -332,10 +283,8 @@ class NoiseAndLabelTests(unittest.TestCase):
 
     def test_ranks_follow_version_within_family_together_with_bundled(self) -> None:
         synced = self._synced()
-        with tempfile.TemporaryDirectory() as tmp:
-            feed = {**self.FEED, "claude-fable-5-2": {"litellm_provider": "anthropic", "mode": "chat"},
-                    "gemini/gemini-4-carbon": {"litellm_provider": "gemini", "mode": "chat"}}
-            models = {m["id"]: m for m in _sync(Path(tmp) / "c.json", feed)["catalog"]["models"]}
+        feed = {**self.FEED, **_chat_feed("anthropic", "claude-fable-5-2"), **_chat_feed("gemini", "gemini/gemini-4-carbon")}
+        models = {m["id"]: m for m in _synced_models(feed)}
         # Newer synced versions rank ahead of older bundled ones instead of always trailing them.
         self.assertLess(models["claude-opus-6-1"]["rank"], models["claude-fable-5-2"]["rank"])
         self.assertLess(models["gemini-5-pro-preview"]["rank"], models["gemini-4-carbon"]["rank"])
@@ -523,9 +472,8 @@ class CliReportedModelTests(unittest.TestCase):
         self.assertEqual({m["id"]: m["provider_efforts"] for m in model_catalog.BUNDLED_MODELS}, bundled_before)
 
     def test_missing_cli_list_falls_back_to_feed_mapping(self) -> None:
-        feed = {"gpt-7.1": {"litellm_provider": "openai", "mode": "chat"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            models = _sync(Path(tmp) / "c.json", feed, cli_probe=lambda: {})["catalog"]["models"]
+        feed = _chat_feed("openai", "gpt-7.1")
+        models = _synced_models(feed, cli_probe=lambda: {})
         # Gemini CLI never listed the Gemini 4 line; its feed-mapped older models remain.
         self.assertIn("gemini-2.5-pro", _providers(models, "gemini_sub"))
         self.assertNotIn("gemini-4-carbon", _providers(models, "gemini_sub"))
@@ -578,20 +526,85 @@ class CliReportedModelTests(unittest.TestCase):
         self.assertEqual(model_catalog.parse_agy_model_list(""), [])
 
     def test_sync_with_real_agy_effort_slugs_recommends_carbon_medium(self) -> None:
-        feed = {"gemini/gemini-4-carbon": {"litellm_provider": "gemini", "mode": "chat"}}
+        feed = _chat_feed("gemini", "gemini/gemini-4-carbon")
         cli_models = model_catalog.parse_agy_models(
             "gemini-4-carbon-low\tGemini 4 Carbon (Low)\n"
             "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)\n"
             "gemini-4-carbon-high\tGemini 4 Carbon (High)\n"
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            models = _sync(Path(tmp) / "c.json", feed, cli_probe=lambda: {"agy_sub": cli_models})["catalog"]["models"]
+        models = _synced_models(feed, cli_probe=lambda: {"agy_sub": cli_models})
         carbon = next(m for m in models if m["id"] == "gemini-4-carbon")
         self.assertEqual(carbon["provider_efforts"]["agy_sub"], ["low", "medium", "high"])
         self.assertEqual(
             model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["agy_sub", "gemini_sub", "claude_sub"], models),
             {"provider": "agy_sub", "model": "gemini-4-carbon", "effort": "medium"},
         )
+
+    def test_native_probes(self) -> None:
+        barrier = threading.Barrier(3, timeout=2)
+        ready = threading.Event()
+        calls = []
+        outputs = {"agy": "gemini-4-carbon", "gemini": GEMINI_LIST_OUTPUT, "claude": "--effort (low, high)"}
+
+        def run(cmd, **kwargs):
+            name = Path(cmd[0]).name
+            barrier.wait()
+            if name == "agy":
+                self.assertTrue(ready.wait(2))
+            calls.append(name)
+            if name == "gemini":
+                ready.set()
+            return subprocess.CompletedProcess(cmd, 0, outputs[name])
+
+        def check():
+            return model_catalog._collect_local_and_vendor_probes(
+                {"cli_models": {}}, cli_probe=model_catalog.probe_cli_models,
+                declared_probe=model_catalog.probe_cli_declared_efforts,
+            )[:2]
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, CODEX_HOME=tmp), \
+                patch.object(model_catalog, "_default_which", return_value=lambda name: str(Path(tmp) / name)), \
+                patch.object(subprocess, "run", run):
+            (Path(tmp) / "models_cache.json").write_text(json.dumps(CODEX_CACHE), encoding="utf-8")
+            models, declared = check()
+            self.assertCountEqual(calls, outputs)
+            self.assertLess(calls.index("gemini"), calls.index("agy"))
+            self.assertEqual(list(models), ["agy_sub", "gemini_sub", "codex_sub"])
+            self.assertEqual(declared, {"claude_sub": ["low", "high"]})
+
+            calls.clear()
+            barrier = threading.Barrier(1)
+            outputs["agy"] = ""
+            start = threading.Thread.start
+            started = []
+
+            def fail_second(worker):
+                if started:
+                    raise RuntimeError("no threads")
+                started.append(worker)
+                start(worker)
+
+            with patch.object(threading.Thread, "start", fail_second):
+                models, efforts = check()
+            self.assertEqual(calls, ["agy", "gemini", "claude"])
+            self.assertEqual(list(models), ["gemini_sub", "codex_sub"])
+            self.assertEqual(efforts, declared)
+
+    def test_injected_probes_keep_order_and_group_fallback(self) -> None:
+        calls = []
+
+        def failed():
+            calls.append("declared")
+            raise RuntimeError
+
+        with patch.object(model_catalog, "probe_cli_models", side_effect=lambda: calls.append("models")):
+            models, declared, *_ = model_catalog._collect_local_and_vendor_probes(
+                {"cli_models": {}, "cli_declared": {"old": []}}, cli_probe=model_catalog.probe_cli_models,
+                declared_probe=failed, speed_probe=lambda: calls.append("speed"),
+                vendor_probe=lambda: calls.append("vendor") or [],
+            )
+        self.assertEqual(calls, ["speed", "models", "declared", "vendor"])
+        self.assertEqual(declared, {"old": []})
 
     def test_probe_reads_both_clis_without_a_real_cli(self) -> None:
         calls: list[list[str]] = []
@@ -631,11 +644,9 @@ class CliReportedModelTests(unittest.TestCase):
 
 class CleanupTests(unittest.TestCase):
     def test_bundled_model_absent_from_a_successful_feed_is_hidden_except_channel_ids(self) -> None:
-        feed = {"gemini/gemini-4-carbon": {"litellm_provider": "gemini", "mode": "chat"},
-                "gemini/gemini-5-pro": {"litellm_provider": "gemini", "mode": "chat"},
-                "deepseek-v4-pro": {"litellm_provider": "deepseek", "mode": "chat"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            ids = {m["id"] for m in _sync(Path(tmp) / "c.json", feed)["catalog"]["models"]}
+        feed = {**_chat_feed("gemini", "gemini/gemini-4-carbon", "gemini/gemini-5-pro"),
+                **_chat_feed("deepseek", "deepseek-v4-pro")}
+        ids = {m["id"] for m in _synced_models(feed)}
         self.assertNotIn("gemini-2.0-flash", ids)
         self.assertIn("gemini-4-carbon", ids)
         # OpenCode's channel-only ID never appears in the first-party feed.
@@ -644,21 +655,16 @@ class CleanupTests(unittest.TestCase):
         self.assertIn("claude-opus-5-5", ids)
 
     def test_restricted_mythos_models_are_not_listed(self) -> None:
-        feed = {"claude-mythos-5-2": {"litellm_provider": "anthropic", "mode": "chat"},
-                "claude-opus-6": {"litellm_provider": "anthropic", "mode": "chat"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            ids = {m["id"] for m in _sync(Path(tmp) / "c.json", feed)["catalog"]["models"]}
+        feed = _chat_feed("anthropic", "claude-mythos-5-2", "claude-opus-6")
+        ids = {m["id"] for m in _synced_models(feed)}
         self.assertNotIn("claude-mythos-5-2", ids)
         self.assertIn("claude-opus-6", ids)
 
     def test_deepseek_channels_are_split(self) -> None:
-        feed = {"deepseek-v4-flash": {"litellm_provider": "deepseek", "mode": "chat"},
-                "deepseek-v4-pro": {"litellm_provider": "deepseek", "mode": "chat"},
-                "deepseek-v5": {"litellm_provider": "deepseek", "mode": "chat"},
-                "deepseek/deepseek-r1": {"litellm_provider": "deepseek", "mode": "chat"},
-                "deepseek/deepseek-coder": {"litellm_provider": "deepseek", "mode": "chat"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            models = _sync(Path(tmp) / "c.json", feed)["catalog"]["models"]
+        feed = _chat_feed("deepseek",
+                   "deepseek-v4-flash", "deepseek-v4-pro", "deepseek-v5", "deepseek/deepseek-r1",
+                   "deepseek/deepseek-coder")
+        models = _synced_models(feed)
         self.assertEqual(_providers(models, "dsh_opencode"), ["deepseek-v4.1-flash", "deepseek-v4-pro"])
         official = _providers(models, "dsh_deepseek")
         self.assertIn("deepseek-v4-flash", official)
@@ -676,11 +682,8 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(model_catalog._model_label("gpt-4o-mini"), "GPT-4o Mini")
 
     def test_luna_and_terra_are_eco(self) -> None:
-        feed = {"gpt-5.6-luna": {"litellm_provider": "openai", "mode": "chat"},
-                "gpt-5.6-terra": {"litellm_provider": "openai", "mode": "chat"},
-                "gpt-5.6-sol": {"litellm_provider": "openai", "mode": "chat"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            models = {m["id"]: m for m in _sync(Path(tmp) / "c.json", feed)["catalog"]["models"]}
+        feed = _chat_feed("openai", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol")
+        models = {m["id"]: m for m in _synced_models(feed)}
         self.assertEqual(models["gpt-5.6-luna"]["cost_tier"], "eco")
         self.assertEqual(models["gpt-5.6-terra"]["cost_tier"], "eco")
         self.assertEqual(models["gpt-5.6-sol"]["cost_tier"], "standard")
@@ -690,34 +693,20 @@ class RecommendationAvailabilityTests(unittest.TestCase):
     def _cli_catalog(self) -> list[dict[str, object]]:
         feed = {"gemini/gemini-4-carbon": {"litellm_provider": "gemini", "mode": "chat"},
                 "deepseek-flash": {"litellm_provider": "deepseek", "mode": "chat"}}
-        with tempfile.TemporaryDirectory() as tmp:
-            return _sync(Path(tmp) / "c.json", feed, cli_probe=lambda: CLI_MODELS)["catalog"]["models"]
+        return _synced_models(feed, cli_probe=lambda: CLI_MODELS)
 
     def test_recommendation_falls_back_inside_the_provider_when_model_is_unavailable(self) -> None:
         models = self._cli_catalog()
         # gemini-4-carbon is not on the Gemini CLI, so no recommendation names gemini_sub; on its own the
         # CLI falls back to its flagship gemini-2.5-pro, with no effort because the CLI takes none.
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_sub", "claude_sub"], models),
-            {"provider": "claude_sub", "model": "claude-fable-5-2", "effort": "medium"},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_sub"], models),
-            {"provider": "gemini_sub", "model": "gemini-2.5-pro", "effort": ""},
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("brainstorm_and_final_gate", ["gemini_http"], models),
-            {"provider": "gemini_http", "model": "gemini-4-carbon", "effort": "medium"},
-        )
-        # deepseek-v4.1-flash is OpenCode-only; the official API gets its own eco model.
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["dsh_deepseek"], models),
-            {"provider": "dsh_deepseek", "model": "deepseek-flash", "effort": "max"},  # the measured effort table
-        )
-        self.assertEqual(
-            model_catalog.recommend_role_assignment("bulk_worker", ["dsh_opencode"], models),
-            {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash", "effort": "max"},
-        )
+        _assert_recommendations(self, [
+            ("brainstorm_and_final_gate", ["gemini_sub", "claude_sub"], "claude_sub", "claude-fable-5-2", "medium"),
+            ("brainstorm_and_final_gate", ["gemini_sub"], "gemini_sub", "gemini-2.5-pro", ""),
+            ("brainstorm_and_final_gate", ["gemini_http"], "gemini_http", "gemini-4-carbon", "medium"),
+            # deepseek-v4.1-flash is OpenCode-only. The official API gets its own eco model.
+            ("bulk_worker", ["dsh_deepseek"], "dsh_deepseek", "deepseek-flash", "max"),
+            ("bulk_worker", ["dsh_opencode"], "dsh_opencode", "deepseek-v4.1-flash", "max"),
+        ], models=models)
 
     def test_dsh_opencode_models_preserve_provider_supported_efforts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -776,33 +765,23 @@ class LiveModelDiscoveryTests(unittest.TestCase):
         self.assertEqual(openai_models[0].get("provider_speeds", {}).get("codex_sub"), ["fast"])
 
     def test_probe_vendor_api_models_discovers_vendors_and_isolates_failures(self) -> None:
-        class _Resp:
-            def __init__(self, body: object) -> None:
-                self._raw = json.dumps(body).encode("utf-8")
+        def response(body: object) -> io.BytesIO:
+            return io.BytesIO(json.dumps(body).encode("utf-8"))
 
-            def read(self, _limit: int = -1) -> bytes:
-                return self._raw
-
-            def __enter__(self) -> "_Resp":
-                return self
-
-            def __exit__(self, *_args: object) -> None:
-                return None
-
-        def fake_opener(request: object, timeout: float = 0.0) -> _Resp:
+        def fake_opener(request: object, timeout: float = 0.0) -> io.BytesIO:
             del timeout
             url = getattr(request, "full_url", "")
             self.assertEqual(getattr(request, "headers", {}), {})
             headers = {k.lower(): v for k, v in request.header_items()}  # type: ignore[attr-defined]
             if "api.openai.com" in url:
                 self.assertEqual(headers.get("authorization"), "Bearer sk-openai")
-                return _Resp({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-4o-transcribe"}, {"id": "gpt-3.5-turbo-instruct"}]})
+                return response({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-4o-transcribe"}, {"id": "gpt-3.5-turbo-instruct"}]})
             if "api.anthropic.com" in url:
                 self.assertEqual(headers.get("x-api-key"), "sk-ant-api-key")
-                return _Resp({"data": [{"id": "claude-opus-5-8"}]})
+                return response({"data": [{"id": "claude-opus-5-8"}]})
             if "generativelanguage.googleapis.com" in url:
                 self.assertEqual(headers.get("x-goog-api-key"), "gm-key")
-                return _Resp({"models": [
+                return response({"models": [
                     {"name": "models/gemini-4.5-pro", "supportedGenerationMethods": ["generateContent"]},
                     {"name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"]},
                 ]})
@@ -995,46 +974,36 @@ class CorruptCatalogCacheTests(unittest.TestCase):
             oc_cache = root / "opencode_models_cache.json"
             settings_file = root / "studio_settings.json"
 
+            def bucket(provider, model_id, name, efforts, window, *, cached_at=1700000000.0):
+                model = {
+                    "id": model_id,
+                    "name": name,
+                    "provider_bucket": provider,
+                    "efforts": efforts,
+                    "context_window": window,
+                }
+                return {"cached_at": cached_at, "models": [model]}
+
+            def read_repeatedly(count):
+                with (
+                    patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc,
+                    patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings,
+                ):
+                    catalogs = [
+                        model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
+                        for _ in range(count)
+                    ]
+                # Both buckets share a single disk read, even across repeated requests.
+                read_oc.assert_called_once()
+                read_settings.assert_called_once()
+                return catalogs
+
             oc_cache.write_text(json.dumps({
-                "opencode-go": {
-                    "cached_at": 1700000000.0,
-                    "models": [
-                        {
-                            "id": "go-only-model",
-                            "name": "Go Only Model",
-                            "provider_bucket": "opencode-go",
-                            "efforts": ["low", "high"],
-                            "context_window": 256_000,
-                        },
-                    ],
-                },
-                "opencode": {
-                    "cached_at": 1700000000.0,
-                    "models": [
-                        {
-                            "id": "std-only-model",
-                            "name": "Std Only Model",
-                            "provider_bucket": "opencode",
-                            "efforts": ["medium"],
-                            "context_window": 128_000,
-                        },
-                    ],
-                },
+                "opencode-go": bucket("opencode-go", "go-only-model", "Go Only Model", ["low", "high"], 256_000),
+                "opencode": bucket("opencode", "std-only-model", "Std Only Model", ["medium"], 128_000),
             }), encoding="utf-8")
             studio_settings.save_opencode_use_go(creds_path, True)
-
-            with (
-                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc,
-                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings,
-            ):
-                first = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                second = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                third = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-
-            # Single read of opencode_models_cache.json (covering both buckets) and single read of studio_settings.json.
-            self.assertEqual(read_oc.call_count, 1)
-            self.assertEqual(read_settings.call_count, 1)
-
+            first, second, third = read_repeatedly(3)
             first_by_id = {m["id"]: m for m in first["models"]}
             self.assertIn("go-only-model", first_by_id)
             self.assertNotIn("std-only-model", first_by_id)
@@ -1056,15 +1025,7 @@ class CorruptCatalogCacheTests(unittest.TestCase):
 
             # Updating studio_settings.json immediately reflects on next call.
             studio_settings.save_opencode_use_go(creds_path, False)
-            with (
-                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc_2,
-                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings_2,
-            ):
-                switched = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                switched_again = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-
-            self.assertEqual(read_oc_2.call_count, 1)
-            self.assertEqual(read_settings_2.call_count, 1)
+            switched, switched_again = read_repeatedly(2)
             switched_by_id = {m["id"]: m for m in switched["models"]}
             self.assertIn("std-only-model", switched_by_id)
             self.assertNotIn("go-only-model", switched_by_id)
@@ -1072,28 +1033,11 @@ class CorruptCatalogCacheTests(unittest.TestCase):
 
             # Updating opencode_models_cache.json immediately reflects on next call.
             oc_cache.write_text(json.dumps({
-                "opencode": {
-                    "cached_at": 1700000100.0,
-                    "models": [
-                        {
-                            "id": "fresh-std-model",
-                            "name": "Fresh Std Model",
-                            "provider_bucket": "opencode",
-                            "efforts": ["high"],
-                            "context_window": 512_000,
-                        },
-                    ],
-                },
+                "opencode": bucket(
+                    "opencode", "fresh-std-model", "Fresh Std Model", ["high"], 512_000, cached_at=1700000100.0,
+                ),
             }), encoding="utf-8")
-            with (
-                patch.object(opencode_api, "_read_disk_cache", wraps=opencode_api._read_disk_cache) as read_oc_3,
-                patch.object(studio_settings, "_document", wraps=studio_settings._document) as read_settings_3,
-            ):
-                updated = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-                _ = model_catalog.get_model_catalog(cache_path=cache_path, codex_cache_path=None)
-
-            self.assertEqual(read_oc_3.call_count, 1)
-            self.assertEqual(read_settings_3.call_count, 1)
+            updated, _ = read_repeatedly(2)
             updated_by_id = {m["id"]: m for m in updated["models"]}
             self.assertIn("fresh-std-model", updated_by_id)
             self.assertNotIn("std-only-model", updated_by_id)
@@ -1149,44 +1093,33 @@ class CorruptCatalogCacheTests(unittest.TestCase):
     def test_default_fetcher_and_fetch_json_request_close_http_error(self) -> None:
         url = "https://example.invalid/models.json"
 
-        fp1 = io.BytesIO(b"error")
-        exc1 = urllib.error.HTTPError(url, 503, "Service Unavailable", None, fp1)
-        with (
-            patch.object(exc1, "close", wraps=exc1.close) as close_spy1,
-            patch("vibebaton.model_catalog.urllib.request.urlopen", side_effect=exc1),
-        ):
-            with self.assertRaises(urllib.error.HTTPError) as raised1:
+        @contextmanager
+        def failing_opener(status, message, body):
+            fp = io.BytesIO(body)
+            error = urllib.error.HTTPError(url, status, message, None, fp)
+
+            def fail(request, timeout):
+                raise error
+
+            with patch.object(error, "close", wraps=error.close) as close_spy:
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    yield fail
+            self.assertIs(raised.exception, error)
+            close_spy.assert_called_once()
+            self.assertTrue(fp.closed)
+
+        with failing_opener(503, "Service Unavailable", b"error") as fail:
+            with patch("vibebaton.model_catalog.urllib.request.urlopen", new=fail):
                 model_catalog._default_fetcher(url, 5.0)
-        self.assertIs(raised1.exception, exc1)
-        close_spy1.assert_called_once()
-        self.assertTrue(fp1.closed)
 
-        fp2 = io.BytesIO(b"unauthorized")
-        exc2 = urllib.error.HTTPError(url, 401, "Unauthorized", None, fp2)
         req = urllib.request.Request(url)
+        with failing_opener(401, "Unauthorized", b"unauthorized") as fail:
+            model_catalog._fetch_json_request(req, 5.0, fail)
 
-        def failing_opener(request, timeout):
-            raise exc2
-
-        with patch.object(exc2, "close", wraps=exc2.close) as close_spy2:
-            with self.assertRaises(urllib.error.HTTPError) as raised2:
-                model_catalog._fetch_json_request(req, 5.0, failing_opener)
-        self.assertIs(raised2.exception, exc2)
-        close_spy2.assert_called_once()
-        self.assertTrue(fp2.closed)
-
-        fp3 = io.BytesIO(b"rate limited")
-        exc3 = urllib.error.HTTPError(url, 429, "Too Many Requests", None, fp3)
-        fake_opener = type("_FakeOpener", (), {"open": staticmethod(lambda request, timeout: (_ for _ in ()).throw(exc3))})()
-        with (
-            patch.object(exc3, "close", wraps=exc3.close) as close_spy3,
-            patch("vibebaton.model_catalog.urllib.request.build_opener", return_value=fake_opener),
-        ):
-            with self.assertRaises(urllib.error.HTTPError) as raised3:
+        with failing_opener(429, "Too Many Requests", b"rate limited") as fail:
+            with patch("vibebaton.model_catalog.urllib.request.build_opener") as build:
+                build.return_value.open = fail
                 model_catalog._fetch_json_request(req, 5.0, None)
-        self.assertIs(raised3.exception, exc3)
-        close_spy3.assert_called_once()
-        self.assertTrue(fp3.closed)
 
     def test_safe_redirect_handler_closes_fp_and_fetch_json_uses_patched_urlopen(self) -> None:
         handler = model_catalog._SafeRedirectHandler()
@@ -1197,17 +1130,8 @@ class CorruptCatalogCacheTests(unittest.TestCase):
                 handler.redirect_request(req, fp, 302, "Found", {}, bad_target)
             self.assertTrue(fp.closed)
 
-        class _FakeResp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def read(self, _n: int = -1) -> bytes:
-                return b'{"data": []}'
-
-        with patch("vibebaton.model_catalog.urllib.request.urlopen", return_value=_FakeResp()) as mock_urlopen:
+        response = io.BytesIO(b'{"data": []}')
+        with patch("vibebaton.model_catalog.urllib.request.urlopen", return_value=response) as mock_urlopen:
             payload = model_catalog._fetch_json_request(req, 5.0, None)
         self.assertEqual(payload, {"data": []})
         mock_urlopen.assert_called_once_with(req, timeout=5.0)

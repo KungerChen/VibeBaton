@@ -11,6 +11,7 @@ ever taken from the trusted registry, never from client requests.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import os
 import re
@@ -18,12 +19,12 @@ import subprocess  # contract: scan/install/login run argv lists via subprocess 
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, NotRequired, TypedDict
 
 from vibebaton import RESOURCE_ROOT
-from . import credentials
+from . import credentials, dsh_profiles
 from .cli_runner import _is_bare_executable_name, resolve_cli_binary  # contract: binary discovery (tests patch it here)
 from .config import BatonConfig, ProviderConfig
 
@@ -48,8 +49,13 @@ PREREQ_BINARIES: dict[str, tuple[str, ...]] = {
 _SHELL_METACHARS = frozenset(";&|`$<>\n\r")
 _PROBE_TIMEOUT_SEC = 10.0
 _ScanCacheKey = tuple[str, tuple[tuple[str, str | None], ...], frozenset[str], frozenset[str]]
-_SCAN_CACHE: dict[_ScanCacheKey, tuple[float, CliScanResult]] = {}
-_SCAN_CACHE_LOCK = threading.Lock()
+# The last full scan: when it was taken, its result, and the ticket of the probe behind each driver's entry.
+_SCAN_CACHE: dict[_ScanCacheKey, tuple[float, CliScanResult, dict[str, int]]] = {}
+# Tickets number probes in start order. A running full scan may be cached only while it is listed here
+# and if it saw the paths in its key; its Future is None when it was forced and must not be shared.
+_SCAN_TICKETS = itertools.count(1)
+_SCAN_FLIGHTS: dict[int, tuple[_ScanCacheKey, Future[CliScanResult] | None]] = {}
+_SCAN_CACHE_LOCK = threading.Lock()  # Guards the three above; never held while probing or waiting.
 _OUTPUT_TAIL_CHARS = 4000
 # Output of a failed probe that looks like a sign-in problem (vs. a broken install).
 _AUTH_ERROR_RE = re.compile(
@@ -315,13 +321,11 @@ def _scan_entry(
     driver: CliDriver, keys_present: set[str], prereq_cache: Mapping[str, bool], credentials_path: Path | None,
 ) -> CliScanEntry:
     def entry(status: ScanStatus, reason_en: str, reason_zh: str, **extra: Any) -> CliScanEntry:
-        result: CliScanEntry = {
+        return {  # type: ignore[typeddict-item]
             "id": driver["id"], "status": status, "binary_path": None, "version": None,
             "prereq_missing": [], "reason_en": reason_en, "reason_zh": reason_zh,
-            "auth_verified": False,
+            "auth_verified": False, **extra,
         }
-        result.update(extra)  # type: ignore[typeddict-item]
-        return result
 
     name = driver["name"]
     prereq_missing = [prereq for prereq in driver["prereq"] if not prereq_cache[prereq]]
@@ -365,25 +369,17 @@ def _scan_entry(
             auth_verified=bool(auth_check), **found,
         )
     login = " ".join(driver["login_cmd"])
+    why_en, why_zh = f"its check failed. Try `{login}` or reinstall it.", f"自检失败，请尝试 `{login}` 或重新安装。"
     if _AUTH_ERROR_RE.search(failure_output):
-        return entry(
-            "installed_unauthenticated",
-            f"{name} is installed but not signed in. Run `{login}`.",
-            f"{name} 已安装但未登录，请运行 `{login}`。",
-            **found,
-        )
-    return entry(
-        "installed_unauthenticated",
-        f"{name} is installed but its check failed. Try `{login}` or reinstall it.",
-        f"{name} 已安装但自检失败，请尝试 `{login}` 或重新安装。",
-        **found,
-    )
+        why_en, why_zh = f"not signed in. Run `{login}`.", f"未登录，请运行 `{login}`。"
+    return entry("installed_unauthenticated", f"{name} is installed but {why_en}", f"{name} 已安装但{why_zh}", **found)
 
 
 def invalidate_scan_cache() -> None:
-    """Forget the last scan, e.g. after installing a CLI or starting a sign-in."""
+    """Forget the last scan and any still running, e.g. after installing a CLI or starting a sign-in."""
     with _SCAN_CACHE_LOCK:
         _SCAN_CACHE.clear()
+        _SCAN_FLIGHTS.clear()
 
 
 def _scan_keys(
@@ -449,6 +445,7 @@ def scan_host_clis(
 
     ``max_age_sec`` > 0 returns the last scan when it is that recent and was taken with the same
     drivers and present keys (``scanned_at`` then reports when it was taken); 0 always rescans.
+    Concurrent callers that miss the cache with the same key share one probe, including its exception.
 
     Contract (all subprocess calls are argv lists with ``shell=False`` and a short timeout):
     - Binary discovery uses ``resolve_cli_binary(driver["binary"])``.
@@ -475,16 +472,38 @@ def scan_host_clis(
         tuple((driver["id"], resolve_cli_binary(driver["binary"])) for driver in drivers),
         frozenset(keys_present), frozenset(http_keys),
     )
-    if max_age_sec > 0:
-        with _SCAN_CACHE_LOCK:
-            cached = _SCAN_CACHE.get(cache_key)
-        if cached is not None and time.monotonic() - cached[0] <= max_age_sec:
-            return copy.deepcopy(cached[1])
-    result = _probe_drivers(drivers, http_keys, keys_present, credentials_path)
+    future: Future[CliScanResult] = Future()
+    joined = None
     with _SCAN_CACHE_LOCK:
-        _SCAN_CACHE.clear()
-        _SCAN_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
-    return result
+        running = {ticket: shared for ticket, (key, shared) in _SCAN_FLIGHTS.items() if key == cache_key}
+        if max_age_sec > 0:
+            cached = _SCAN_CACHE.get(cache_key)
+            if cached is not None and time.monotonic() - cached[0] <= max_age_sec:
+                return copy.deepcopy(cached[1])
+            joined = next((shared for shared in running.values() if shared is not None), None)
+        else:
+            for superseded in running:
+                del _SCAN_FLIGHTS[superseded]
+        if joined is None:
+            ticket = next(_SCAN_TICKETS)
+            _SCAN_FLIGHTS[ticket] = (cache_key, future if max_age_sec > 0 else None)
+    if joined is not None:
+        return copy.deepcopy(joined.result())
+    try:
+        snapshot = _probe_drivers(drivers, http_keys, keys_present, credentials_path)
+        observed = tuple((entry["id"], entry["binary_path"]) for entry in snapshot["drivers"])
+        with _SCAN_CACHE_LOCK:
+            newest = max((started for entry in _SCAN_CACHE.values() for started in entry[2].values()), default=0)
+            if _SCAN_FLIGHTS.pop(ticket, None) and ticket > newest and observed == cache_key[1]:
+                _SCAN_CACHE.clear()
+                _SCAN_CACHE[cache_key] = (time.monotonic(), snapshot, {driver["id"]: ticket for driver in drivers})
+    except BaseException as exc:
+        with _SCAN_CACHE_LOCK:
+            _SCAN_FLIGHTS.pop(ticket, None)  # Before waking the waiters, so that a retry probes again.
+        future.set_exception(exc)
+        raise
+    future.set_result(snapshot)
+    return copy.deepcopy(snapshot)
 
 
 def rescan_drivers(
@@ -499,39 +518,33 @@ def rescan_drivers(
 
     Probes bypass cache reads (the equivalent of ``max_age_sec=0``). Refresh
     matching entries in the full host cache for the same credentials and key
-    set. The cache age still describes the unprobed drivers. Unknown IDs are
-    ignored. ``repo_path`` follows the full-scan signature for launch callers.
+    set. The cache age still describes the unprobed drivers. Full scans already
+    running for them are no longer cached or shared. Unknown IDs are ignored.
+    ``repo_path`` follows the full-scan signature for launch callers.
     """
     requested = set(driver_ids)
     drivers = (registry or load_cli_registry())["drivers"]
     http_keys, keys_present = _scan_keys(drivers, cfg, credentials_path)
     selected = [driver for driver in drivers if driver["id"] in requested]
-    result = _probe_drivers(selected, http_keys, keys_present, credentials_path)
-    refreshed = {entry["id"]: entry for entry in result["drivers"]}
-    if not refreshed:
-        return result
-
-    expected_path = _normalize_credentials_path(credentials_path)
+    scope = (_normalize_credentials_path(credentials_path), keys_present, http_keys)
     with _SCAN_CACHE_LOCK:
-        current = next(iter(_SCAN_CACHE.items()), None)
-        if current is None:
+        ticket = next(_SCAN_TICKETS)
+        for started, (key, _) in list(_SCAN_FLIGHTS.items()):
+            if selected and (key[0], *key[2:]) == scope:
+                del _SCAN_FLIGHTS[started]
+    result = _probe_drivers(selected, http_keys, keys_present, credentials_path)
+    with _SCAN_CACHE_LOCK:
+        key = next((key for key in _SCAN_CACHE if (key[0], *key[2:]) == scope), None)
+        if key is None:
             return result
-        key, (cached_at, cached) = current
-        path, binaries, cached_keys, cached_http_keys = key
-        cached_path = "" if path in ("", "None") else _normalize_credentials_path(path)
-        if cached_path != expected_path or cached_keys != keys_present or cached_http_keys != http_keys:
-            return result
-        updated: CliScanResult = {
-            **cached,
-            "drivers": [refreshed.get(entry["id"], entry) for entry in cached["drivers"]],
-        }
-        updated_binaries = tuple(
-            (driver_id, refreshed[driver_id]["binary_path"] if driver_id in refreshed else binary)
-            for driver_id, binary in binaries
+        cached_at, cached, tickets = _SCAN_CACHE.pop(key)
+        # An entry whose probe started after ours is newer, so it stays.
+        refreshed = {entry["id"]: entry for entry in result["drivers"] if ticket > tickets.get(entry["id"], ticket)}
+        entries = [refreshed.get(entry["id"], entry) for entry in cached["drivers"]]
+        binaries = {**dict(key[1]), **{driver_id: entry["binary_path"] for driver_id, entry in refreshed.items()}}
+        _SCAN_CACHE[(key[0], tuple(binaries.items()), *key[2:])] = (
+            cached_at, copy.deepcopy({**cached, "drivers": entries}), {**tickets, **dict.fromkeys(refreshed, ticket)},
         )
-        new_entry = (cached_at, copy.deepcopy(updated))
-        del _SCAN_CACHE[key]
-        _SCAN_CACHE[(expected_path, updated_binaries, cached_keys, cached_http_keys)] = new_entry
     return result
 
 
@@ -720,32 +733,38 @@ def launch_cli_login(cli_id: str, *, registry: CliRegistry | None = None) -> Cli
     }
 
 
-def _driver_provider_ids(driver: CliDriver) -> list[str]:
+def drivers_by_id(registry: CliRegistry | None = None) -> dict[str, CliDriver]:
+    source = load_cli_registry() if registry is None else registry
+    return {driver["id"]: driver for driver in source["drivers"]}
+
+
+def _driver_provider_ids(driver: CliDriver, discovered: dsh_profiles.DshProviders | None = None) -> list[str]:
     ids = list(driver["provider_ids"])
     if driver["id"] == "dsh":
-        from . import dsh_profiles
-
-        for prov in dsh_profiles.discover_dsh_providers():
-            if prov.vibe_provider_id not in ids:
-                ids.append(prov.vibe_provider_id)
+        extra = (p.vibe_provider_id for p in dsh_profiles.discover_dsh_providers()) if discovered is None else discovered
+        ids.extend(pid for pid in extra if pid not in ids)
     return ids
 
 
 def lineup_ready_providers(
-    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None, *,
+    drivers: Mapping[str, CliDriver] | None = None, discovered: dsh_profiles.DshProviders | None = None,
 ) -> list[str]:
     """Providers a lineup may use: ready CLIs that really run (registry/scan order), then HTTP providers
-    whose key is present. ``dsh_refs`` defaults to the key names in DSH's credential file."""
+    whose key is present. ``dsh_refs`` defaults to the key names in DSH's credential file.
+
+    Only None triggers a lookup. Empty driver and DSH mappings are valid snapshots."""
+    snapshot = () if discovered is None else (discovered,)
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
-    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    drivers = drivers_by_id() if drivers is None else drivers
     keys = set(scan_result["http_api_keys_present"])
     ready: list[str] = []
     for entry in scan_result["drivers"]:
         if entry["id"] in drivers and entry["status"] == "ready":
             driver = drivers[entry["id"]]
             ready += [
-                pid for pid in _driver_provider_ids(driver)
-                if pid in cfg.providers and _provider_runnable(cfg.providers[pid], driver, keys, refs)
+                pid for pid in _driver_provider_ids(driver, *snapshot)
+                if pid in cfg.providers and _provider_runnable(cfg.providers[pid], driver, keys, refs, discovered)
             ]
     ready += [
         name for name, provider in cfg.providers.items()
@@ -755,7 +774,8 @@ def lineup_ready_providers(
 
 
 def driver_keys_needed(
-    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None, *,
+    drivers: Mapping[str, CliDriver] | None = None, discovered: dsh_profiles.DshProviders | None = None,
 ) -> dict[str, list[str]]:
     """``{driver id: key names}`` for each ready tool whose configured providers all lack their keys.
 
@@ -763,28 +783,29 @@ def driver_keys_needed(
     ``provider_ids`` order and any one of them is enough. Every other tool maps to ``[]``.
     """
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
-    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    drivers = drivers_by_id() if drivers is None else drivers
     keys = set(scan_result["http_api_keys_present"])
-    needed: dict[str, list[str]] = {}
+    snapshot = () if discovered is None else (discovered,)
+    needed: dict[str, list[str]] = {entry["id"]: [] for entry in scan_result["drivers"]}
     for entry in scan_result["drivers"]:
         driver = drivers.get(entry["id"])
         matched = [
-            pid for pid in (_driver_provider_ids(driver) if driver else ())
+            pid for pid in (_driver_provider_ids(driver, *snapshot) if driver else ())
             if pid in cfg.providers and _matches_driver(cfg.providers[pid], driver)
         ] if entry["status"] == "ready" else []
         if matched and not any(
-            credentials.provider_keys_ready(pid, keys, refs, cfg.providers[pid].env) for pid in matched
+            credentials.provider_keys_ready(pid, keys, refs, cfg.providers[pid].env, discovered) for pid in matched
         ):
             needed[entry["id"]] = list(dict.fromkeys(
-                key for pid in matched for key in (credentials.provider_required_keys(pid) or ())
+                key for pid in matched for key in (credentials.provider_required_keys(pid, discovered) or ())
             ))
-        else:
-            needed[entry["id"]] = []
     return needed
 
 
 def build_recommended_lineup(
-    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None, *,
+    drivers: Mapping[str, CliDriver] | None = None, discovered: dsh_profiles.DshProviders | None = None,
+    ready: list[str] | None = None, keys_needed: Mapping[str, list[str]] | None = None,
 ) -> RecommendedLineup:
     """Synthesize a runnable role->provider_id lineup from what is ready on this host.
 
@@ -799,18 +820,21 @@ def build_recommended_lineup(
     - ``source`` is ``"cli"`` / ``"http"`` / ``"mixed"`` depending on the chosen providers.
     - Nothing ready: ``ready=False``, ``roles={}``, ``source="cli"`` and notes explaining the
       next step (install or log in to one CLI, or add one API key).
+    - Supply ready and keys_needed to reuse the results from the same scan.
     """
-    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    drivers = drivers_by_id() if drivers is None else drivers
     entries = [entry for entry in scan_result["drivers"] if entry["id"] in drivers]
     refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
 
     # Ready providers in preference order: ready CLIs (registry/scan order) first, then HTTP keys.
-    ready = lineup_ready_providers(scan_result, cfg, refs)
+    if ready is None:
+        ready = lineup_ready_providers(scan_result, cfg, refs, drivers=drivers, discovered=discovered)
 
     if not ready:
+        if keys_needed is None:
+            keys_needed = driver_keys_needed(scan_result, cfg, refs, drivers=drivers, discovered=discovered)
         notes_en, notes_zh = _next_step_notes(
-            entries, drivers, cfg, keys_needed=driver_keys_needed(scan_result, cfg, refs),
-            keys_present=scan_result["http_api_keys_present"],
+            entries, drivers, cfg, keys_needed, scan_result["http_api_keys_present"], discovered,
         )
         return {"ready": False, "roles": {}, "source": "cli", "notes_en": notes_en, "notes_zh": notes_zh}
 
@@ -867,13 +891,14 @@ def lineup_model_overrides(role_providers: Mapping[str, str], cfg: BatonConfig) 
 
 def _provider_runnable(
     provider: ProviderConfig, driver: CliDriver, keys: set[str], dsh_refs: Iterable[str] = (),
+    discovered: dsh_profiles.DshProviders | None = None,
 ) -> bool:
     """A ready driver backs a provider only if that provider really runs: HTTP needs its key, CLI needs this
     binary and its required keys in place (``credentials.provider_keys_ready``)."""
     if provider.type == "http":
         return provider.api_key_env in keys
     return _matches_driver(provider, driver) and credentials.provider_keys_ready(
-        provider.name, keys, frozenset(dsh_refs), provider.env,
+        provider.name, keys, frozenset(dsh_refs), provider.env, discovered,
     )
 
 
@@ -887,58 +912,42 @@ def _matches_driver(provider: ProviderConfig, driver: CliDriver) -> bool:
 
 
 def _next_step_notes(
-    entries: list[CliScanEntry], drivers: dict[str, CliDriver], cfg: BatonConfig,
+    entries: list[CliScanEntry], drivers: Mapping[str, CliDriver], cfg: BatonConfig,
     keys_needed: Mapping[str, list[str]] | None = None, keys_present: Iterable[str] = (),
+    discovered: dsh_profiles.DshProviders | None = None,
 ) -> tuple[str, str]:
     """Name the single cheapest next step when nothing is ready: log in > add a tool's missing key >
     install > add a key > prereq. Among tools not installed, one whose provider key is already in place
     comes first."""
-    by_status: dict[str, CliDriver] = {}
-    for entry in entries:
-        by_status.setdefault(entry["status"], drivers[entry["id"]])
+    def next_step(en: str, zh: str) -> tuple[str, str]:
+        return f"Nothing is ready yet. Next step: {en}.", f"尚无可用的服务商。下一步：{zh}。"
+
+    by_status = {entry["status"]: drivers[entry["id"]] for entry in reversed(entries)}  # The first entry wins.
     if driver := by_status.get("installed_unauthenticated"):
         login = " ".join(driver["login_cmd"])
-        return (
-            f"Nothing is ready yet. Next step: sign in to {driver['name']} by running `{login}`.",
-            f"尚无可用的服务商。下一步：运行 `{login}` 登录 {driver['name']}。",
-        )
-    needed = next((keys for entry in entries if (keys := (keys_needed or {}).get(entry["id"]))), None)
-    if needed:
-        return (
-            f"Nothing is ready yet. Add {' or '.join(needed)}",
-            f"尚无可用的服务商，需填写 {' 或 '.join(needed)}",
-        )
+        return next_step(f"sign in to {driver['name']} by running `{login}`", f"运行 `{login}` 登录 {driver['name']}")
+    if needed := next((keys for entry in entries if (keys := (keys_needed or {}).get(entry["id"]))), None):
+        return f"Nothing is ready yet. Add {' or '.join(needed)}", f"尚无可用的服务商，需填写 {' 或 '.join(needed)}"
     present = set(keys_present)
+    snapshot = () if discovered is None else (discovered,)
     keyed = next((
         entry for status in ("missing", "prereq_missing") for entry in entries
         if entry["status"] == status and any(
             key in present
-            for pid in _driver_provider_ids(drivers[entry["id"]])
-            for key in (credentials.provider_required_keys(pid) or ())
+            for pid in _driver_provider_ids(drivers[entry["id"]], *snapshot)
+            for key in (credentials.provider_required_keys(pid, discovered) or ())
         )
     ), None)
     if keyed is not None and keyed["status"] == "missing":
         name = drivers[keyed["id"]]["name"]
-        return (
-            f"Nothing is ready yet. Next step: install {name} (one click).",
-            f"尚无可用的服务商。下一步：一键安装 {name}。",
-        )
+        return next_step(f"install {name} (one click)", f"一键安装 {name}")
     if keyed is None and (driver := by_status.get("missing")):
-        return (
-            f"Nothing is ready yet. Next step: install {driver['name']} (one click, then sign in).",
-            f"尚无可用的服务商。下一步：一键安装 {driver['name']}，然后登录。",
-        )
+        return next_step(f"install {driver['name']} (one click, then sign in)", f"一键安装 {driver['name']}，然后登录")
     key = next(
         (provider.api_key_env for provider in cfg.providers.values() if provider.type == "http" and provider.api_key_env),
         None,
     )
     if key and keyed is None:
-        return (
-            f"Nothing is ready yet. Next step: add {key}.",
-            f"尚无可用的服务商。下一步：填写 {key}。",
-        )
+        return next_step(f"add {key}", f"填写 {key}")
     prereq = next((p for entry in ([keyed] if keyed else entries) for p in entry["prereq_missing"]), "node")
-    return (
-        f"Nothing is ready yet. Next step: install {prereq}, then install one AI coding CLI.",
-        f"尚无可用的服务商。下一步：先安装 {prereq}，再安装一个 AI 编程 CLI。",
-    )
+    return next_step(f"install {prereq}, then install one AI coding CLI", f"先安装 {prereq}，再安装一个 AI 编程 CLI")

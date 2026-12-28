@@ -1,10 +1,13 @@
-import { act, createElement, useEffect } from 'react';
+import { act, createElement, startTransition, use, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { Edge, ReactFlowProps } from '@xyflow/react';
-import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
-import { BatonApiClient } from '../api/client';
-import { collectElements, stubTestDom, type TestElement } from '../testSupport/reactDom';
+import type { Edge, ReactFlowProps, useStoreApi, Viewport } from '@xyflow/react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { BatonApiClient, type RunHandoff } from '../api/client';
+import { buildLiveRunGraph } from '../engine/liveRunGraph';
+import { registerProviderDisplayNames } from '../i18n/presets';
+import { stubTestDom, type TestElement } from '../testSupport/reactDom';
 import { CanvasWorkspace, updateWorkspaceReadiness, type CanvasWorkspaceProps } from './CanvasWorkspace';
+import { GuidedLiveCanvas, type GuidedLiveCanvasProps } from './guided/GuidedLiveCanvas';
 import { LeftSidebar } from './LeftSidebar';
 import { useLabState } from './lab/useLabState';
 import type { BatonFlowNode } from './nodes/BatonNode';
@@ -13,22 +16,29 @@ const renderedNodes = new Map<boolean, BatonFlowNode[]>();
 let renderedEdges: Edge[] = [];
 const screenToFlowPosition = vi.fn(({ x, y }: { x: number; y: number }) => ({ x: (x - 40) / 2, y: (y - 20) / 2 }));
 let initializeViewport = true;
+let flowStore: ReturnType<typeof useStoreApi<BatonFlowNode>>;
 
 vi.mock('@xyflow/react', async (load) => {
   const flow = await load<typeof import('@xyflow/react')>();
   return {
     ...flow,
-    ReactFlow: ({ nodes, edges, nodesDraggable, onInit }: ReactFlowProps<BatonFlowNode>) => {
+    ReactFlow: ({ nodes = [], edges, nodesDraggable, onInit, onNodesChange, children }: ReactFlowProps<BatonFlowNode>) => {
+      const store = flowStore = flow.useStoreApi<BatonFlowNode>();
       const instance = flow.useReactFlow<BatonFlowNode>();
-      renderedNodes.set(nodesDraggable === false, nodes ?? []);
+      renderedNodes.set(nodesDraggable === false, nodes);
       renderedEdges = edges ?? [];
       useEffect(() => {
         if (initializeViewport) onInit?.({ ...instance, screenToFlowPosition });
       }, [instance, onInit]);
-      return null;
+      // The real store adopts controlled nodes and reports sizes just as it does under the real component.
+      useEffect(() => {
+        store.setState({ onNodesChange });
+        store.getState().setNodes(nodes);
+      }, [store, nodes, onNodesChange]);
+      return children;
     },
     Background: () => null,
-    Controls: () => null,
+    Controls: ({ children }: { children?: ReactNode }) => children,
     MiniMap: () => null,
   };
 });
@@ -37,9 +47,7 @@ let container: TestElement;
 let root: Root;
 
 beforeEach(() => {
-  const mounted = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-  container = mounted.container;
-  root = mounted.root as unknown as Root;
+  ({ container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal }) as unknown as { container: TestElement; root: Root });
   renderedNodes.clear();
   screenToFlowPosition.mockClear();
   initializeViewport = true;
@@ -51,19 +59,51 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test('keeps Lab provider checks on the editable canvas and out of the read-only canvas', () => {
-  const props: CanvasWorkspaceProps = {
-    nodes: [{ id: 'worker', type: 'baton', position: { x: 0, y: 0 },
-      data: { nodeType: 'worker_node', label: 'Build', provider: 'codex_sub', state: 'active' } }],
-    edges: [],
-    onNodesChange: vi.fn(),
-    onEdgesChange: vi.fn(),
-    onConnect: vi.fn(),
-    onSelectionChange: vi.fn(),
-    activeEdgeIds: new Set(),
-    traversedEdgeIds: new Set(),
-  };
+const worker = (id: string, x = 0): BatonFlowNode => ({ id, type: 'baton', position: { x, y: 0 },
+  data: { nodeType: 'worker_node', label: 'Build', provider: 'codex_sub', state: 'active' } });
+const props: CanvasWorkspaceProps = {
+  nodes: [worker('worker')], edges: [], activeEdgeIds: new Set(), traversedEdgeIds: new Set(),
+  onNodesChange: vi.fn(), onEdgesChange: vi.fn(), onConnect: vi.fn(), onSelectionChange: vi.fn(),
+};
 
+test('a focused canvas moves once its nodes are really measured, and again only for a new target', () => {
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1; });
+  Object.assign(window, { DOMMatrixReadOnly, getComputedStyle: () => ({}) });
+  const setViewport = vi.fn(({ x, y, zoom }: Viewport) => flowStore.setState({ transform: [x, y, zoom] }));
+  const show = (selectedIds: string[] = []) => act(() => root.render(createElement(CanvasWorkspace, {
+    ...props, nodes: [worker('near'), worker('far', 15_000)], readOnly: true, focus: { nodeIds: ['near'], selectedIds, locateLabel: 'Locate' },
+  })));
+  const measure = (id: string, offsetHeight = 200) => act(() => flowStore.getState().updateNodeInternals(new Map([[id, {
+    id, nodeElement: { offsetWidth: 272, offsetHeight, getBoundingClientRect: () => ({}), querySelectorAll: () => [] } as unknown as HTMLDivElement,
+  }]])));
+  const at = (x: number) => ({ x: 284 - x, y: 285, zoom: 1 });
+
+  show(['far']);
+  act(() => flowStore.setState({
+    width: 840, height: 770, domNode: { querySelector: () => ({}) } as unknown as HTMLDivElement,
+    panZoom: { setViewport } as unknown as ReturnType<typeof flowStore.getState>['panZoom'],
+  }));
+  measure('near');
+  expect(setViewport).not.toHaveBeenCalled();
+  measure('far');
+  expect(setViewport.mock.calls.map(([view]) => view)).toEqual([at(0), at(15_000)]);
+
+  // Run updates bring new node objects, and a card may grow; neither moves the map or loses a size.
+  setViewport.mockClear();
+  show(['far']);
+  const [near, far] = renderedNodes.get(true)!;
+  measure('far', 240);
+  const resized = renderedNodes.get(true)!;
+  expect(resized.map((node) => [near, far].includes(node))).toEqual([true, false]);
+  show(['far']);
+  expect(renderedNodes.get(true)).toBe(resized);
+  expect(setViewport).not.toHaveBeenCalled();
+  expect(flowStore.getState().nodes.map((node) => node.measured?.height)).toEqual([200, 240]);
+  show();
+  expect(setViewport.mock.lastCall?.[0]).toEqual(at(0));
+});
+
+test('keeps Lab provider checks on the editable canvas and out of the read-only canvas', () => {
   act(() => root.render([
     createElement(CanvasWorkspace, { ...props, key: 'lab' }),
     createElement(CanvasWorkspace, { ...props, key: 'live', readOnly: true }),
@@ -77,41 +117,99 @@ test('keeps Lab provider checks on the editable canvas and out of the read-only 
   expect(renderedNodes.get(true)).toBe(liveNodes);
 });
 
-describe('edge visual states', () => {
-  function edgeStates(count: number, extra: Partial<CanvasWorkspaceProps> = {}) {
-    const ids = Array.from({ length: count }, (_, index) => `e${index}`);
-    act(() => root.render(createElement(CanvasWorkspace, {
-      nodes: [], edges: [...ids, 'idle'].map((id) => ({ id, source: 'a', target: 'b' })),
-      onNodesChange: vi.fn(), onEdgesChange: vi.fn(), onConnect: vi.fn(), onSelectionChange: vi.fn(),
-      activeEdgeIds: new Set([...ids].reverse()), traversedEdgeIds: new Set(['idle']), ...extra,
-    })));
-    expect(renderedEdges.at(-1)?.data).toMatchObject({ traversed: true, visualState: 'static' });
-    return renderedEdges.slice(0, -1).map((edge) => edge.data?.visualState);
+describe('a run update redraws only the steps and lines that look different', () => {
+  const [T1, T2] = ['live-task-T1', 'live-task-T2'];
+  const [intoT1, intoT2] = [T1, T2].map((id) => `live-edge-live-planner-to-${id}`);
+  type Update = Partial<GuidedLiveCanvasProps> & { run?: object; task?: object; events?: Record<string, unknown>[] };
+  /** Builds everything anew, as each snapshot from the server does; another `key` mounts a canvas with nothing to reuse. */
+  function show({ run, task, events = [], locale = 'en', ...extra }: Update = {}, key = 'live') {
+    const view = buildLiveRunGraph({
+      run: { id: 'r1', status: 'RUNNING', ...run }, milestones: [{ id: 'M1', status: 'RUNNING' }], events, quotas: [],
+      tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }, { id: 'T2', milestone_id: 'M1', status: 'RUNNING', ...task }],
+    }, locale);
+    const handoffs = ['planner>task:T1', 'planner>task:T2'].map((id) => ({ id, recorded: true }) as RunHandoff);
+    act(() => root.render(createElement(GuidedLiveCanvas, { key, view, handoffs, selection: null, locale, onSelect: vi.fn(), ...extra })));
+    return [renderedNodes.get(true)!, renderedEdges] as const;
   }
-  const six = Array(6).fill('flowing');
+  const redrawn = (before: ReturnType<typeof show>, after: ReturnType<typeof show>) =>
+    after.flat().filter((item) => !before.flat().includes(item)).map(({ id }) => id);
 
-  test('flows at most the first six active edges and runs by default', () => {
-    expect(edgeStates(6)).toEqual(six);
-    expect(edgeStates(7)).toEqual([...six, 'active']);
+  test.each<[string, Update, string[] | 'all']>([
+    ['progress', { events: [{ id: 1, kind: 'task_progress', task_id: 'T2', message: '50%' }] }, []],
+    ['another run that looks the same', { run: { id: 'r2' } }, []],
+    ['a selected step', { selection: { kind: 'node', id: T1 } }, [T1]],
+    ['a selected line', { selection: { kind: 'edge', id: intoT2 } }, [intoT2]],
+    ['a step id selected as a line', { selection: { kind: 'edge', id: T1 } }, []],
+    ['a line id selected as a step', { selection: { kind: 'node', id: intoT2 } }, []],
+    ['a step waiting for the user', { waitingNodeIds: [T2] }, [T2]],
+    ['a model chosen by hand', { manualModels: { [T2]: 'GPT' } }, [T2]],
+    ['a new title for the same task', { task: { title: 'New' } }, [T2, intoT2, `live-edge-${T2}-to-live-ms-M1`]],
+    ['a failed step', { task: { status: 'FAILED' } }, [T2, intoT2]],
+    ['a paused run', { run: { status: 'PAUSED' } }, [intoT2]],
+    ['handoffs no longer recorded', { handoffs: [] }, [intoT1, intoT2]],
+    ['another language', { locale: 'zh' }, 'all'],
+  ])('%s', (_name, update, expected) => {
+    const [before, after] = [show(), show(update)];
+    expect(redrawn(before, after)).toEqual(expected === 'all' ? after.flat().map(({ id }) => id) : expected);
+    if (!expected.length) expect(after.map((list, index) => list === before[index])).toEqual([true, true]);
+    expect(after).toStrictEqual(show(update, 'fresh'));
   });
 
-  test.each([['paused', 'paused'], ['failed', 'static'], ['complete', 'static']] as const)(
-    'has no flowing edges when %s', (runState, expected) => {
-      expect(edgeStates(2, { runState })).toEqual([expected, expected]);
-    });
+  test('a channel name registered after the card was drawn reaches the next equal snapshot, once', () => {
+    const payload_json = { purpose: 'task_review', role: 'micro_orchestrator', provider: 'dsh_late_review', model: 'r' };
+    const update = { task: { assigned_model: 'dsh_late/m' }, events: [{ id: 1, kind: 'role_invoked', task_id: 'T2', payload_json }] };
+    for (const [id, name] of [['dsh_late', 'Late'], ['dsh_late_review', 'Reviewer'], ['dsh_late', 'Later']]) {
+      const before = show(update);
+      expect(show(update)[0]).toBe(before[0]);
+      registerProviderDisplayNames({ [id]: name });
+      expect(redrawn(before, show(update))).toEqual([T2]);
+    }
+  });
 
-  test('marks failed edges without spending the flowing limit on them', () => {
-    const failedEdgeIds = new Set(['e0']);
-    expect(edgeStates(7, { failedEdgeIds })).toEqual(['failed', ...six]);
-    expect(edgeStates(2, { runState: 'failed', failedEdgeIds })).toEqual(['failed', 'static']);
+  test('order, functions, sets and undefined fields count; abandoned renders and other canvases share nothing', async () => {
+    const render = (nodes: BatonFlowNode[], extra?: Partial<CanvasWorkspaceProps>) => root.render(
+      createElement(CanvasWorkspace, { ...props, nodes, readOnly: true, focus: { nodeIds: [], locateLabel: '' }, ...extra }));
+    const draw = (...args: Parameters<typeof render>) => {
+      act(() => render(...args));
+      return renderedNodes.get(true)!;
+    };
+    const [a, b] = draw([worker('a'), worker('b')]);
+    const swapped = draw([worker('b'), worker('a')]);
+    expect(swapped.map((node) => [b, a].indexOf(node))).toEqual([0, 1]);
+
+    const pending = new Promise<null>(() => {});
+    await act(async () => startTransition(() => render([worker('b', 9)], { children: createElement(() => use(pending)) })));
+    expect(renderedNodes.get(true)).toHaveLength(1);
+    expect(draw([worker('b'), worker('a')])).toBe(swapped);
+
+    for (const create of [() => () => {}, () => new Set(), () => undefined]) {
+      const withField = () => draw([{ ...worker('a'), domAttributes: { field: create() } } as BatonFlowNode])[0];
+      const [without, first, second] = [draw([worker('a')])[0], withField(), withField()];
+      expect([first === without, first === second]).toEqual([false, create() === undefined]);
+    }
+    expect(draw([worker('a')], { focus: undefined })[0]).not.toBe(draw([worker('a')], { focus: undefined })[0]);
   });
 });
 
-function findElement(predicate: (element: TestElement) => boolean) {
-  const result = collectElements(container, predicate)[0];
-  assert(result);
-  return result;
-}
+const six = Array(6).fill('flowing');
+const failedEdgeIds = new Set(['e0']);
+test.each<[string, number, Partial<CanvasWorkspaceProps>, string[]]>([
+  ['the first six active edges flow, and a run is running by default', 6, {}, six],
+  ['a seventh active edge does not flow', 7, {}, [...six, 'active']],
+  ['nothing flows when paused', 2, { runState: 'paused' }, ['paused', 'paused']],
+  ['nothing flows when failed', 2, { runState: 'failed' }, ['static', 'static']],
+  ['nothing flows when complete', 2, { runState: 'complete' }, ['static', 'static']],
+  ['a failed edge does not spend the flowing limit', 7, { failedEdgeIds }, ['failed', ...six]],
+  ['a failed edge stays marked in a failed run', 2, { runState: 'failed', failedEdgeIds }, ['failed', 'static']],
+])('edge visual states: %s', (_name, count, extra, expected) => {
+  const ids = Array.from({ length: count }, (_, index) => `e${index}`);
+  act(() => root.render(createElement(CanvasWorkspace, {
+    ...props, nodes: [], edges: [...ids, 'idle'].map((id) => ({ id, source: 'a', target: 'b' })),
+    activeEdgeIds: new Set([...ids].reverse()), traversedEdgeIds: new Set(['idle']), ...extra,
+  })));
+  expect(renderedEdges.at(-1)?.data).toMatchObject({ traversed: true, visualState: 'static' });
+  expect(renderedEdges.slice(0, -1).map((edge) => edge.data?.visualState)).toEqual(expected);
+});
 
 function dragEvent(name: string, dataTransfer: object) {
   return Object.assign(new Event(name, { bubbles: true, cancelable: true }), {
@@ -128,14 +226,9 @@ function renderLab() {
     lab = useLabState({ client, apiMode: null, active: true, locale: 'en', onToast });
     return createElement('div', { className: 'lab-host' },
       createElement(LeftSidebar, {
-        presets: [], currentGraphId: lab.graph.id, onSelectPreset: lab.onSelectPreset,
-        onAddNode: lab.onAddNode, onOpenTransfer: vi.fn(), caseExportAvailable: false, validation: null,
+        ...lab, presets: [], currentGraphId: lab.graph.id, onOpenTransfer: vi.fn(), caseExportAvailable: false, validation: null,
       }),
-      createElement(CanvasWorkspace, {
-        key: lab.canvasKey, readOnly, nodes: lab.nodes, edges: lab.edges, onNodesChange: lab.onNodesChange,
-        onEdgesChange: lab.onEdgesChange, onConnect: lab.onConnect, onSelectionChange: lab.setSelection,
-        activeEdgeIds: lab.activeEdgeIds, traversedEdgeIds: lab.traversedEdgeIds,
-      }),
+      createElement(CanvasWorkspace, { ...lab, key: lab.canvasKey, readOnly, onSelectionChange: lab.setSelection }),
     );
   }
 
@@ -144,8 +237,8 @@ function renderLab() {
   return {
     get state() { return lab; },
     render,
-    paletteButton: (label: string) => findElement((el) => el.tagName === 'BUTTON' && el.textContent === label),
-    canvas: () => findElement((el) => el.getAttribute('data-tour-id') === 'canvas-workspace'),
+    paletteButton: (label: string) => container.find('BUTTON', (el) => el.textContent === label)!,
+    canvas: () => container.find('*', (el) => el.getAttribute('data-tour-id') === 'canvas-workspace')!,
   };
 }
 
@@ -162,7 +255,7 @@ function dragFromPalette(paletteButton: TestElement, canvas: TestElement) {
     canvas.dispatchEvent(dragOver);
     canvas.dispatchEvent(dragEvent('drop', dataTransfer));
   });
-  return { dragOver, dropEffect: dataTransfer.dropEffect };
+  return { accepted: dragOver.defaultPrevented, dropEffect: dataTransfer.dropEffect };
 }
 
 describe('Lab node palette drops', () => {
@@ -170,13 +263,10 @@ describe('Lab node palette drops', () => {
     const lab = renderLab();
     const button = lab.paletteButton('Worker');
     act(() => { button.dispatchEvent(new Event('click', { bubbles: true })); });
-    const clicked = lab.state.graph.nodes.at(-1);
-    assert(clicked);
+    const clicked = lab.state.graph.nodes.at(-1)!;
 
-    const { dragOver, dropEffect } = dragFromPalette(button, lab.canvas());
+    expect(dragFromPalette(button, lab.canvas())).toEqual({ accepted: true, dropEffect: 'move' });
     const dropped = lab.state.graph.nodes.at(-1);
-    expect(dragOver.defaultPrevented).toBe(true);
-    expect(dropEffect).toBe('move');
     expect(screenToFlowPosition).toHaveBeenCalledExactlyOnceWith({ x: 440, y: 220 });
     expect(dropped?.id).not.toBe(clicked.id);
     expect(dropped).toEqual({ ...clicked, id: dropped?.id, position: { x: 200, y: 100 } });
@@ -205,12 +295,9 @@ describe('Lab node palette drops', () => {
     const invalid = dragEvent('drop', { getData: () => 'unknown_node' });
     act(() => { lab.canvas().dispatchEvent(invalid); });
     expect(lab.state.graph.nodes).toHaveLength(count);
-    expect(screenToFlowPosition).not.toHaveBeenCalled();
 
     lab.render(true);
-    const { dragOver, dropEffect } = dragFromPalette(lab.paletteButton('Worker'), lab.canvas());
-    expect(dragOver.defaultPrevented).toBe(false);
-    expect(dropEffect).toBe('none');
+    expect(dragFromPalette(lab.paletteButton('Worker'), lab.canvas())).toEqual({ accepted: false, dropEffect: 'none' });
     expect(lab.state.graph.nodes).toHaveLength(count);
     expect(screenToFlowPosition).not.toHaveBeenCalled();
   });

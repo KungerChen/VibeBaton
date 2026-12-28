@@ -1,7 +1,7 @@
-import { Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
-import { MESSAGES, type Locale } from '../../i18n/messages';
+import { MESSAGES } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { elements } from '../../testSupport/reactDom';
 import type { WorkspaceReadiness } from './GuidedSetupStep';
@@ -110,84 +110,54 @@ describe('ReadinessCapsule', () => {
     }
   });
 
-  test('check failure from the unified result stays blocked and failed', () => {
+  test.each(['en', 'zh', 'legacy'] as const)('check failure stays blocked and failed (%s)', caller => {
     const launchResult: LaunchReadinessResult = { state: 'blocked', pendingCount: 1, items: [{ code: 'check_failed' }] };
-    for (const locale of ['en', 'zh'] as const) {
-      const html = renderToStaticMarkup(createElement(ReadinessCapsule, props({
-        locale, launchResult, readiness: { state: 'ready', reasons: [] }, failed: false,
-      })));
-      expect(html).toContain('data-state="blocked"');
-      expect(html).toContain('data-failed="true"');
-      expect(visibleText(html)).toContain(MESSAGES[locale].guided.m3.readiness.checkFailed);
+    const locale = caller === 'legacy' ? 'en' : caller;
+    const html = renderToStaticMarkup(createElement(ReadinessCapsule, props(caller === 'legacy'
+      ? { failed: true } : { locale, launchResult })));
+    expect(html).toContain('data-state="blocked"');
+    expect(html).toContain('data-failed="true"');
+    expect(visibleText(html)).toContain(MESSAGES[locale].guided.m3.readiness.checkFailed);
+  });
+
+  test.each(['unified', 'legacy'] as const)('cooldown and its expiry boundary (%s)', caller => {
+    const duration = caller === 'legacy' ? 60 : 1;
+    const quotas = [{ provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + duration }];
+    function render(nowSec: number, rows = quotas) {
+      const launchResult = caller === 'unified' ? launchReadiness({ ...READY_INPUT, quotas: rows, nowSec }) : undefined;
+      const html = renderToStaticMarkup(createElement(ReadinessCapsule, props({ launchResult, quotas: rows, nowSec })));
+      return { launchResult, html };
     }
-    const legacyHtml = renderToStaticMarkup(createElement(ReadinessCapsule,
-      props({ readiness: { state: 'ready', reasons: [] }, failed: true })));
-    expect(legacyHtml).toContain('data-state="blocked"');
-    expect(legacyHtml).toContain('data-failed="true"');
-    expect(visibleText(legacyHtml)).toContain(MESSAGES.en.guided.m3.readiness.checkFailed);
+    const active = render(LAUNCH_NOW_SEC);
+    if (caller === 'unified') expect(active.launchResult?.state).toBe('cooldown');
+    expect(active.html).toContain('data-state="cooldown"');
+    expect(active.html).toContain('data-pending-count="1"');
+    expect(active.html).toContain('readiness-capsule__quota-pill');
+    expect(active.html).toContain('data-provider="codex_sub"');
+
+    const expired = render(LAUNCH_NOW_SEC + duration);
+    if (caller === 'unified') expect(expired.launchResult).toEqual({ state: 'ready', pendingCount: 0, items: [] });
+    expect(expired.html).toContain('data-state="ready"');
+    expect(expired.html).toContain('data-pending-count="0"');
+    expect(expired.html).not.toContain('readiness-capsule__quota-pill');
+    expect(expired.html).not.toContain('data-field="provider-quotas"');
+
+    if (caller === 'legacy') return;
+    const unrelated = render(LAUNCH_NOW_SEC, [{ provider: 'other', cooldown_until: LAUNCH_NOW_SEC + 120 }]);
+    expect(unrelated.launchResult?.state).toBe('ready');
+    expect(unrelated.html).toContain('data-state="ready"');
+    expect(unrelated.html).not.toContain('readiness-capsule__quota-pill');
   });
 
-  test('ready hides quota badges and active cooldown boundaries come from the unified result', () => {
-    const quotas = [{ provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 1 }];
-    const active = launchReadiness({ ...READY_INPUT, quotas });
-    expect(active.state).toBe('cooldown');
-    const activeHtml = renderToStaticMarkup(createElement(ReadinessCapsule, props({
-      launchResult: active, quotas, nowSec: LAUNCH_NOW_SEC,
-    })));
-    expect(activeHtml).toContain('data-state="cooldown"');
-    expect(activeHtml).toContain('data-pending-count="1"');
-    expect(activeHtml).toContain('readiness-capsule__quota-pill');
-    expect(activeHtml).toContain('data-provider="codex_sub"');
-
-    const expired = launchReadiness({ ...READY_INPUT, quotas, nowSec: LAUNCH_NOW_SEC + 1 });
-    expect(expired).toEqual({ state: 'ready', pendingCount: 0, items: [] });
-    const expiredHtml = renderToStaticMarkup(createElement(ReadinessCapsule, props({
-      launchResult: expired, quotas, nowSec: LAUNCH_NOW_SEC + 1,
-    })));
-    expect(expiredHtml).toContain('data-state="ready"');
-    expect(expiredHtml).toContain('data-pending-count="0"');
-    expect(expiredHtml).not.toContain('readiness-capsule__quota-pill');
-    expect(expiredHtml).not.toContain('data-field="provider-quotas"');
-
-    const unrelated = launchReadiness({
-      ...READY_INPUT, nowSec: LAUNCH_NOW_SEC,
-      quotas: [{ provider: 'other', cooldown_until: LAUNCH_NOW_SEC + 120 }],
-    });
-    expect(unrelated.state).toBe('ready');
-    const unrelatedHtml = renderToStaticMarkup(createElement(ReadinessCapsule, props({
-      launchResult: unrelated, quotas: [{ provider: 'other', cooldown_until: LAUNCH_NOW_SEC + 120 }],
-      nowSec: LAUNCH_NOW_SEC,
-    })));
-    expect(unrelatedHtml).toContain('data-state="ready"');
-    expect(unrelatedHtml).not.toContain('readiness-capsule__quota-pill');
-  });
-
-  test('legacy callers still resolve through launchReadiness for cooldown and its expiry boundary', () => {
-    const quotas = [{ provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60 }];
-    const activeHtml = renderToStaticMarkup(createElement(ReadinessCapsule, props({ quotas, nowSec: LAUNCH_NOW_SEC })));
-    expect(activeHtml).toContain('data-state="cooldown"');
-    expect(activeHtml).toContain('data-pending-count="1"');
-    expect(activeHtml).toContain('data-provider="codex_sub"');
-
-    const expiredHtml = renderToStaticMarkup(createElement(ReadinessCapsule,
-      props({ quotas, nowSec: LAUNCH_NOW_SEC + 60 })));
-    expect(expiredHtml).toContain('data-state="ready"');
-    expect(expiredHtml).toContain('data-pending-count="0"');
-    expect(expiredHtml).not.toContain('readiness-capsule__quota-pill');
-  });
-
-  test('says it is still checking until a verdict exists, and always names the folder', () => {
-    const locales: Locale[] = ['en', 'zh'];
-    for (const locale of locales) {
-      const html = renderToStaticMarkup(createElement(ReadinessCapsule, props({ locale, readiness: null, checking: true })));
-      expect(html).toContain('data-state="checking"');
-      expect(html).toContain('data-pending-count="0"');
-      expect(visibleText(html)).toContain(MESSAGES[locale].guided.m3.readiness.checking);
-      // The pill shows the folder name; the full path is in its tooltip.
-      expect(visibleText(html)).toMatch(/ demo$/);
-      expect(visibleText(html)).not.toContain('Projects');
-      expect(/title="([^"]*)"/.exec(html)?.[1]).toContain('D:\\Projects\\demo');
-    }
+  test.each(['en', 'zh'] as const)('says it is still checking and names the folder (%s)', locale => {
+    const html = renderToStaticMarkup(createElement(ReadinessCapsule, props({ locale, readiness: null, checking: true })));
+    expect(html).toContain('data-state="checking"');
+    expect(html).toContain('data-pending-count="0"');
+    const copy = MESSAGES[locale].guided.m3.readiness;
+    expect(visibleText(html.split('</button>')[0])).toBe(`${copy.checking} demo`);
+    expect(visibleText(html)).toBe(`${copy.checking} demo ${copy.refresh}`);
+    expect(visibleText(html)).not.toContain('Projects');
+    expect(/title="([^"]*)"/.exec(html)?.[1]).toContain('D:\\Projects\\demo');
   });
 
   test('the pill opens and closes the wizard, and a separate button checks again', () => {
@@ -205,6 +175,7 @@ describe('ReadinessCapsule', () => {
     const checking = elements(ReadinessCapsule(props({ checking: true })))
       .find((node) => node.props.className === 'readiness-capsule__refresh');
     expect(checking?.props.disabled).toBe(true);
+    expect(refresh?.props.children).toContain(MESSAGES.en.guided.m3.readiness.refresh);
     const resultChecking = elements(ReadinessCapsule(props({
       checking: false, launchResult: { state: 'checking', pendingCount: 0, items: [] },
     }))).find((node) => node.props.className === 'readiness-capsule__refresh');

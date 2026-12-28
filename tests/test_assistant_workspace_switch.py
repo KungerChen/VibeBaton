@@ -20,6 +20,7 @@ from vibebaton.assistant_config import ApiConfig, AssistantConfig, ProbeResult
 from vibebaton.config import BatonConfig, load_config
 from vibebaton.credentials import ProbeResult as CredentialsProbeResult
 from vibebaton.db import StateStore
+from vibebaton.notifier import workspace_key
 
 
 def _ready_provider(config: BatonConfig, /, **kwargs: object) -> CredentialsProbeResult:
@@ -72,6 +73,16 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
         cards = [body for event, body in events if event == "card"]
         self.assertEqual(len(cards), 1, events)
         return cards[0]
+
+    def preview_card(self, question: str, answer: str, session_id: str) -> dict[str, Any]:
+        events = self.ask(question, session_id=session_id)
+        self.assertEqual(self.done(events, answer)["session_id"], session_id)
+        return self.only_card(events)
+
+    def confirm_switch(self, card: dict[str, Any], repo: Path, generation: int) -> None:
+        status, result = self.card_request(card["card_id"], "confirm")
+        self.assertEqual((status, result.get("status")), (200, "executed"), result)
+        self.assertEqual((result["receipt"]["path"], result["receipt"]["generation"]), (str(repo), generation))
 
     def assert_stale(self, card_id: str, reason: str) -> None:
         self.assertEqual(
@@ -132,14 +143,35 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
                 self.assertEqual(self.done(self.events(response), "Beta answer")["workspace"], target)
             self.assertEqual([len(model.requests) for model in models.values()], [1, 1])
 
-    def test_identity_read_names_the_workspace_without_running_git(self) -> None:
-        status, full = self.get("/api/workspace/info")
+    def test_identity_reads_name_the_workspace_without_running_git(self) -> None:
+        info = "/api/workspace/info"
+        status, full = self.get(info)
         self.assertEqual(status, 200)
+        self.assertIn("is_git_repo", full)
+        for mode in ("full", "1&identity=key", "key&identity=key", "key&identity=", "&identity=key"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.get(f"{info}?identity={mode}"), (200, full))
+        identity = {"path": full["path"], "generation": full["generation"]}
+        keyed = {**identity, "workspace_key": full["workspace_key"]}
         with patch.object(web_server, "_git", side_effect=AssertionError("git ran")), \
                 patch.object(web_server, "is_git_repository", side_effect=AssertionError("git ran")):
-            status, identity = self.get("/api/workspace/info?identity=1")
-        self.assertEqual(status, 200)
-        self.assertEqual(identity, {"path": full["path"], "generation": full["generation"]})
+            for mode, expected in (("1", identity), ("1&identity=", identity), ("key", keyed)):
+                with self.subTest(identity=mode):
+                    self.assertEqual(self.get(f"{info}?identity={mode}"), (200, expected))
+
+    def test_keyed_identity_keeps_its_workspace_when_a_switch_lands_during_the_read(self) -> None:
+        full = self.get("/api/workspace/info")[1]
+
+        def switch_first(repo: Path) -> str:
+            if repo == self.repo_a:  # The switch takes the config lock, so the key must be made outside it.
+                self.assertEqual(self.post_json("/api/workspace/select", {"path": str(self.repo_b)})[0], 200)
+            return workspace_key(repo)
+
+        with patch.object(web_server, "workspace_key", side_effect=switch_first):
+            status, keyed = self.get("/api/workspace/info?identity=key")
+        self.assertEqual(status, 200, keyed)
+        self.assertEqual(keyed, {key: full[key] for key in ("path", "generation", "workspace_key")})
+        self.assertEqual(self.get("/api/workspace/info?identity=1")[1], {"path": str(self.repo_b), "generation": 2})
 
     def test_switch_from_the_second_chat_stales_the_first_chats_budget_card(self) -> None:
         self.assertEqual(self.get("/api/workspace/info")[1]["generation"], 1)
@@ -154,32 +186,20 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
         before_a = snapshot_side_effects(self.repo_a)
         before_b = snapshot_side_effects(self.repo_b)
         with patch.object(web_assistant, "chat_completions", model.http):
-            budget_events = self.ask("Preview a cheaper budget", session_id=self.chat_one_id)
-            self.assertEqual(self.done(budget_events, "Budget preview ready.")["session_id"],
-                             self.chat_one_id)
-            budget = self.only_card(budget_events)
+            budget = self.preview_card("Preview a cheaper budget", "Budget preview ready.", self.chat_one_id)
             self.assertEqual(
                 (budget["action"], budget["status"], budget["session_id"]),
                 ("set_budget_profile", "pending", self.chat_one_id),
             )
 
-            switch_events = self.ask("Switch to the other workspace", session_id=self.chat_two_id)
-            self.assertEqual(self.done(switch_events, "Switch preview ready.")["session_id"],
-                             self.chat_two_id)
-            switch = self.only_card(switch_events)
+            switch = self.preview_card("Switch to the other workspace", "Switch preview ready.", self.chat_two_id)
             self.assertEqual((switch["action"], switch["session_id"]),
                              ("switch_workspace", self.chat_two_id))
             self.assertEqual(switch["notes"], [
                 f"Unfinished runs in this project: 1 ({self.run_a}). "
                 "Switching affects all tabs of this Studio service.",
             ])
-            status, result = self.card_request(switch["card_id"], "confirm")
-            self.assertEqual(status, 200, result)
-            self.assertEqual(result["status"], "executed")
-            self.assertEqual(
-                (result["receipt"]["path"], result["receipt"]["generation"]),
-                (str(self.repo_b), 2),
-            )
+            self.confirm_switch(switch, self.repo_b, 2)
 
         status, info = self.get("/api/workspace/info")
         self.assertEqual((status, info["path"], info["generation"]), (200, str(self.repo_b), 2))
@@ -206,26 +226,16 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
             "Switched back to A.",
         ])
         with patch.object(web_assistant, "chat_completions", model.http):
-            first_events = self.ask("Switch to B", session_id=self.chat_two_id)
-            self.done(first_events, "Switched to B.")
-            to_b = self.only_card(first_events)
-            status, first = self.card_request(to_b["card_id"], "confirm")
-            self.assertEqual(status, 200, first)
-            self.assertEqual((first["receipt"]["path"], first["receipt"]["generation"]),
-                             (str(self.repo_b), 2))
+            to_b = self.preview_card("Switch to B", "Switched to B.", self.chat_two_id)
+            self.confirm_switch(to_b, self.repo_b, 2)
 
             self.append_event(self.repo_a, self.run_a, marker)
             status, missing = self.get(f"/api/runs/{self.run_a}")
             self.assertEqual(status, 404, missing)
             self.assertEqual(self.studio.store.get_run(self.run_b)["status"], "RUNNING")
 
-            second_events = self.ask("Switch back to A", session_id=self.chat_two_id)
-            self.done(second_events, "Switched back to A.")
-            to_a = self.only_card(second_events)
-            status, second = self.card_request(to_a["card_id"], "confirm")
-            self.assertEqual(status, 200, second)
-            self.assertEqual((second["receipt"]["path"], second["receipt"]["generation"]),
-                             (str(self.repo_a), 3))
+            to_a = self.preview_card("Switch back to A", "Switched back to A.", self.chat_two_id)
+            self.confirm_switch(to_a, self.repo_a, 3)
 
         status, snapshot = self.get(f"/api/runs/{self.run_a}")
         self.assertEqual(status, 200, snapshot)
@@ -245,13 +255,9 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
             "Switch preview ready.",
         ])
         with patch.object(web_assistant, "chat_completions", setup_model.http):
-            budget_events = self.ask("Preview a cheaper budget", session_id=self.chat_one_id)
-            self.done(budget_events, "Budget preview ready.")
-            budget = self.only_card(budget_events)
+            budget = self.preview_card("Preview a cheaper budget", "Budget preview ready.", self.chat_one_id)
             self.assertEqual(budget["session_id"], self.chat_one_id)
-            switch_events = self.ask("Switch to the other workspace", session_id=self.chat_two_id)
-            self.done(switch_events, "Switch preview ready.")
-            switch = self.only_card(switch_events)
+            switch = self.preview_card("Switch to the other workspace", "Switch preview ready.", self.chat_two_id)
             self.assertEqual(switch["session_id"], self.chat_two_id)
 
         release = threading.Event()
@@ -267,12 +273,7 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
                 future = pool.submit(self.ask, "Change the budget now", session_id=self.chat_one_id)
                 try:
                     self.assertTrue(blocked_model.started.wait(5))
-                    status, confirmed = self.card_request(switch["card_id"], "confirm")
-                    self.assertEqual(status, 200, confirmed)
-                    self.assertEqual(
-                        (confirmed["receipt"]["path"], confirmed["receipt"]["generation"]),
-                        (str(self.repo_b), 2),
-                    )
+                    self.confirm_switch(switch, self.repo_b, 2)
                 finally:
                     release.set()
                 events = future.result(timeout=15)
@@ -297,21 +298,13 @@ class AssistantWorkspaceSwitchTests(AssistantChatCase):
             "Switched back to A.",
         ])
         with patch.object(web_assistant, "chat_completions", model.http):
-            budget_events = self.ask("Preview a cheaper budget", session_id=self.chat_one_id)
-            self.done(budget_events, "Budget preview ready.")
-            budget = self.only_card(budget_events)
+            budget = self.preview_card("Preview a cheaper budget", "Budget preview ready.", self.chat_one_id)
 
-            to_b_events = self.ask("Switch to B", session_id=self.chat_two_id)
-            self.done(to_b_events, "Switched to B.")
-            to_b = self.only_card(to_b_events)
-            status, first = self.card_request(to_b["card_id"], "confirm")
-            self.assertEqual((status, first["receipt"]["generation"]), (200, 2))
+            to_b = self.preview_card("Switch to B", "Switched to B.", self.chat_two_id)
+            self.confirm_switch(to_b, self.repo_b, 2)
 
-            to_a_events = self.ask("Switch back to A", session_id=self.chat_two_id)
-            self.done(to_a_events, "Switched back to A.")
-            to_a = self.only_card(to_a_events)
-            status, second = self.card_request(to_a["card_id"], "confirm")
-            self.assertEqual((status, second["receipt"]["generation"]), (200, 3))
+            to_a = self.preview_card("Switch back to A", "Switched back to A.", self.chat_two_id)
+            self.confirm_switch(to_a, self.repo_a, 3)
 
         self.assertEqual(self.get("/api/workspace/info")[1]["generation"], 3)
         self.assert_stale(str(budget["card_id"]), "workspace_changed")

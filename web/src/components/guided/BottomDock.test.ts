@@ -1,5 +1,5 @@
 import { receiptCases } from './gateReceipt.testSupport';
-import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type GateLiveLog, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
@@ -7,7 +7,9 @@ import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { collectElements, elements, findAncestor, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import {
+  clickNode, collectElements, findAncestor, memoryStorage, mount, propsOf, TestElement, unmountAll, type TestNode,
+} from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import {
   BottomDock,
@@ -23,15 +25,6 @@ import {
   modelCalls,
   type BottomDockProps,
 } from './BottomDock';
-
-function memoryStorage(initial: Record<string, string> = {}) {
-  const values = new Map(Object.entries(initial));
-  return {
-    values,
-    getItem: vi.fn((key: string) => values.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => { values.set(key, value); }),
-  };
-}
 
 function useStorage(initial: Record<string, string> = {}) {
   const storage = memoryStorage(initial);
@@ -60,6 +53,15 @@ function receipt(eventId: number, exitCode: number, extra: Partial<GateReceipt> 
     passed: exitCode === 0, duration_sec: 2.5, output_tail: `tail ${eventId}`, created_at: 100 + eventId, ...extra };
 }
 
+/** What is on screen, written as HTML. */
+function html(node: TestNode): string {
+  if (!(node instanceof TestElement)) {
+    return node.textContent.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  }
+  const attributes = Object.entries(node.attributes).map(([name, value]) => ` ${name}="${value}"`);
+  return `<${node.nodeName.toLowerCase()}${attributes.join('')}>${node.childNodes.map(html).join('')}</${node.nodeName.toLowerCase()}>`;
+}
+
 function props(extra: Partial<BottomDockProps> = {}): BottomDockProps {
   return { runId: 'run-abc123', snapshot, receipts: [], locale: 'en', loadArtifact: vi.fn(), ...extra };
 }
@@ -70,6 +72,8 @@ function render(extra: Partial<BottomDockProps> = {}) {
 
 afterEach(() => {
   unmountAll();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   dispatchLanding({ view: 'none' }, { local: true, onLab: false });
   setLandingNavigator();
   setLandingNotifier();
@@ -89,6 +93,7 @@ describe('collapsed dock', () => {
     expect(html).not.toContain('role="tablist"');
     expect(html).not.toContain('role="tabpanel"');
     const latest = /data-field="latest"[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? '';
+    expect(latest).toContain(new Date(103000).toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     expect(latest).toContain('Task Failed');
     expect(latest).toContain('T1');
     expect(latest).toContain('Task execution failed');
@@ -106,6 +111,7 @@ describe('collapsed dock', () => {
     ] } });
     const latest = /<p class="bottom-dock__latest"[^>]*>[\s\S]*?<\/p>/.exec(html)?.[0] ?? '';
     expect(latest).toMatch(/title="[^"]*Verification stopped after checking the configured files/);
+    expect(latest).toContain(new Date(105000).toLocaleTimeString('zh', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     expect(latest).toContain('任务执行失败 · ' + raw);
     expect(latest).not.toContain('事件详情（英文原文）');
   });
@@ -239,166 +245,7 @@ describe('expanded dock', () => {
 });
 
 describe('dock interactions', () => {
-  async function mountDock(extra: Partial<BottomDockProps> = {}) {
-    const localStorage = (globalThis.window as unknown as { localStorage?: unknown } | undefined)?.localStorage;
-    let view: ReactNode;
-    let dockProps = props(extra);
-    const renderBottomDock = (BottomDock as unknown as { type: (p: BottomDockProps) => ReactNode }).type;
-    function Probe() { view = renderBottomDock(dockProps); return null; }
-    const { render } = await mount(createElement(Probe), {
-      setup: ({ win }) => { if (localStorage) Object.assign(win, { localStorage }); },
-    });
-    const find = (predicate: (node: ReactElement<Record<string, unknown>>) => boolean) => {
-      const node = elements(view).find(predicate);
-      assert(node, 'Expected a matching dock element');
-      return node;
-    };
-    const click = async (node: ReactElement<Record<string, unknown>>) => {
-      await act(async () => { (node.props.onClick as () => void)(); });
-    };
-    const text = () => renderToStaticMarkup(createElement('div', null, view));
-    const rerender = async (next: Partial<BottomDockProps>) => {
-      dockProps = { ...dockProps, ...next };
-      await render(createElement(Probe));
-    };
-    return { find, click, text, rerender };
-  }
-
-  test.each([
-    ['{"verdict":"PASS","summary":"**Checks passed**"}', '<strong>Checks passed</strong>', '  &quot;verdict&quot;: &quot;PASS&quot;'],
-    ['["first","second"]', '', '  &quot;second&quot;'],
-    ['{"summary":" ","result":"**Fallback summary**"}', '<strong>Fallback summary</strong>', '  &quot;result&quot;:'],
-  ])('formats JSON artifacts and Markdown prompts, and can return both to raw text', async (output, summary, indentedJson) => {
-    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
-    const prompt = '## Instructions\n\n- One step\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))';
-    const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
-      output: { text: output, truncated: false, bytes: output.length },
-      prompt: { text: prompt, truncated: false, bytes: prompt.length } };
-    const dock = await mountDock({ loadArtifact: vi.fn().mockResolvedValue(artifact) });
-    await dock.click(dock.find((node) => node.props['data-call'] === 2));
-
-    const formatted = dock.text();
-    expect(formatted.match(/data-artifact-view="markdown"/g)).toHaveLength(2);
-    expect(formatted).toMatch(/<pre><code>[\s\S]*?<\/code><\/pre>/);
-    expect(formatted.replace(/<span data-code="\w+">([\s\S]*?)<\/span>/g, '$1')).toContain('\n' + indentedJson);
-    if (summary) expect(formatted).toContain(summary);
-    expect(formatted).toContain('<h2>Instructions</h2>');
-    expect(formatted).toContain('<li>One step</li>');
-    expect(formatted).toContain('&lt;img src=x onerror=alert(1)&gt;');
-    expect(formatted).not.toMatch(/<img|href="javascript:/);
-    expect(formatted.match(/aria-label="Output display mode"/g)).toHaveLength(2);
-    await dock.click(dock.find((node) => node.type === 'button' && node.props.children === 'Raw'));
-    expect(dock.text().match(/<pre[^>]*data-artifact-view="raw"/g)).toHaveLength(2);
-    expect(dock.text()).toContain('## Instructions');
-    expect(dock.text()).toContain(output.replaceAll('"', '&quot;'));
-    await dock.click(dock.find((node) => node.type === 'button' && node.props.children === 'Formatted'));
-    expect(dock.text()).toContain('<h2>Instructions</h2>');
-  });
-
-  test('only the user\'s own expand and tab choice are stored; collapsed and Timeline by default', async () => {
-    const storage = useStorage();
-    const dock = await mountDock();
-    expect(dock.find((node) => node.props.className === 'bottom-dock__toggle').props['aria-expanded']).toBe(false);
-    expect(storage.setItem).not.toHaveBeenCalled();
-    await dock.click(dock.find((node) => node.props.className === 'bottom-dock__toggle'));
-    expect(storage.setItem).toHaveBeenCalledWith(DOCK_OPEN_KEY, 'open');
-    expect(dock.find((node) => node.props['data-tab'] === 'timeline' && node.props.role === 'tab').props['aria-selected']).toBe(true);
-    await dock.click(dock.find((node) => node.props['data-tab'] === 'gates' && node.props.role === 'tab'));
-    expect(storage.setItem).toHaveBeenLastCalledWith(DOCK_TAB_KEY, 'gates');
-    expect(storage.setItem).toHaveBeenCalledTimes(2);
-    expect(dock.find((node) => node.props.role === 'tabpanel').props['data-tab']).toBe('gates');
-    await dock.click(dock.find((node) => node.props.className === 'bottom-dock__toggle'));
-    expect(storage.values.get(DOCK_OPEN_KEY)).toBe('closed');
-  });
-
-  test('loads the Relay tab on selection and refreshes it when the latest event or run status changes', async () => {
-    useStorage();
-    const emptyTimeline: RelayTimelineResponse = { run_id: 'run-abc123', calls: 0, lanes: [], range: null };
-    let finishFirst!: (value: RelayTimelineResponse) => void;
-    const first = new Promise<RelayTimelineResponse>((resolve) => { finishFirst = resolve; });
-    const loadRelayTimeline = vi.fn<() => Promise<RelayTimelineResponse>>()
-      .mockReturnValueOnce(first)
-      .mockRejectedValueOnce(new Error('Read failed'))
-      .mockResolvedValue(emptyTimeline);
-    const dock = await mountDock({ loadRelayTimeline });
-    const toggle = () => dock.find((node) => node.props.className === 'bottom-dock__toggle');
-    const tab = (name: string) => dock.find((node) => node.props.role === 'tab' && node.props['data-tab'] === name);
-
-    expect(toggle().props['aria-expanded']).toBe(false);
-    expect(loadRelayTimeline).not.toHaveBeenCalled();
-    await dock.click(toggle());
-    expect(tab('timeline').props['aria-selected']).toBe(true);
-    expect(loadRelayTimeline).not.toHaveBeenCalled();
-    await dock.click(tab('relay'));
-    expect(loadRelayTimeline).toHaveBeenCalledOnce();
-    expect(dock.text()).toContain(copy.relayNote);
-    expect(dock.text()).toContain(relay.handoff.loading);
-    await act(async () => finishFirst(emptyTimeline));
-    expect(dock.text()).toContain(copy.noCalls);
-
-    await dock.rerender({ snapshot: { ...snapshot, events: [...snapshot.events] } });
-    expect(loadRelayTimeline).toHaveBeenCalledOnce();
-    const events = [...snapshot.events, { id: 5, kind: 'task_progress' }];
-    await dock.rerender({ snapshot: { ...snapshot, events } });
-    expect(loadRelayTimeline).toHaveBeenCalledTimes(2);
-    expect(dock.text()).toContain(copy.relayFailed);
-    await dock.rerender({ snapshot: { ...snapshot, events, run: { ...snapshot.run, status: 'PAUSED' } } });
-    expect(loadRelayTimeline).toHaveBeenCalledTimes(3);
-    expect(dock.text()).toContain(copy.noCalls);
-
-    await dock.click(toggle());
-    await dock.rerender({ snapshot });
-    expect(loadRelayTimeline).toHaveBeenCalledTimes(3);
-  });
-
-  test('a call without an artifact key, a 404 and a missing part all read "Not recorded"; a cut text says so', async () => {
-    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
-    const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
-      prompt: null, output: { text: 'The plan output', truncated: true, bytes: 900000 } };
-    const missing = vi.fn<(key: string) => Promise<RunArtifactResponse>>().mockRejectedValue(new ApiError(404, 'not found'));
-    let dock = await mountDock({ loadArtifact: missing });
-    const call = (id: number) => dock.find((node) => node.props['data-call'] === id);
-
-    await dock.click(call(3));
-    expect(missing).not.toHaveBeenCalled();
-    expect(dock.text()).toContain(relay.notRecorded);
-
-    await dock.click(call(2));
-    expect(missing).toHaveBeenCalledWith('plan_attempt_1');
-    expect(dock.text()).toContain(relay.notRecorded);
-    expect(dock.text()).not.toContain('not found');
-    unmountAll();
-    const found = vi.fn<(key: string) => Promise<RunArtifactResponse>>().mockResolvedValue(artifact);
-    dock = await mountDock({ loadArtifact: found });
-    await dock.click(call(2));
-    expect(found).toHaveBeenCalledWith('plan_attempt_1');
-    const html = dock.text();
-    expect(html).toContain('The plan output');
-    expect(html).toContain(relay.handoff.truncated);
-    expect(html).toContain(copy.output);
-    expect(html).toContain(copy.prompt);
-    // The prompt was not saved for this call.
-    expect(html).toContain(relay.notRecorded);
-  });
-
-  test('opening a call again reads its output once the call has saved it', async () => {
-    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
-    const prompt = { text: 'Build it', truncated: false, bytes: 8 };
-    const loadArtifact = vi.fn<(key: string) => Promise<RunArtifactResponse>>()
-      .mockResolvedValueOnce({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt, output: null })
-      .mockResolvedValue({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt,
-        output: { text: 'Saved reply', truncated: false, bytes: 11 } });
-    const dock = await mountDock({ loadArtifact });
-    const call = () => dock.find((node) => node.props['data-call'] === 2);
-
-    await dock.click(call());
-    expect(dock.text()).toContain(relay.notRecorded);
-    await dock.click(call());
-    expect(loadArtifact).toHaveBeenCalledTimes(2);
-    expect(dock.text()).toContain('Saved reply');
-    await dock.click(call());
-    expect(loadArtifact).toHaveBeenCalledTimes(2);
-  });
+  type Scrollable = TestElement & { scrollTop: number; scrollHeight: number; clientHeight: number };
 
   async function renderDock(stored: Record<string, string>, extra: Partial<BottomDockProps> = {}) {
     const storage = memoryStorage(stored);
@@ -416,8 +263,146 @@ describe('dock interactions', () => {
       assert(node, 'Expected a matching dock element');
       return node;
     };
-    return { container, rerender, one, storage };
+    const call = (id: number) => one((el) => el.getAttribute('data-call') === String(id));
+    const tab = (name: string) => one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === name);
+    const toggle = () => one((el) => el.className === 'bottom-dock__toggle');
+    const list = () => one((el) => el.tagName === 'OL') as Scrollable;
+    const scroll = (scrollTop: number, scrollHeight = 1000) => {
+      const target = Object.assign(list(), { scrollHeight, clientHeight: 200, scrollTop });
+      act(() => { (propsOf(target).onScroll as (event: { currentTarget: Scrollable }) => void)({ currentTarget: target }); });
+    };
+    const unread = () => collectElements(container, (el) => el.className === 'bottom-dock__unread')[0];
+    return { container, rerender, one, storage, text: () => html(container), call, tab, toggle, list, scroll, unread };
   }
+
+  test.each([
+    ['{"verdict":"PASS","summary":"**Checks passed**"}', '<strong>Checks passed</strong>'],
+    ['["first","second"]', ''],
+    ['{"summary":" ","result":"**Fallback summary**"}', '<strong>Fallback summary</strong>'],
+  ])('formats JSON artifact %s and Markdown prompts, and can return both to raw text', async (output, summary) => {
+    const prompt = '## Instructions\n\n- One step\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))';
+    const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
+      output: { text: output, truncated: false, bytes: output.length },
+      prompt: { text: prompt, truncated: false, bytes: prompt.length } };
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { loadArtifact: vi.fn().mockResolvedValue(artifact) });
+    const button = (label: string) => dock.one((el) => el.tagName === 'BUTTON' && el.textContent === label);
+    await clickNode(dock.call(2));
+    await act(async () => { await import('../ui/markdown/highlighter'); });
+    const formatted = dock.text();
+    expect(formatted.match(/data-artifact-view="markdown"/g)).toHaveLength(2);
+    expect(formatted).toMatch(/<pre><code>[\s\S]*?<\/code><\/pre>/);
+    expect(dock.container.find('pre')?.textContent).toBe(JSON.stringify(JSON.parse(output), null, 2));
+    if (summary) expect(formatted).toContain(summary);
+    expect(formatted).toContain('<h2>Instructions</h2>');
+    expect(formatted).toContain('<li>One step</li>');
+    expect(formatted).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(formatted).not.toMatch(/<img|href="javascript:/);
+    expect(formatted.match(/aria-label="Output display mode"/g)).toHaveLength(2);
+    await clickNode(button('Raw'));
+    expect(dock.text().match(/<pre[^>]*data-artifact-view="raw"/g)).toHaveLength(2);
+    expect(dock.text()).toContain('## Instructions');
+    expect(dock.text()).toContain(output.replaceAll('"', '&quot;'));
+    await clickNode(button('Formatted'));
+    expect(dock.text()).toContain('<h2>Instructions</h2>');
+  });
+
+  test('only the user\'s own expand and tab choice are stored; collapsed and Timeline by default', async () => {
+    const { storage, ...dock } = await renderDock({});
+    expect(propsOf(dock.toggle())['aria-expanded']).toBe(false);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    await clickNode(dock.toggle());
+    expect(storage.setItem).toHaveBeenCalledWith(DOCK_OPEN_KEY, 'open');
+    expect(propsOf(dock.tab('timeline'))['aria-selected']).toBe(true);
+    await clickNode(dock.tab('gates'));
+    expect(storage.setItem).toHaveBeenLastCalledWith(DOCK_TAB_KEY, 'gates');
+    expect(storage.setItem).toHaveBeenCalledTimes(2);
+    expect(propsOf(dock.one((el) => el.getAttribute('role') === 'tabpanel'))['data-tab']).toBe('gates');
+    await clickNode(dock.toggle());
+    expect(storage.data.get(DOCK_OPEN_KEY)).toBe('closed');
+  });
+
+  test('loads the Relay tab on selection and refreshes it when the latest event or run status changes', async () => {
+    const emptyTimeline: RelayTimelineResponse = { run_id: 'run-abc123', calls: 0, lanes: [], range: null };
+    let finishFirst!: (value: RelayTimelineResponse) => void;
+    const first = new Promise<RelayTimelineResponse>((resolve) => { finishFirst = resolve; });
+    const loadRelayTimeline = vi.fn<() => Promise<RelayTimelineResponse>>()
+      .mockReturnValueOnce(first)
+      .mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValue(emptyTimeline);
+    const dock = await renderDock({}, { loadRelayTimeline });
+    const { tab, toggle } = dock;
+
+    expect(propsOf(toggle())['aria-expanded']).toBe(false);
+    expect(loadRelayTimeline).not.toHaveBeenCalled();
+    await clickNode(toggle());
+    expect(propsOf(tab('timeline'))['aria-selected']).toBe(true);
+    expect(loadRelayTimeline).not.toHaveBeenCalled();
+    await clickNode(tab('relay'));
+    expect(loadRelayTimeline).toHaveBeenCalledOnce();
+    expect(dock.text()).toContain(copy.relayNote);
+    expect(dock.text()).toContain(relay.handoff.loading);
+    await act(async () => finishFirst(emptyTimeline));
+    expect(dock.text()).toContain(copy.noCalls);
+
+    await dock.rerender({ snapshot: { ...snapshot, events: [...snapshot.events] } });
+    expect(loadRelayTimeline).toHaveBeenCalledOnce();
+    const events = [...snapshot.events, { id: 5, kind: 'task_progress' }];
+    await dock.rerender({ snapshot: { ...snapshot, events } });
+    expect(loadRelayTimeline).toHaveBeenCalledTimes(2);
+    expect(dock.text()).toContain(copy.relayFailed);
+    await dock.rerender({ snapshot: { ...snapshot, events, run: { ...snapshot.run, status: 'PAUSED' } } });
+    expect(loadRelayTimeline).toHaveBeenCalledTimes(3);
+    expect(dock.text()).toContain(copy.noCalls);
+
+    await clickNode(toggle());
+    await dock.rerender({ snapshot });
+    expect(loadRelayTimeline).toHaveBeenCalledTimes(3);
+  });
+
+  test('a call without an artifact key, a 404 and a missing part all read "Not recorded"; a cut text says so', async () => {
+    const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
+      prompt: null, output: { text: 'The plan output', truncated: true, bytes: 900000 } };
+    const missing = vi.fn<(key: string) => Promise<RunArtifactResponse>>().mockRejectedValue(new ApiError(404, 'not found'));
+    let dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { loadArtifact: missing });
+
+    await clickNode(dock.call(3));
+    expect(missing).not.toHaveBeenCalled();
+    expect(dock.text()).toContain(relay.notRecorded);
+
+    await clickNode(dock.call(2));
+    expect(missing).toHaveBeenCalledWith('plan_attempt_1');
+    expect(dock.text()).toContain(relay.notRecorded);
+    expect(dock.text()).not.toContain('not found');
+    unmountAll();
+    const found = vi.fn<(key: string) => Promise<RunArtifactResponse>>().mockResolvedValue(artifact);
+    dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { loadArtifact: found });
+    await clickNode(dock.call(2));
+    expect(found).toHaveBeenCalledWith('plan_attempt_1');
+    const saved = dock.text();
+    expect(saved).toContain('The plan output');
+    expect(saved).toContain(relay.handoff.truncated);
+    expect(saved).toContain(copy.output);
+    expect(saved).toContain(copy.prompt);
+    // The prompt was not saved for this call.
+    expect(saved).toContain(relay.notRecorded);
+  });
+
+  test('opening a call again reads its output once the call has saved it', async () => {
+    const prompt = { text: 'Build it', truncated: false, bytes: 8 };
+    const loadArtifact = vi.fn<(key: string) => Promise<RunArtifactResponse>>()
+      .mockResolvedValueOnce({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt, output: null })
+      .mockResolvedValue({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt,
+        output: { text: 'Saved reply', truncated: false, bytes: 11 } });
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { loadArtifact });
+
+    await clickNode(dock.call(2));
+    expect(dock.text()).toContain(relay.notRecorded);
+    await clickNode(dock.call(2));
+    expect(loadArtifact).toHaveBeenCalledTimes(2);
+    expect(dock.text()).toContain('Saved reply');
+    await clickNode(dock.call(2));
+    expect(loadArtifact).toHaveBeenCalledTimes(2);
+  });
 
   test('the timeline follows new events only while the user is at its bottom, and reopens at the bottom', async () => {
     const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
@@ -426,31 +411,23 @@ describe('dock interactions', () => {
       events = [...events, { id, kind: 'task_progress', created_at: 100 + id }];
       await dock.rerender({ snapshot: { ...snapshot, events } });
     };
-    type Scrollable = TestElement & { scrollTop: number; scrollHeight: number; clientHeight: number };
-    const scroll = (list: Scrollable, scrollTop: number) => {
-      list.scrollTop = scrollTop;
-      act(() => { (propsOf(list).onScroll as (event: { currentTarget: Scrollable }) => void)({ currentTarget: list }); });
-    };
-    const timeline = () => dock.one((el) => el.tagName === 'OL') as Scrollable;
-
-    const list = Object.assign(timeline(), { scrollHeight: 1000, clientHeight: 200, scrollTop: 800 });
+    const list = dock.list();
     // Scrolled up to read an older event: new events leave the position alone.
-    scroll(list, 300);
+    dock.scroll(300);
     list.scrollHeight = 1100;
     await push(5);
     expect(list.scrollTop).toBe(300);
     // Back within a few lines of the bottom: the newest event is followed again.
-    scroll(list, 880);
+    dock.scroll(880, 1100);
     list.scrollHeight = 1200;
     await push(6);
     expect(list.scrollTop).toBe(1200);
 
     // Collapsing and reopening starts at the newest event even after scrolling up.
-    scroll(list, 100);
-    const toggle = () => dock.one((el) => el.className === 'bottom-dock__toggle');
-    await act(async () => { (propsOf(toggle()).onClick as () => void)(); });
-    await act(async () => { (propsOf(toggle()).onClick as () => void)(); });
-    const reopened = Object.assign(timeline(), { scrollHeight: 1300, clientHeight: 200, scrollTop: 0 });
+    dock.scroll(100, 1200);
+    await clickNode(dock.toggle());
+    await clickNode(dock.toggle());
+    const reopened = Object.assign(dock.list(), { scrollHeight: 1300, clientHeight: 200, scrollTop: 0 });
     await push(7);
     expect(reopened.scrollTop).toBe(1300);
   });
@@ -461,14 +438,7 @@ describe('dock interactions', () => {
       events: Array.from({ length: 200 }, (_, index) => ({ id: last - 199 + index, kind: 'task_progress' })) });
     const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' }, { snapshot: page(200) });
     const show = (last: number, extra: Partial<BottomDockProps> = {}) => dock.rerender({ snapshot: page(last), ...extra });
-    type Scrollable = TestElement & { scrollTop: number; scrollHeight: number; clientHeight: number };
-    const list = () => dock.one((el) => el.tagName === 'OL') as Scrollable;
-    const scroll = (scrollTop: number) => {
-      const target = Object.assign(list(), { scrollHeight: 1000, clientHeight: 200, scrollTop });
-      act(() => { (propsOf(target).onScroll as (event: { currentTarget: Scrollable }) => void)({ currentTarget: target }); });
-    };
-    const button = () => collectElements(dock.container, (el) => el.className === 'bottom-dock__unread')[0];
-    const press = (el: TestElement) => act(async () => { (propsOf(el).onClick as () => void)(); });
+    const { list, scroll, tab, toggle, unread: button } = dock;
 
     scroll(760);
     expect(button()).toBeUndefined();
@@ -485,18 +455,16 @@ describe('dock interactions', () => {
     expect(list().scrollTop).toBe(759);
     expect(dock.container.ownerDocument.activeElement).not.toBe(list());
 
-    await press(button());
+    await clickNode(button());
     expect(list().scrollTop).toBe(1000);
     expect(button()).toBeUndefined();
     expect(dock.container.ownerDocument.activeElement).toBe(list());
     await show(504);
     expect(button()).toBeUndefined();
 
-    const tab = (name: string) => dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === name);
-    const toggle = () => dock.one((el) => el.className === 'bottom-dock__toggle');
     for (const leave of [
-      async () => { await press(tab('gates')); await press(tab('timeline')); },
-      async () => { await press(toggle()); await press(toggle()); },
+      async () => { await clickNode(tab('gates')); await clickNode(tab('timeline')); },
+      async () => { await clickNode(toggle()); await clickNode(toggle()); },
       () => show(505, { runId: 'run-other' }),
     ]) {
       scroll(100);
@@ -506,17 +474,153 @@ describe('dock interactions', () => {
     }
   });
 
+  describe('finding an event in the timeline', () => {
+    const events = [
+      { id: 1, kind: 'task_progress', task_id: 'T1', message: 'Halfway', created_at: 101 },
+      { id: 2, kind: 'task_failed', task_id: 'T2', message: 'Step [7] 验证中断',
+        payload: { token: 'hidden-value' }, created_at: 102 },
+      { id: 3, kind: 'task_progress', task_id: 'T1', message: 'Halfway', created_at: 103 },
+    ];
+    const at = (list: LiveRunSnapshot['events']) => ({ snapshot: { ...snapshot, events: list } });
+
+    async function findDock() {
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' }, at(events));
+      const input = () => dock.one((el) => el.tagName === 'INPUT');
+      const type = (value: string) => act(async () => {
+        (propsOf(input()).onChange as (event: object) => void)({ currentTarget: { value } });
+      });
+      const key = async (name: string, extra: object = {}) => {
+        const event = { key: name, shiftKey: false, nativeEvent: {}, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...extra };
+        await act(async () => { (propsOf(input()).onKeyDown as (event: object) => void)(event); });
+        return event;
+      };
+      const rows = () => dock.list().findAll('li');
+      const found = () => rows().filter((el) => el.hasAttribute('aria-current')).map((el) => el.getAttribute('data-event-id'));
+      const status = () => dock.one((el) => el.getAttribute('role') === 'status').textContent;
+      const button = (label: string) => dock.one((el) => el.getAttribute('aria-label') === label);
+      return { ...dock, input, type, key, rows, found, status, button };
+    }
+
+    test('counts matches without moving, then cycles both ways among all the events', async () => {
+      const dock = await findDock();
+      dock.scroll(300);
+      const format = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+      await dock.type(' t1 ');
+      expect(dock.status()).toBe(copy.findStatus(0, 2));
+      expect([dock.list().scrollTop, dock.found()]).toEqual([300, []]);
+      dock.rows()[2].rect = { ...dock.rows()[2].rect, top: 500 };
+      await dock.key('Enter');
+      expect(dock.found()).toEqual(['1']);
+      await clickNode(dock.button(copy.findNext));
+      expect([dock.found(), dock.status()]).toEqual([['3'], copy.findStatus(2, 2)]);
+      // Each landing centres its 20px row in the 200px list; the second row lies 400px further down.
+      expect(dock.list().scrollTop).toBe(300 - 90 + 400 - 90);
+      await dock.key('Enter');
+      expect(dock.found()).toEqual(['1']);
+      await dock.key('Enter', { shiftKey: true });
+      expect(dock.found()).toEqual(['3']);
+      await clickNode(dock.button(copy.findPrevious));
+      expect(dock.found()).toEqual(['1']);
+      expect(dock.rows()).toHaveLength(3);
+      expect(format).not.toHaveBeenCalled();
+    });
+
+    test('reads the original note as plain text and opens it, but not hidden payloads, times or labels', async () => {
+      const dock = await findDock();
+      for (const absent of ['hidden-value', MESSAGES.en.inspector.originalNote, ':01', '.*', '<li']) {
+        await dock.type(absent);
+        expect(dock.status()).toBe(copy.findStatus(0, 0));
+        expect(propsOf(dock.button(copy.findNext)).disabled).toBe(true);
+        await dock.key('Enter');
+        expect(dock.found()).toEqual([]);
+      }
+      const note = dock.list().find('details')!;
+      // At minimum height the expanded note may be below the entire visible part of the row.
+      Object.assign(dock.list(), { scrollTop: 300, clientHeight: 38 });
+      dock.rows()[1].rect.height = 80;
+      Object.assign(note.find('pre')!.rect, { top: 144, height: 36 });
+      await dock.type('step [7]');
+      expect(note.open).toBe(false);
+      await dock.key('Enter');
+      expect([dock.found(), note.open]).toEqual([['2'], true]);
+      expect(dock.list().scrollTop).toBe(300 + 44 - 1);
+      await dock.type('failed');
+      await dock.key('Enter');
+      expect(note.open).toBe(true);
+    });
+
+    test('leaves keys to an input method; Escape clears first and only then belongs to the page', async () => {
+      const dock = await findDock();
+      await dock.type('T1');
+      for (const composing of [{ nativeEvent: { isComposing: true } }, { keyCode: 229 }]) {
+        for (const name of ['Enter', 'Escape']) {
+          expect((await dock.key(name, composing)).preventDefault).not.toHaveBeenCalled();
+        }
+      }
+      expect([dock.found(), propsOf(dock.input()).value]).toEqual([[], 'T1']);
+      await dock.key('Enter');
+      expect((await dock.key('Escape')).stopPropagation).toHaveBeenCalledOnce();
+      expect([dock.found(), propsOf(dock.input()).value, dock.status()]).toEqual([[], '', '']);
+      expect((await dock.key('Escape')).stopPropagation).not.toHaveBeenCalled();
+    });
+
+    test('new events update the count but never pull the reader off a match, even at the bottom', async () => {
+      const dock = await findDock();
+      dock.scroll(800);
+      dock.rows()[2].rect = { ...dock.rows()[2].rect, top: 190 };
+      await dock.type('T1');
+      await dock.key('Enter', { shiftKey: true });
+      // The browser reports the landing itself as a scroll that ends at the bottom.
+      dock.scroll(800);
+      await dock.rerender(at([...events, { ...events[0], id: 4 }]));
+      expect([dock.list().scrollTop, dock.unread().textContent, dock.status()]).toEqual([800, '↓ 1', copy.findStatus(2, 3)]);
+      dock.scroll(822, 1022); // The reader scrolls down to the new end, less than the follow distance away.
+      await dock.rerender(at([...events, { ...events[0], id: 4 }, { ...events[0], id: 5 }]));
+      expect([dock.list().scrollTop, dock.unread()?.textContent]).toEqual([1022, undefined]);
+      await dock.key('Enter', { shiftKey: true });
+      // A match that left the latest 200 events is no longer the current one.
+      await dock.rerender(at([{ ...events[0], id: 4 }]));
+      expect([dock.found(), dock.status()]).toEqual([[], copy.findStatus(0, 1)]);
+      await dock.key('Escape');
+      expect(dock.unread()).toBeUndefined();
+      await dock.type('T1');
+      await dock.key('Enter');
+      await clickNode(dock.unread());
+      expect([dock.list().scrollTop, dock.unread()]).toEqual([1022, undefined]);
+    });
+
+    test('matches the language on screen, and starts over on another run, tab or reopening', async () => {
+      const dock = await findDock();
+      await dock.type('任务失败');
+      expect(dock.status()).toBe(copy.findStatus(0, 0));
+      await dock.rerender({ locale: 'zh' });
+      expect(dock.status()).toBe(MESSAGES.zh.guided.dock.findStatus(0, 1));
+      for (const leave of [
+        () => dock.rerender({ runId: 'run-other' }),
+        async () => { await clickNode(dock.tab('gates')); await clickNode(dock.tab('timeline')); },
+        async () => { await clickNode(dock.toggle()); await clickNode(dock.toggle()); },
+      ]) {
+        await dock.type('T1');
+        await dock.key('Enter');
+        expect(dock.found()).toEqual(['1']);
+        await leave();
+        expect([dock.found(), propsOf(dock.input()).value, dock.status()]).toEqual([[], '', '']);
+      }
+      await dock.rerender(at([]));
+      expect(collectElements(dock.container, (el) => el.tagName === 'INPUT')).toEqual([]);
+    });
+  });
+
   test('shows the action it is given; a disabled one stays focusable, says why and does nothing', async () => {
     const onAct = vi.fn();
     const dock = await renderDock({}, { action: { label: 'Go', primary: true, onAct } });
     const button = () => dock.one((el) => el.className === 'bottom-dock__action');
-    const press = () => act(async () => { (propsOf(button()).onClick as () => void)(); });
-    await press();
+    await clickNode(button());
     expect(onAct).toHaveBeenCalledOnce();
     expect(propsOf(button())['data-primary']).toBe('true');
 
     await dock.rerender({ action: { label: 'Go', primary: false, disabledReason: 'Not yet', onAct } });
-    await press();
+    await clickNode(button());
     expect(onAct).toHaveBeenCalledOnce();
     expect(propsOf(button())).toMatchObject({ 'aria-disabled': true, title: 'Not yet' });
     expect(propsOf(button()).disabled).toBeUndefined();
@@ -535,33 +639,22 @@ describe('dock interactions', () => {
       prompt: { text: '{"step":1}', truncated: false, bytes: 10 } };
     const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' },
       { loadArtifact: vi.fn().mockResolvedValue(artifact) });
-    const call = dock.one((el) => el.getAttribute('data-call') === '2');
-    await act(async () => { (propsOf(call).onClick as () => void)(); });
+    await clickNode(dock.call(2));
     expect(dock.container.textContent).toContain('Checks passed');
 
     const stringify = vi.spyOn(JSON, 'stringify');
-    try {
-      await dock.rerender({ snapshot: { ...snapshot, events: [...snapshot.events, { id: 5, kind: 'task_progress' }] } });
-      expect(stringify.mock.calls.filter((args) => args[2] === 2)).toEqual([]);
-    } finally {
-      stringify.mockRestore();
-    }
+    await dock.rerender({ snapshot: { ...snapshot, events: [...snapshot.events, { id: 5, kind: 'task_progress' }] } });
+    expect(stringify.mock.calls.filter((args) => args[2] === 2)).toEqual([]);
     expect(dock.container.textContent).toContain('Checks passed');
   });
 
   test.each(['toString', 'constructor', '__proto__'])('fetches and renders artifacts with prototype-colliding key %s without crashing', async (protoKey) => {
-    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
     let resolveArtifact!: (value: RunArtifactResponse) => void;
     const loadArtifact = vi.fn(() => new Promise<RunArtifactResponse>((resolve) => { resolveArtifact = resolve; }));
-    const protoSnapshot: LiveRunSnapshot = {
-      ...snapshot,
-      events: [
-        { id: 10, kind: 'role_invoked', actor: 'tactical_planner:sonnet', message: 'Invoking tactical_planner',
-          payload: { artifact_key: protoKey }, created_at: 200 },
-      ],
-    };
-    const dock = await mountDock({ snapshot: protoSnapshot, loadArtifact });
-    await dock.click(dock.find((node) => node.props['data-call'] === 10));
+    const invoked = { id: 10, kind: 'role_invoked', actor: 'tactical_planner:sonnet', message: 'Invoking tactical_planner',
+      payload: { artifact_key: protoKey }, created_at: 200 };
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { snapshot: { ...snapshot, events: [invoked] }, loadArtifact });
+    await clickNode(dock.call(10));
     expect(loadArtifact).toHaveBeenCalledWith(protoKey);
     expect(dock.text()).toContain(relay.handoff.loading);
 
@@ -575,69 +668,54 @@ describe('dock interactions', () => {
     expect(dock.text()).toContain(`Prompt for ${protoKey}`);
   });
 
-  test('a landing waits for the dock to mount, then opens and highlights the requested tab', async () => {
+  function landingSpies() {
     const navigate = vi.fn();
     const note = vi.fn();
     setLandingNavigator(navigate);
     setLandingNotifier(note);
-    expect(isDockMounted()).toBe(false);
+    return { navigate, note };
+  }
 
-    const route = parseHash('#/run/run-abc123/build?dock=gates');
-    const cancel = dispatchLanding(route, { local: true, onLab: false });
-    try {
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).not.toHaveBeenCalled();
+  const land = (hash: string) => act(async () => { dispatchLanding(parseHash(hash), { local: true, onLab: false }); });
 
-      const dock = await renderDock({});
-      const tab = dock.one((el) => el.className === 'bottom-dock__tab' && el.getAttribute('data-tab') === 'gates');
-      expect(tab.getAttribute('aria-selected')).toBe('true');
-      expect(tab.attributes['data-location-highlight']).toBe('true');
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledOnce();
-      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-abc123', stage: 'build' });
-    } finally {
-      cancel?.();
-    }
-  });
-
-  test('a landing on an already open dock selects and highlights the requested tab', async () => {
-    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
-
-    await act(async () => {
-      dispatchLanding(parseHash('#/run/run-abc123/signoff?dock=relay'), { local: true, onLab: false });
-    });
-
-    const tab = dock.one((el) => el.className === 'bottom-dock__tab' && el.getAttribute('data-tab') === 'relay');
+  function expectLanded(tab: TestElement, { navigate, note }: ReturnType<typeof landingSpies>, runId: string, stage: string) {
     expect(tab.getAttribute('aria-selected')).toBe('true');
     expect(tab.attributes['data-location-highlight']).toBe('true');
     expect(note).not.toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledOnce();
-    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-abc123', stage: 'signoff' });
+    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId, stage });
+  }
+
+  test('a landing waits for the dock to mount, then opens and highlights the requested tab', async () => {
+    const spies = landingSpies();
+    expect(isDockMounted()).toBe(false);
+
+    await land('#/run/run-abc123/build?dock=gates');
+    expect(spies.note).not.toHaveBeenCalled();
+    expect(spies.navigate).not.toHaveBeenCalled();
+
+    const dock = await renderDock({});
+    expectLanded(dock.tab('gates'), spies, 'run-abc123', 'build');
+  });
+
+  test('a landing on an already open dock selects and highlights the requested tab', async () => {
+    const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
+    const spies = landingSpies();
+    await land('#/run/run-abc123/signoff?dock=relay');
+    expectLanded(dock.tab('relay'), spies, 'run-abc123', 'signoff');
   });
 
   test("a landing for another run waits for that run's dock and leaves this one untouched", async () => {
     const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
-    const tab = (target: Awaited<ReturnType<typeof renderDock>>, name: string) =>
-      target.one((el) => el.className === 'bottom-dock__tab' && el.getAttribute('data-tab') === name);
-
-    await act(async () => {
-      dispatchLanding(parseHash('#/run/run-other/build?dock=gates'), { local: true, onLab: false });
-    });
+    const spies = landingSpies();
+    await land('#/run/run-other/build?dock=gates');
 
     // This dock belongs to run-abc123: run-other's request must not select Gates or store choices here.
     expect(dock.storage.setItem).not.toHaveBeenCalled();
-    expect(tab(dock, 'gates').getAttribute('aria-selected')).toBe('false');
-    expect(tab(dock, 'gates').attributes['data-location-highlight']).toBeUndefined();
-    expect(navigate).not.toHaveBeenCalled();
-    expect(note).not.toHaveBeenCalled();
+    expect(dock.tab('gates').getAttribute('aria-selected')).toBe('false');
+    expect(dock.tab('gates').attributes['data-location-highlight']).toBeUndefined();
+    expect(spies.navigate).not.toHaveBeenCalled();
+    expect(spies.note).not.toHaveBeenCalled();
 
     // The requested run's dock mounts and completes the still-pending landing.
     unmountAll();
@@ -645,31 +723,21 @@ describe('dock interactions', () => {
       runId: 'run-other',
       snapshot: { ...snapshot, run: { id: 'run-other', status: 'RUNNING' } },
     });
-    expect(tab(next, 'gates').getAttribute('aria-selected')).toBe('true');
-    expect(tab(next, 'gates').attributes['data-location-highlight']).toBe('true');
-    expect(next.storage.values.get(DOCK_OPEN_KEY)).toBe('open');
-    expect(next.storage.values.get(DOCK_TAB_KEY)).toBe('gates');
-    expect(note).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledOnce();
-    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-other', stage: 'build' });
+    expect(next.storage.data.get(DOCK_OPEN_KEY)).toBe('open');
+    expect(next.storage.data.get(DOCK_TAB_KEY)).toBe('gates');
+    expectLanded(next.tab('gates'), spies, 'run-other', 'build');
   });
 
-  test('a landing with no dock mounted stays pending without writing dock preferences', () => {
+  test('a landing with no dock mounted stays pending without writing dock preferences', async () => {
     const storage = useStorage();
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = landingSpies();
     expect(isDockMounted()).toBe(false);
 
-    const cancel = dispatchLanding(parseHash('#/run/run-abc123/build?dock=gates'), { local: true, onLab: false });
-    try {
-      expect(storage.setItem).not.toHaveBeenCalled();
-      expect(navigate).not.toHaveBeenCalled();
-      expect(note).not.toHaveBeenCalled();
-    } finally {
-      cancel?.();
-    }
+    await land('#/run/run-abc123/build?dock=gates');
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(note).not.toHaveBeenCalled();
+    dispatchLanding({ view: 'none' }, { local: true, onLab: false });
     // Cancelling the request leaves the collapsed Timeline choice exactly as the user left it.
     expect(storage.setItem).not.toHaveBeenCalled();
   });
@@ -677,14 +745,9 @@ describe('dock interactions', () => {
   test('an unmounted dock leaves a landing pending without writing preferences', async () => {
     const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
     unmountAll();
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = landingSpies();
 
-    act(() => {
-      dispatchLanding(parseHash('#/run/run-abc123/build?dock=relay'), { local: true, onLab: false });
-    });
+    await land('#/run/run-abc123/build?dock=relay');
 
     expect(dock.storage.setItem).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
@@ -692,8 +755,6 @@ describe('dock interactions', () => {
   });
 
   describe('live output of a running call', () => {
-    afterEach(() => { vi.useRealTimers(); });
-
     const live = MESSAGES.en.guided.liveOutput;
     const savedReply: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
       output: { text: 'Saved reply', truncated: false, bytes: 11 }, prompt: null };
@@ -716,15 +777,20 @@ describe('dock interactions', () => {
       const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' },
         { loadArtifact, loadLiveOutput, ...extra });
       const all = (predicate: (el: TestElement) => boolean) => collectElements(dock.container, predicate);
-      const press = async (el: TestElement) => { await act(async () => { (propsOf(el).onClick as () => void)(); }); };
+      const open = (eventId: number) => clickNode(dock.call(eventId));
+      const answer = async (value: LiveOutputChunk | Error) => {
+        const next = waiting.shift();
+        assert(next, 'Expected a live request on its way');
+        await act(async () => { if (value instanceof Error) next.reject(value); else next.resolve(value); });
+      };
       return {
-        ...dock, loadLiveOutput, loadArtifact, press,
-        open: (eventId: number) => press(dock.one((el) => el.getAttribute('data-call') === String(eventId))),
-        row: (eventId: number) => dock.one((el) => el.getAttribute('data-call') === String(eventId)),
-        async answer(value: LiveOutputChunk | Error) {
-          const next = waiting.shift();
-          assert(next, 'Expected a live request on its way');
-          await act(async () => { if (value instanceof Error) next.reject(value); else next.resolve(value); });
+        ...dock, loadLiveOutput, loadArtifact,
+        open, answer,
+        /** Opens call 2, which runs and has printed `text`. */
+        async follow(text: string) {
+          await open(2);
+          await answer(liveChunk('', 0));
+          await answer(liveChunk(text, text.length));
         },
         tick: (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); }),
         artifact: () => dock.one((el) => el.getAttribute('data-field') === 'artifact'),
@@ -740,7 +806,7 @@ describe('dock interactions', () => {
 
       await dock.open(2);
       expect(dock.loadLiveOutput.mock.calls).toEqual([[2, 0, false]]);
-      expect(dock.row(2).getAttribute('aria-pressed')).toBe('true');
+      expect(dock.call(2).getAttribute('aria-pressed')).toBe('true');
       expect(dock.artifact().textContent).toBe(relay.handoff.loading);
       expect(dock.liveView()).toBeUndefined();
 
@@ -756,7 +822,7 @@ describe('dock interactions', () => {
       expect(dock.artifact().contains(view)).toBe(true);
       const panel = findAncestor(view, (el) => el.getAttribute('role') === 'tabpanel');
       expect(panel?.getAttribute('data-tab')).toBe('terminal');
-      expect(dock.container.contains(dock.row(2))).toBe(true);
+      expect(dock.container.contains(dock.call(2))).toBe(true);
 
       await dock.tick(2000);
       expect(dock.loadLiveOutput.mock.calls.at(-1)).toEqual([2, 9, false]);
@@ -769,9 +835,7 @@ describe('dock interactions', () => {
 
     test('an ended call with saved output switches automatically to the saved output view', async () => {
       const dock = await liveDock();
-      await dock.open(2);
-      await dock.answer(liveChunk('', 0));
-      await dock.answer(liveChunk('last line\n', 10));
+      await dock.follow('last line\n');
       await dock.tick(2000);
       // The call succeeded and its live file was removed.
       await dock.answer(liveChunk('', 10, { running: false, available: false }));
@@ -785,21 +849,12 @@ describe('dock interactions', () => {
 
     test('a followed running call switches to its saved output as soon as role_completed arrives', async () => {
       const dock = await liveDock();
-      await dock.open(2);
-      await dock.answer(liveChunk('', 0));
-      await dock.answer(liveChunk('working...\n', 11));
+      await dock.follow('working...\n');
       expect(dock.liveText()?.textContent).toBe('working...\n');
       expect(dock.loadArtifact).not.toHaveBeenCalled();
 
-      await dock.rerender({
-        snapshot: {
-          ...snapshot,
-          events: [
-            ...snapshot.events,
-            { id: 5, kind: 'role_completed', actor: 'tactical_planner:sonnet', message: 'Completed', created_at: 105 },
-          ],
-        },
-      });
+      const completed = { id: 5, kind: 'role_completed', actor: 'tactical_planner:sonnet', message: 'Completed', created_at: 105 };
+      await dock.rerender({ snapshot: { ...snapshot, events: [...snapshot.events, completed] } });
       expect(dock.loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
       expect(dock.liveView()).toBeUndefined();
       expect(dock.artifact().textContent).toContain('Saved reply');
@@ -820,9 +875,7 @@ describe('dock interactions', () => {
 
     test('a call still running when opened again stays on its live output', async () => {
       const dock = await liveDock();
-      await dock.open(2);
-      await dock.answer(liveChunk('', 0));
-      await dock.answer(liveChunk('step 1\n', 7));
+      await dock.follow('step 1\n');
       const text = dock.liveText();
       await dock.open(2);
       expect(dock.liveText()).toBe(text);
@@ -846,7 +899,7 @@ describe('dock interactions', () => {
       expect(dock.loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
       expect(dock.artifact().textContent).toContain('Saved reply');
       expect(dock.liveView()).toBeUndefined();
-      expect(dock.row(2).getAttribute('aria-pressed')).toBe('true');
+      expect(dock.call(2).getAttribute('aria-pressed')).toBe('true');
       await dock.tick(60_000);
       expect(dock.loadLiveOutput).toHaveBeenCalledTimes(1);
     });
@@ -862,8 +915,8 @@ describe('dock interactions', () => {
       // Call 2 answers late, but call 3 is the one on screen and still being asked about.
       await dock.answer(late);
       expect(dock.liveView()).toBeUndefined();
-      expect(dock.row(3).getAttribute('aria-pressed')).toBe('true');
-      expect(dock.row(2).getAttribute('aria-pressed')).toBe('false');
+      expect(dock.call(3).getAttribute('aria-pressed')).toBe('true');
+      expect(dock.call(2).getAttribute('aria-pressed')).toBe('false');
       expect(dock.artifact().textContent).toBe(relay.handoff.loading);
       expect(dock.loadArtifact).not.toHaveBeenCalled();
       await dock.answer(liveChunk('', 0, { running: false, available: false }));
@@ -875,43 +928,38 @@ describe('dock interactions', () => {
 
     test('leaving the Terminal tab stops the reading, and the call is opened afresh on return', async () => {
       const dock = await liveDock();
-      await dock.open(2);
-      await dock.answer(liveChunk('', 0));
-      await dock.answer(liveChunk('step 1\n', 7));
-      const tab = (name: string) => dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === name);
+      await dock.follow('step 1\n');
 
-      await dock.press(tab('gates'));
+      await clickNode(dock.tab('gates'));
       expect(dock.liveView()).toBeUndefined();
       await dock.tick(60_000);
       expect(dock.loadLiveOutput).toHaveBeenCalledTimes(2);
 
-      await dock.press(tab('terminal'));
+      await clickNode(dock.tab('terminal'));
       expect(dock.liveView()).toBeUndefined();
-      expect(dock.row(2).getAttribute('aria-pressed')).toBe('false');
+      expect(dock.call(2).getAttribute('aria-pressed')).toBe('false');
       expect(dock.artifact().textContent).toBe('');
       await dock.tick(60_000);
       expect(dock.loadLiveOutput).toHaveBeenCalledTimes(2);
 
       // A call asked about when the tab was left is not shown later either.
       await dock.open(2);
-      await dock.press(tab('gates'));
+      await clickNode(dock.tab('gates'));
       await dock.answer(liveChunk('step 1\nstep 2\n', 14));
-      await dock.press(tab('terminal'));
+      await clickNode(dock.tab('terminal'));
       expect(dock.liveView()).toBeUndefined();
-      expect(dock.row(2).getAttribute('aria-pressed')).toBe('false');
+      expect(dock.call(2).getAttribute('aria-pressed')).toBe('false');
     });
 
     test('a saved output opened without the live loader is unchanged by the tab', async () => {
       const loadArtifact = vi.fn().mockResolvedValue(savedReply);
       const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { loadArtifact });
-      const press = async (el: TestElement) => { await act(async () => { (propsOf(el).onClick as () => void)(); }); };
-      const tab = (name: string) => dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === name);
-      await press(dock.one((el) => el.getAttribute('data-call') === '2'));
+      await clickNode(dock.call(2));
       expect(loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
-      await press(tab('gates'));
-      await press(tab('terminal'));
+      await clickNode(dock.tab('gates'));
+      await clickNode(dock.tab('terminal'));
       // The selection and the text read earlier are still there, as before this change.
-      expect(dock.one((el) => el.getAttribute('data-call') === '2').getAttribute('aria-pressed')).toBe('true');
+      expect(dock.call(2).getAttribute('aria-pressed')).toBe('true');
       expect(dock.container.textContent).toContain('Saved reply');
       expect(collectElements(dock.container, (el) => el.getAttribute('data-field') === 'live-output')).toEqual([]);
     });
@@ -967,12 +1015,11 @@ describe('dock interactions', () => {
 
       expect(loadGateLog).toHaveBeenCalledWith('run-abc123', 'task-T1-k-1');
       // Running count badge appears on the Gates tab button.
-      const gatesTab = dock.one((el) => el.getAttribute('role') === 'tab' && el.getAttribute('data-tab') === 'gates');
-      expect(gatesTab.textContent).toContain('1');
+      expect(dock.tab('gates').textContent).toContain('1');
       // Live gate row is pinned above completed receipts and its live output appears in the detail pane.
-      const detail = dock.one((el) => el.getAttribute('data-field') === 'gate-detail');
-      expect(detail.textContent).toContain('pytest -q');
-      expect(detail.textContent).toContain('running test_one...');
+      const detail = () => dock.one((el) => el.getAttribute('data-field') === 'gate-detail').textContent;
+      expect(detail()).toContain('pytest -q');
+      expect(detail()).toContain('running test_one...');
 
       // When the running gate finishes and its receipt arrives, selection stays on that receipt without jumping.
       const completedReceipt = receipt(11, 0, { command: 'pytest -q', passed, output_tail });
@@ -980,15 +1027,23 @@ describe('dock interactions', () => {
         snapshot: { ...liveSnapshot, tasks: [{ id: 'T1', status: 'PASSED' }] },
         receipts: [receipt(5, 0), completedReceipt],
       });
-      const updatedDetail = dock.one((el) => el.getAttribute('data-field') === 'gate-detail');
-      expect(updatedDetail.textContent).toContain(output_tail);
-      expect(updatedDetail.textContent).toContain(label);
+      expect(detail()).toContain(output_tail);
+      expect(detail()).toContain(label);
       expect(dock.one((el) => el.getAttribute('role') === 'status').textContent).toContain(label);
       expect(dock.one((el) => el.getAttribute('role') === 'status').textContent).toContain('T1');
     });
   });
 
   describe('vertical resizing', () => {
+    async function resizableDock(extra: Partial<BottomDockProps> = {}) {
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' }, extra);
+      const separator = () => dock.one((el) => el.getAttribute('role') === 'separator');
+      const fire = (handler: string, event?: object) => act(async () => {
+        (propsOf(separator())[handler] as (event?: object) => void)(event);
+      });
+      return { ...dock, separator, fire };
+    }
+
     test('clampDockHeight enforces bounds and handles non-finite inputs', () => {
       expect(clampDockHeight(Number.NaN)).toBe(DEFAULT_DOCK_HEIGHT_PX);
       expect(clampDockHeight(50)).toBe(MIN_DOCK_HEIGHT_PX);
@@ -1001,8 +1056,8 @@ describe('dock interactions', () => {
       expect(collectElements(collapsed.container, (el) => el.getAttribute('role') === 'separator')).toEqual([]);
       unmountAll();
 
-      const expanded = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
-      const separator = expanded.one((el) => el.getAttribute('role') === 'separator');
+      const expanded = await resizableDock();
+      const separator = expanded.separator();
       expect(separator.getAttribute('aria-orientation')).toBe('horizontal');
       expect(separator.getAttribute('aria-valuenow')).toBe(String(DEFAULT_DOCK_HEIGHT_PX));
       expect(separator.getAttribute('aria-valuemin')).toBe(String(MIN_DOCK_HEIGHT_PX));
@@ -1012,8 +1067,7 @@ describe('dock interactions', () => {
     });
 
     test('drags up and down to resize, clamps bounds, and persists height', async () => {
-      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
-      const separator = () => dock.one((el) => el.getAttribute('role') === 'separator');
+      const { separator, fire, ...dock } = await resizableDock();
       const section = () => dock.one((el) => el.tagName === 'SECTION');
       const setPointerCapture = vi.fn();
       const releasePointerCapture = vi.fn();
@@ -1023,59 +1077,36 @@ describe('dock interactions', () => {
         releasePointerCapture,
       });
 
-      await act(async () => {
-        (propsOf(separator()).onPointerDown as (event: object) => void)({
-          button: 0, pointerId: 1, clientY: 500, currentTarget: target,
-        });
-      });
+      await fire('onPointerDown', { button: 0, pointerId: 1, clientY: 500, currentTarget: target });
       expect(separator().getAttribute('data-dragging')).toBe('true');
       expect(setPointerCapture).toHaveBeenCalledWith(1);
 
       // Dragging upward (smaller clientY) grows the dock.
-      await act(async () => {
-        (propsOf(separator()).onPointerMove as (event: object) => void)({
-          pointerId: 1, clientY: 420, currentTarget: target,
-        });
-      });
+      await fire('onPointerMove', { pointerId: 1, clientY: 420, currentTarget: target });
       expect(separator().getAttribute('aria-valuenow')).toBe('360');
       expect(propsOf(section()).style).toEqual({ '--bottom-dock-body-height': '360px' });
-      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe('360');
+      expect(dock.storage.data.get(DOCK_HEIGHT_KEY)).toBe('360');
 
       // Dragging far downward clamps at MIN_DOCK_HEIGHT_PX.
-      await act(async () => {
-        (propsOf(separator()).onPointerMove as (event: object) => void)({
-          pointerId: 1, clientY: 950, currentTarget: target,
-        });
-      });
+      await fire('onPointerMove', { pointerId: 1, clientY: 950, currentTarget: target });
       expect(separator().getAttribute('aria-valuenow')).toBe(String(MIN_DOCK_HEIGHT_PX));
-      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe(String(MIN_DOCK_HEIGHT_PX));
+      expect(dock.storage.data.get(DOCK_HEIGHT_KEY)).toBe(String(MIN_DOCK_HEIGHT_PX));
 
       // Dragging far upward clamps at MAX_DOCK_HEIGHT_PX.
-      await act(async () => {
-        (propsOf(separator()).onPointerMove as (event: object) => void)({
-          pointerId: 1, clientY: -500, currentTarget: target,
-        });
-      });
+      await fire('onPointerMove', { pointerId: 1, clientY: -500, currentTarget: target });
       expect(separator().getAttribute('aria-valuenow')).toBe(String(MAX_DOCK_HEIGHT_PX));
-      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe(String(MAX_DOCK_HEIGHT_PX));
+      expect(dock.storage.data.get(DOCK_HEIGHT_KEY)).toBe(String(MAX_DOCK_HEIGHT_PX));
 
-      await act(async () => {
-        (propsOf(separator()).onPointerUp as (event: object) => void)({
-          pointerId: 1, currentTarget: target,
-        });
-      });
+      await fire('onPointerUp', { pointerId: 1, currentTarget: target });
       expect(separator().getAttribute('data-dragging')).toBe('false');
       expect(releasePointerCapture).toHaveBeenCalledWith(1);
     });
 
     test('supports keyboard resizing and double-click reset', async () => {
-      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
-      const separator = () => dock.one((el) => el.getAttribute('role') === 'separator');
+      const { separator, fire, ...dock } = await resizableDock();
       const pressKey = async (key: string) => {
         const preventDefault = vi.fn();
-        await act(async () => {
-          (propsOf(separator()).onKeyDown as (event: object) => void)({ key, preventDefault });
-        });
+        await fire('onKeyDown', { key, preventDefault });
         expect(preventDefault).toHaveBeenCalledOnce();
       };
 
@@ -1088,11 +1119,9 @@ describe('dock interactions', () => {
       await pressKey('End');
       expect(separator().getAttribute('aria-valuenow')).toBe(String(MAX_DOCK_HEIGHT_PX));
 
-      await act(async () => {
-        (propsOf(separator()).onDoubleClick as () => void)();
-      });
+      await fire('onDoubleClick');
       expect(separator().getAttribute('aria-valuenow')).toBe(String(DEFAULT_DOCK_HEIGHT_PX));
-      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe(String(DEFAULT_DOCK_HEIGHT_PX));
+      expect(dock.storage.data.get(DOCK_HEIGHT_KEY)).toBe(String(DEFAULT_DOCK_HEIGHT_PX));
     });
 
     test('restores stored height on mount and ignores invalid stored values', async () => {
@@ -1106,14 +1135,11 @@ describe('dock interactions', () => {
     });
 
     test('syncs --bottom-dock-body-height on documentElement and removes it on unmount', async () => {
-      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
+      const { fire, ...dock } = await resizableDock();
       const { style } = dock.container.ownerDocument.documentElement;
       expect(style['--bottom-dock-body-height']).toBe(`${DEFAULT_DOCK_HEIGHT_PX}px`);
 
-      const separator = dock.one((el) => el.getAttribute('role') === 'separator');
-      await act(async () => {
-        (propsOf(separator).onKeyDown as (event: object) => void)({ key: 'ArrowUp', preventDefault: vi.fn() });
-      });
+      await fire('onKeyDown', { key: 'ArrowUp', preventDefault: vi.fn() });
       expect(style['--bottom-dock-body-height']).toBe('304px');
 
       unmountAll();
@@ -1121,41 +1147,33 @@ describe('dock interactions', () => {
     });
 
     test('skips re-formatting unchanged timeline rows on nowSec ticks and resize drags while keeping derivations intact', async () => {
-      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' }, {
+      const { fire, ...dock } = await resizableDock({
         nowSec: 1000,
         receipts: [receipt(10, 0), receipt(11, 1)],
       });
-      const initialIds = collectElements(dock.container, (el) => el.className === 'bottom-dock__event')
-        .map((el) => el.getAttribute('data-event-id'));
-      expect(initialIds).toEqual(['1', '2', '3', '4']);
+      const ids = () => dock.list().findAll('li').map((el) => el.getAttribute('data-event-id'));
+      expect(ids()).toEqual(['1', '2', '3', '4']);
 
       const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
-      try {
-        // 1s clock tick with identical snapshot/receipts must not re-render memoized TimelineRow entries.
-        // Only latestItem in the bar calls clock() -> toLocaleTimeString once.
-        await dock.rerender({ nowSec: 1001 });
-        expect(timeSpy).toHaveBeenCalledTimes(1);
+      // A clock tick reuses both the latest summary and the timeline rows.
+      await dock.rerender({ nowSec: 1001 });
+      expect(timeSpy).not.toHaveBeenCalled();
 
-        // Resize height change must also skip re-rendering unchanged TimelineRow entries.
-        timeSpy.mockClear();
-        const separator = dock.one((el) => el.getAttribute('role') === 'separator');
-        await act(async () => {
-          (propsOf(separator).onKeyDown as (event: object) => void)({ key: 'ArrowUp', preventDefault: vi.fn() });
-        });
-        expect(timeSpy).toHaveBeenCalledTimes(1);
+      // Resize height change must also skip re-rendering unchanged TimelineRow entries.
+      timeSpy.mockClear();
+      await fire('onKeyDown', { key: 'ArrowUp', preventDefault: vi.fn() });
+      expect(timeSpy).not.toHaveBeenCalled();
 
-        // Appending 1 new event formats only the new TimelineRow plus latestItem (2 calls, not 6).
-        timeSpy.mockClear();
-        const nextEvents = [...snapshot.events, { id: 5, kind: 'task_progress', message: 'Halfway', created_at: 104 }];
-        await dock.rerender({ snapshot: { ...snapshot, events: nextEvents }, nowSec: 1002 });
-        expect(timeSpy).toHaveBeenCalledTimes(2);
-      } finally {
-        timeSpy.mockRestore();
-      }
+      // Appending 1 new event formats only the new TimelineRow plus latestItem (2 calls, not 6).
+      timeSpy.mockClear();
+      const nextEvents = [...snapshot.events, { id: 5, kind: 'task_progress', message: 'Halfway', created_at: 104 }];
+      await dock.rerender({ snapshot: { ...snapshot, events: nextEvents }, nowSec: 1002 });
+      expect(timeSpy).toHaveBeenCalledTimes(2);
+      timeSpy.mockClear();
+      await dock.rerender({ snapshot: { ...snapshot, events: nextEvents }, locale: 'zh' });
+      expect(timeSpy).toHaveBeenCalledTimes(nextEvents.length + 1);
 
-      const updatedIds = collectElements(dock.container, (el) => el.className === 'bottom-dock__event')
-        .map((el) => el.getAttribute('data-event-id'));
-      expect(updatedIds).toEqual(['1', '2', '3', '4', '5']);
+      expect(ids()).toEqual(['1', '2', '3', '4', '5']);
     });
 
     test('ticks the live gate elapsed clock internally without parent re-renders when nowSec is omitted', async () => {
@@ -1173,28 +1191,20 @@ describe('dock interactions', () => {
           { id: 5, kind: 'gate_started', created_at: 190, payload: { scope: 'task', target_id: 'T1', log_key: 'log-1' } },
         ],
       };
-      try {
-        const dock = await renderDock(
-          { [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' },
-          { snapshot: liveSnapshot, loadGateLog },
-        );
-        expect(dock.container.textContent).toContain('Elapsed 10s');
-        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-        expect(dock.container.textContent).toContain('Elapsed 12s');
-      } finally {
-        vi.useRealTimers();
-      }
+      const dock = await renderDock(
+        { [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' },
+        { snapshot: liveSnapshot, loadGateLog },
+      );
+      expect(dock.container.textContent).toContain('Elapsed 10s');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(dock.container.textContent).toContain('Elapsed 12s');
     });
 
     test('skips re-rendering BottomDock via React.memo when props are referentially unchanged', async () => {
       const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'timeline' });
       const timeSpy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
-      try {
-        await dock.rerender({});
-        expect(timeSpy).not.toHaveBeenCalled();
-      } finally {
-        timeSpy.mockRestore();
-      }
+      await dock.rerender({});
+      expect(timeSpy).not.toHaveBeenCalled();
     });
   });
 });

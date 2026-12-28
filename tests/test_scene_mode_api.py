@@ -4,19 +4,16 @@ from __future__ import annotations
 
 import json
 import sys
-from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
-from vibebaton import studio_settings
+from vibebaton import studio_settings, workflow_recommend
 from vibebaton.schemas import RunStatus
 
 
@@ -25,15 +22,6 @@ class SceneModeApiTests(GuidedApiTestCase):
         super().setUp()
         self.enterContext(all_ready_host())
         self.enterContext(patch("vibebaton.web_server._spawn_detached_daemon", return_value=43210))
-
-    def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
-        try:
-            response = urlopen(request, timeout=30)
-        except HTTPError as exc:
-            response = exc
-        with response:
-            raw = response.read()
-            return response.status, response.headers, json.loads(raw) if raw else {}
 
     def _put(self, path: str, payload: dict[str, Any]) -> tuple[int, Any]:
         status, _, body = self.send_json(path, payload, method="PUT")
@@ -55,7 +43,7 @@ class SceneModeApiTests(GuidedApiTestCase):
         studio_settings.save(creds, 35)
         studio_settings.save_anthropic_workspace_id(creds, "wrkspc_SceneTest1234")
 
-        # Unset GET
+        self.enterContext(patch.object(workflow_recommend, "resolve_panel", side_effect=AssertionError("panel")))
         status, initial = self._get("/api/scene-mode")
         self.assertEqual(status, 200, initial)
         self.assertEqual(initial["state"], "unset")
@@ -105,6 +93,8 @@ class SceneModeApiTests(GuidedApiTestCase):
         self.assertEqual(status, 200, turned_off)
         self.assertEqual(turned_off["state"], "off")
         self.assertTrue(turned_off["customized"])
+        for key in ("recommended", "options", "saved_table", "table", "adjustments"):
+            self.assertEqual(turned_off[key], customized[key])
 
         # PUT {"state": "on", "table": null} clears custom table -> customized false
         status, restored = self._put("/api/scene-mode", {"state": "on", "table": None})
@@ -124,6 +114,19 @@ class SceneModeApiTests(GuidedApiTestCase):
             status, err = self._put("/api/scene-mode", bad_body)
             self.assert_error((status, err), 400)
             self.assertEqual(settings_path.read_bytes(), before_bytes)
+
+        expected = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
+
+        def switch_workspace(*args: Any, **kwargs: Any) -> workflow_recommend.ReadinessSnapshot:
+            self.server.workspace_generation += 1
+            return workflow_recommend.build_readiness_snapshot(*args, **kwargs)
+
+        with patch("vibebaton.web_server.build_readiness_snapshot", side_effect=switch_workspace) as read:
+            for _ in range(2):  # Changed during the first read, already stale on retry.
+                response = self._put("/api/scene-mode", {"state": "off", "expected_workspace": expected})
+                self.assert_error(response, 409)
+                self.assertEqual(settings_path.read_bytes(), before_bytes)
+            read.assert_called_once()
 
         # Existing studio_settings keys preserved
         self.assertEqual(studio_settings.load(creds), {"cli_scan_cache_minutes": 35, "show_console_on_launch": False})

@@ -242,7 +242,7 @@ type ReportToast = (message: string, kind?: 'ok' | 'err') => void;
 
 type RunReportClient = Pick<BatonApiClient, 'getRunReport' | 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
 type RunApprovalClient = Partial<Pick<BatonApiClient, 'updateRunApprovalPolicy' | 'resolveRun'>>;
-type RunOverviewClient = Partial<RunReportClient & Pick<BatonApiClient, 'getRun'>> & RunApprovalClient;
+type RunOverviewClient = Partial<RunReportClient & Pick<BatonApiClient, 'getRun' | 'getRunOverviewEvents'>> & RunApprovalClient;
 
 interface DrawerApprovalProps {
   /** Exemptions reported by a policy update for the supplied policy version. */
@@ -253,61 +253,57 @@ interface DrawerApprovalProps {
   onApprovalRefresh?: (runId: string) => void;
 }
 
+const RUN_REPORT_METHODS = ['getRunReport', 'getPricing', 'syncPricing', 'saveCustomPricing'] as const;
 function hasRunReportClient(client: RunOverviewClient | undefined): client is RunReportClient {
-  return !!client
-    && typeof client.getRunReport === 'function'
-    && typeof client.getPricing === 'function'
-    && typeof client.syncPricing === 'function'
-    && typeof client.saveCustomPricing === 'function';
+  return RUN_REPORT_METHODS.every((method) => typeof client?.[method] === 'function');
 }
 
-/** The status endpoint supplies the full run event history in order. */
+/** Replay deferrals in event order, including when only the local window is available. */
 function openDeferralCount(events: readonly Record<string, unknown>[]): number {
   const open = new Set<string>();
-  for (const event of events) {
-    if (event.kind === 'scope_deferred') {
-      const id = eventPayload(event).deferral_id;
-      if (typeof id === 'string' && id) open.add(id);
-    } else if (event.kind === 'scope_deferred_resolved') {
-      const resolved = eventPayload(event).deferral_ids;
-      if (!Array.isArray(resolved)) continue;
-      for (const id of resolved) if (typeof id === 'string') open.delete(id);
-    }
+  for (const event of events.filter(isOverviewEvent)) {
+    const { deferral_id: id, deferral_ids: resolved } = eventPayload(event);
+    if (event.kind === 'scope_deferred' && typeof id === 'string' && id) open.add(id);
+    if (event.kind === 'scope_deferred_resolved' && Array.isArray(resolved)) resolved.forEach((item) => open.delete(item));
   }
   return open.size;
 }
 
-function isOverviewEvent({ kind }: Record<string, unknown>): boolean {
-  return kind === 'scope_deferred' || kind === 'scope_deferred_resolved'
-    || kind === 'plan_lint_reported' || kind === 'plan_lint_failed';
-}
+const OVERVIEW_EVENT_KINDS: unknown[] = ['scope_deferred', 'scope_deferred_resolved', 'plan_lint_reported', 'plan_lint_failed'];
+const isOverviewEvent = ({ kind }: Record<string, unknown>) => OVERVIEW_EVENT_KINDS.includes(kind);
+
+/** The next window dropped the last event of the previous one, or holds an overview event the previous one did not. */
+const missesOverviewEvents = (previous: RunSnapshot['events'], next: RunSnapshot['events']) =>
+  !next.some(({ id }) => id === previous.at(-1)?.id)
+    || next.some((event) => isOverviewEvent(event) && !previous.some(({ id, kind }) => id === event.id && kind === event.kind));
 
 function useOverviewEvents(runId: string, events: RunSnapshot['events'], client?: RunOverviewClient) {
   // Deferrals and plan checks can predate the workbench's capped event window.
   const useFullHistory = Boolean(runId && events.length === LIVE_EVENT_LIMIT && client?.getRun);
-  const latestEventId = useMemo(() => events.filter(isOverviewEvent).at(-1)?.id, [events]);
-  const [history, setHistory] = useState<{ runId: string; latestEventId: unknown; events: RunSnapshot['events'] }>();
+  const [seen, setSeen] = useState({ client, runId, events, source: {} });
+  let { source } = seen;
+  if (seen.client !== client || seen.runId !== runId || seen.events !== events) {
+    // The same run ID behind another client belongs to another workspace, so its history never carries over.
+    if (seen.client !== client || seen.runId !== runId || missesOverviewEvents(seen.events, events)) source = {};
+    setSeen({ client, runId, events, source });
+  }
+  const [history, setHistory] = useState<{ source: object; events?: RunSnapshot['events'] }>();
   useEffect(() => {
     if (!useFullHistory || !client?.getRun) return;
     let active = true;
-    void client.getRun(runId).then((snapshot) => {
-      if (active) setHistory({ runId, latestEventId, events: snapshot.events.filter(isOverviewEvent) });
-    }, () => {
-      if (active) setHistory({ runId, latestEventId, events: events.filter(isOverviewEvent) });
+    // An older service, or a client with only getRun, answers with the whole history. A failed read stores no events.
+    void (client.getRunOverviewEvents?.(runId) ?? client.getRun(runId)).catch(() => undefined).then((run) => {
+      if (active) setHistory({ source, events: run?.events.filter(isOverviewEvent) });
     });
     return () => { active = false; };
-  }, [client, latestEventId, runId, useFullHistory]);
+  }, [client, runId, source, useFullHistory]);
   if (!useFullHistory) return events;
-  return history?.runId === runId && history.latestEventId === latestEventId ? history.events : undefined;
+  return history?.source === source ? history.events ?? events : undefined;
 }
 
 function readPlanCheck(events: RunSnapshot['events']) {
-  const lintEvents = events.flatMap((event) => {
-    const { kind } = event;
-    return kind === 'plan_lint_reported' || kind === 'plan_lint_failed'
-      ? [{ kind, payload: eventPayload(event) }]
-      : [];
-  });
+  const lintEvents = events.flatMap((event) => event.kind === 'plan_lint_reported' || event.kind === 'plan_lint_failed'
+    ? [{ kind: event.kind, payload: eventPayload(event) }] : []);
   return { latest: latestPlanLint(lintEvents), failed: lintEvents.at(-1)?.kind === 'plan_lint_failed' };
 }
 
@@ -730,7 +726,6 @@ export function RunOverviewPanel({
   const hasActiveQuotas = activeProviderQuotas(snapshot.quotas, Math.floor(Date.now() / 1000)).length > 0;
   const fallbackNow = useLiveClock(liveNowSec === undefined && (isActive || hasActiveQuotas), serverNow);
   const now = liveNowSec ?? fallbackNow;
-  const quotaNowSec = now;
   const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive, now);
   const elapsedLabel = formatDurationSec(elapsed, locale, isActive);
   const billing = telemetry?.billing && (telemetry.billing.has_exact_billing === true || (telemetry.billing.total_calls ?? 0) > 0)
@@ -850,7 +845,7 @@ export function RunOverviewPanel({
             current={{ status, archived: isArchived, passed: done, total: snapshot.tasks.length, elapsed: telemetry ? elapsedLabel : undefined }} />
         ) : null}
       </div>
-      <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={quotaNowSec} />
+      <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={now} />
       <RunPlanCheck key={runId} events={overviewEvents ?? snapshot.events} historyPending={!overviewEvents} locale={locale} />
       <DrawerDetails panel="overview" locale={locale}>
         {telemetry && telemetry.stages.length > 0 ? (
@@ -892,8 +887,7 @@ export function RunOverviewPanel({
                 const { active, durationSec } = modelTimings[index];
                 const average = active && item.calls > 0 ? durationSec / item.calls : item.avg_sec;
                 // The server's share is of the total model time; recount it once active models have moved on.
-                const rawShare = typeof item.share_pct === 'number' && Number.isFinite(item.share_pct) ? item.share_pct : 0;
-                const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : rawShare;
+                const share = isActive ? (modelLiveTotal > 0 ? (durationSec / modelLiveTotal) * 100 : 0) : count(item.share_pct);
                 return (
                   <li key={item.actor} className="context-drawer__row">
                     <span className="context-drawer__row-main">

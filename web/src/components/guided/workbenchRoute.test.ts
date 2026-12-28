@@ -3,7 +3,7 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, GuidedSession, GuidedSessionPatch } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { Route } from '../../lib/hashRoute';
-import type { LiveRunSnapshot } from '../../types/graph';
+import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { collectElements, mount, TestElement, TestNode, unmountAll } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
@@ -18,19 +18,14 @@ vi.mock('./GuidedSetupStep', async (load) => {
   };
 });
 
-function findNode(
-  node: TestNode,
-  predicate: (node: TestNode) => boolean,
-): TestNode | undefined {
-  if (predicate(node)) return node;
-  for (const child of node.childNodes) {
-    const found = findNode(child, predicate);
-    if (found) return found;
-  }
-  return undefined;
+function findNode(node: TestNode, predicate: (el: TestElement) => boolean) {
+  return collectElements(node, predicate)[0];
 }
 
-function buildSession(activeRunId: string | null = 'run-cur-111111'): GuidedSession {
+const currentBuild = Object.freeze({ view: 'run', runId: 'run-cur-111111', stage: 'build' } as const);
+const olderSignoff = Object.freeze({ view: 'run', runId: 'run-old-222222', stage: 'signoff' } as const);
+
+function buildSession(activeRunId: string | null): GuidedSession {
   const lineup = {
     ready: true,
     roles: { brainstorm_and_final_gate: 'codex' },
@@ -75,7 +70,23 @@ function snap(id: string, status: string): LiveRunSnapshot {
   };
 }
 
-function stubClient(session: GuidedSession) {
+function recentRun(id: string, status: 'RUNNING' | 'COMPLETED', timestamp: number, elapsed: number): RunListItem {
+  const done = status === 'COMPLETED';
+  return {
+    id, status, mode: 'overnight',
+    created_at: timestamp,
+    updated_at: timestamp,
+    finished_at: done ? timestamp : null,
+    elapsed_sec: elapsed,
+    passed_tasks: done ? 1 : 0,
+    total_tasks: 1,
+    passed_milestones: done ? 1 : 0,
+    total_milestones: 1,
+  };
+}
+
+function runFixture(runId: string = currentBuild.runId) {
+  const session = buildSession(runId);
   const saveGuidedSession = vi.fn(async (patch: GuidedSessionPatch) => ({
     ...structuredClone(session),
     ...patch,
@@ -97,13 +108,13 @@ function stubClient(session: GuidedSession) {
       summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
     })),
     listLineageRuns: vi.fn(async () => []),
-    getLineageRun: vi.fn(async () => snap(session.active_run_id ?? 'run-cur-111111', 'RUNNING')),
+    getLineageRun: vi.fn(async () => snap(runId, 'RUNNING')),
     getRunReport: vi.fn(async () => '# Run report'),
     getPricing: vi.fn(),
     syncPricing: vi.fn(),
     saveCustomPricing: vi.fn(),
   } as unknown as BatonApiClient;
-  return { client, saveGuidedSession };
+  return { client, saveGuidedSession, liveSnapshot: snap(runId, 'RUNNING') };
 }
 
 describe('GuidedWorkbench hash route integration', () => {
@@ -147,123 +158,116 @@ describe('GuidedWorkbench hash route integration', () => {
     };
   }
 
-  test('normalizes active build session to #/run/<active_run_id>/build via replace navigation', async () => {
-    const session = buildSession('run-cur-111111');
-    const { client } = stubClient(session);
-    const onRouteChange = vi.fn<(route: Route, options?: { replace?: boolean }) => void>();
+  async function checkNormalization(route: GuidedWorkbenchProps['route']) {
+    const { client, liveSnapshot } = runFixture();
+    const onRouteChange = vi.fn();
+    await mountWorkbench({ client, liveSnapshot, route, onRouteChange });
+    expect(onRouteChange).toHaveBeenCalledWith(currentBuild, { replace: true });
+  }
 
-    await mountWorkbench({
-      client,
-      liveSnapshot: snap('run-cur-111111', 'RUNNING'),
-      route: { view: 'none' },
-      onRouteChange,
-    });
+  test('normalizes active build session to #/run/<active_run_id>/build via replace navigation', () =>
+    checkNormalization({ view: 'none' }));
 
-    expect(onRouteChange).toHaveBeenCalledWith(
-      { view: 'run', runId: 'run-cur-111111', stage: 'build' },
-      { replace: true },
-    );
-  });
-
-  test('pins the active session run when another run arrives in the live snapshot', async () => {
-    const { client } = stubClient(buildSession('run-a'));
+  const runWorkspace = { path: '/repo', generation: 1, workspace_key: 'repo' };
+  const target = { view: 'run', runId: 'run-b', stage: 'build', workspaceKey: 'repo' } as const;
+  async function startOnA() {
+    const { client, liveSnapshot } = runFixture('run-a');
     const onSelectRun = vi.fn();
+    const onFollowRun = vi.fn();
     const { rerender } = await mountWorkbench({
-      client, onSelectRun, syncStatus: 'synced', liveSnapshot: snap('run-a', 'RUNNING'),
+      client, onSelectRun, onFollowRun, syncStatus: 'synced', liveSnapshot,
       route: { view: 'run', runId: 'run-a', stage: 'build' },
     });
     onSelectRun.mockClear();
+    return { rerender, onSelectRun, onFollowRun };
+  }
 
+  test('pins the active session run when another run arrives in the live snapshot', async () => {
+    const { rerender, onSelectRun } = await startOnA();
     await rerender({ liveSnapshot: snap('run-b', 'RUNNING') });
     expect(onSelectRun).toHaveBeenCalledExactlyOnceWith('run-a');
   });
 
+  test('a verified link and its snapshot select only B, then follow A on legacy return', async () => {
+    const { rerender, onSelectRun, onFollowRun } = await startOnA();
+    await rerender({ runWorkspace, route: target, liveSnapshot: snap('run-b', 'RUNNING') });
+    expect(onSelectRun.mock.calls).toEqual([['run-b']]);
+    const route = { view: 'run', runId: 'run-a', stage: 'build', workspacePath: '/repo' } as const;
+    await rerender({ runWorkspace, route });
+    expect(onFollowRun).toHaveBeenCalledExactlyOnceWith('run-a');
+    expect(onSelectRun.mock.calls).toEqual([['run-b']]);
+  });
+
+  test('a pending verified link selects B once and pins it against unrelated live updates', async () => {
+    const { rerender, onSelectRun } = await startOnA();
+    await rerender({ runWorkspace, route: target });
+    expect(onSelectRun.mock.calls).toEqual([['run-b']]);
+    const other = { runWorkspace, route: target, liveSnapshot: snap('run-c', 'RUNNING') };
+    await rerender(other);
+    expect(onSelectRun.mock.calls).toEqual([['run-b'], ['run-b']]);
+    await rerender({ ...other, route: { ...target } });
+    expect(onSelectRun.mock.calls).toEqual([['run-b'], ['run-b']]);
+  });
+
   test('the Blueprint address shows the read-only blueprint of the active run, and a run address leaves it', async () => {
-    const current: Route = { view: 'run', runId: 'run-cur-111111', stage: 'build' };
-    const older: Route = { view: 'run', runId: 'run-old-222222', stage: 'signoff' };
-    const { client } = stubClient(buildSession(current.runId));
+    const { client, liveSnapshot } = runFixture();
     const getRunRfc = vi.fn(async (runId: string) => ({ run_id: runId, rfc: { text: '# What was agreed', truncated: false, bytes: 17 } }));
     client.getRunRfc = getRunRfc;
     const onRouteChange = vi.fn();
     const onSelectRun = vi.fn();
     const onFollowRun = vi.fn();
     const viewingRun = () => findNode(
-      container, (node) => node instanceof TestElement && 'data-viewing-run' in node.attributes,
+      container, (node) => 'data-viewing-run' in node.attributes,
     );
 
     const { rerender } = await mountWorkbench({
-      client, liveSnapshot: snap(current.runId, 'RUNNING'), route: { view: 'none' },
+      client, liveSnapshot, route: { view: 'none' },
       onRouteChange, onSelectRun, onFollowRun,
     });
-    expect(onRouteChange).toHaveBeenCalledWith(current, { replace: true });
-    await rerender({ route: current });
+    expect(onRouteChange).toHaveBeenCalledWith(currentBuild, { replace: true });
+    await rerender({ route: currentBuild });
     onRouteChange.mockClear();
 
     const lookBack = () => findNode(
-      container, (node) => node instanceof TestElement && node.attributes['data-look-back'] === 'brainstorm',
+      container, (node) => node.attributes['data-look-back'] === 'brainstorm',
     );
     await rerender({ route: { view: 'blueprint' } });
     expect(onRouteChange).not.toHaveBeenCalled();
     expect(lookBack()?.textContent).toContain(MESSAGES.en.guided.workbench.lookBack.building);
-    expect(getRunRfc).toHaveBeenCalledWith(current.runId);
+    expect(getRunRfc).toHaveBeenCalledWith(currentBuild.runId);
     expect(container.textContent).toContain('What was agreed');
     // The run's own stage stays mounted underneath, with whatever was typed there.
     await vi.waitFor(() => {
-      expect(findNode(container, (node) => node instanceof TestElement && node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
+      expect(findNode(container, (node) => node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
     });
-    await rerender({ route: current });
+    await rerender({ route: currentBuild });
     expect(lookBack()).toBeUndefined();
     expect(onRouteChange).not.toHaveBeenCalled();
 
-    await rerender({ route: older, liveSnapshot: snap(older.runId, 'COMPLETED') });
-    expect(onSelectRun).toHaveBeenCalledWith(older.runId);
-    expect(viewingRun()).toMatchObject({ attributes: { 'data-viewing-run': older.runId } });
+    await rerender({ route: olderSignoff, liveSnapshot: snap(olderSignoff.runId, 'COMPLETED') });
+    expect(onSelectRun).toHaveBeenCalledWith(olderSignoff.runId);
+    expect(viewingRun()).toMatchObject({ attributes: { 'data-viewing-run': olderSignoff.runId } });
 
     onFollowRun.mockClear();
-    await rerender({ route: current });
-    expect(onFollowRun).toHaveBeenCalledWith(current.runId);
+    await rerender({ route: currentBuild });
+    expect(onFollowRun).toHaveBeenCalledWith(currentBuild.runId);
     expect(viewingRun()).toBeUndefined();
   });
 
   test('deep-linking to another run calls onSelectRun, keeps active_run_id untouched, and renders data-viewing-run', async () => {
-    const session = buildSession('run-cur-111111');
-    const { client, saveGuidedSession } = stubClient(session);
+    const { client, liveSnapshot, saveGuidedSession } = runFixture();
     const onSelectRun = vi.fn();
     const onRouteChange = vi.fn();
 
     await mountWorkbench({
       client,
-      liveSnapshot: snap('run-cur-111111', 'RUNNING'),
+      liveSnapshot,
       recentRuns: [
-        {
-          id: 'run-cur-111111',
-          status: 'RUNNING',
-          mode: 'overnight',
-          created_at: 2,
-          updated_at: 2,
-          finished_at: null,
-          elapsed_sec: 10,
-          passed_tasks: 0,
-          total_tasks: 1,
-          passed_milestones: 0,
-          total_milestones: 1,
-        },
-        {
-          id: 'run-old-222222',
-          status: 'COMPLETED',
-          mode: 'overnight',
-          created_at: 1,
-          updated_at: 1,
-          finished_at: 1,
-          elapsed_sec: 20,
-          passed_tasks: 1,
-          total_tasks: 1,
-          passed_milestones: 1,
-          total_milestones: 1,
-        },
+        recentRun(currentBuild.runId, 'RUNNING', 2, 10),
+        recentRun(olderSignoff.runId, 'COMPLETED', 1, 20),
       ],
       onSelectRun,
-      route: { view: 'run', runId: 'run-old-222222', stage: 'signoff' },
+      route: olderSignoff,
       onRouteChange,
     });
 
@@ -273,19 +277,18 @@ describe('GuidedWorkbench hash route integration', () => {
     }
     const viewing = findNode(
       container,
-      (node) => node instanceof TestElement && node.attributes['data-viewing-run'] === 'run-old-222222',
+      (node) => node.attributes['data-viewing-run'] === 'run-old-222222',
     );
     assert(viewing, 'Expected element with data-viewing-run="run-old-222222"');
   });
 
   test('the rail opens reached stages only, and looking back at a finished build leaves the sign-off where it was', async () => {
-    const { client } = stubClient(buildSession('run-cur-111111'));
+    const { client, liveSnapshot } = runFixture();
     client.getRunRfc = vi.fn(async (runId: string) => ({ run_id: runId, rfc: null }));
-    const signoff: Route = { view: 'run', runId: 'run-cur-111111', stage: 'signoff' };
-    const build: Route = { ...signoff, stage: 'build' };
+    const signoff: Route = { ...currentBuild, stage: 'signoff' };
     const onRouteChange = vi.fn();
     const { rerender } = await mountWorkbench({
-      client, liveSnapshot: snap('run-cur-111111', 'RUNNING'), route: build, onRouteChange, onSelectRun: vi.fn(),
+      client, liveSnapshot, route: currentBuild, onRouteChange, onSelectRun: vi.fn(),
     });
     const stage = (index: number) => {
       const button = collectElements(container, (el) => el.className === 'guided-workbench__step-button')[index];
@@ -303,44 +306,28 @@ describe('GuidedWorkbench hash route integration', () => {
     await rerender({ route: { view: 'blueprint' } });
     await press(stage(1));
     expect(lookingAt()).toBeUndefined();
-    expect(onRouteChange).toHaveBeenLastCalledWith(build, { replace: false });
+    expect(onRouteChange).toHaveBeenLastCalledWith(currentBuild, { replace: false });
 
-    await rerender({ route: signoff, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    await rerender({ route: signoff, liveSnapshot: snap(currentBuild.runId, 'READY_FOR_FINAL_GATE') });
     expect([0, 1, 2].map((index) => stage(index).hasAttribute('disabled'))).toEqual([false, false, false]);
     await press(stage(1));
     expect(lookingAt()).toBe('live');
-    await rerender({ route: build, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    await rerender({ route: currentBuild, liveSnapshot: snap(currentBuild.runId, 'READY_FOR_FINAL_GATE') });
     expect(lookingAt()).toBe('live');
     // The dock leads back too: the run is already at Sign-Off, so saving that stage again would change nothing.
     const enter = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.dock.enterSignOff)[0];
     await press(enter);
     expect(lookingAt()).toBeUndefined();
     expect(onRouteChange).toHaveBeenLastCalledWith(signoff, expect.anything());
-    await rerender({ route: signoff, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    await rerender({ route: signoff, liveSnapshot: snap(currentBuild.runId, 'READY_FOR_FINAL_GATE') });
     expect(lookingAt()).toBeUndefined();
   });
 
-  test('normalizes mismatched stage when route says signoff while run is RUNNING', async () => {
-    const session = buildSession('run-cur-111111');
-    const { client } = stubClient(session);
-    const onRouteChange = vi.fn<(route: Route, options?: { replace?: boolean }) => void>();
-
-    await mountWorkbench({
-      client,
-      liveSnapshot: snap('run-cur-111111', 'RUNNING'),
-      route: { view: 'run', runId: 'run-cur-111111', stage: 'signoff' },
-      onRouteChange,
-    });
-
-    expect(onRouteChange).toHaveBeenCalledWith(
-      { view: 'run', runId: 'run-cur-111111', stage: 'build' },
-      { replace: true },
-    );
-  });
+  test('normalizes mismatched stage when route says signoff while run is RUNNING', () =>
+    checkNormalization({ ...currentBuild, stage: 'signoff' }));
 
   test('shows unknownRun message and a back button when route targets a missing run with syncStatus=error', async () => {
-    const session = buildSession('run-cur-111111');
-    const { client } = stubClient(session);
+    const { client } = runFixture();
     const onSelectRun = vi.fn();
 
     await mountWorkbench({
@@ -365,17 +352,8 @@ describe('GuidedWorkbench hash route integration', () => {
   });
 
   test('works when route and onRouteChange props are omitted without reading window.location', async () => {
-    const session = buildSession('run-cur-111111');
-    const { client } = stubClient(session);
-
-    await expect(
-      mountWorkbench(
-        {
-          client,
-          liveSnapshot: snap('run-cur-111111', 'RUNNING'),
-        },
-        { forbidLocation: true },
-      ),
-    ).resolves.toBeDefined();
+    const { client, liveSnapshot } = runFixture();
+    const mounted = mountWorkbench({ client, liveSnapshot }, { forbidLocation: true });
+    await expect(mounted).resolves.toBeDefined();
   });
 });

@@ -416,12 +416,8 @@ def _with_l0_choice(recommendation: dict[str, Any], selected: object, readiness:
 
 def _setup_lineup(session: dict[str, Any]) -> dict[str, Any] | None:
     """The team setup handed over: today's recommendation, or the one remembered from the last run."""
-    setup = session["workflow"].get("guided_selected_lineup")
-    try:
-        setup = json.loads(setup) if isinstance(setup, str) else setup
-    except (ValueError, RecursionError):
-        setup = None
-    if not isinstance(setup, dict) or not isinstance(setup.get("roles"), dict) or not setup["roles"]:
+    setup = _json_object(session["workflow"].get("guided_selected_lineup"))
+    if not isinstance(setup.get("roles"), dict) or not setup["roles"]:
         return None
     overrides = setup.get("model_overrides")
     return {"roles": setup["roles"], "model_overrides": overrides if isinstance(overrides, dict) else {},
@@ -968,6 +964,14 @@ _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
 _RELAY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP")
+_LOCAL_DESKTOP_ONLY = {
+    "error": "This action is restricted to the local desktop Studio.",
+    "code": "LOCAL_DESKTOP_ONLY",
+}
+_PLAINTEXT_LAN_DISABLED = {
+    "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
+    "code": "PLAINTEXT_LAN_DISABLED",
+}
 _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_put_notification_settings",
     "_post_run_recovery",
@@ -1033,8 +1037,9 @@ class _SessionIOError(Exception):
 
 def _session_lock(repo: Path) -> threading.RLock:
     # Multiple in-process servers can point at the same workspace.
+    path = repo.resolve()  # Can be slow, so other workspaces must not wait for it.
     with _SESSION_LOCKS_LOCK:
-        return _SESSION_LOCKS.setdefault(repo.resolve(), threading.RLock())
+        return _SESSION_LOCKS.setdefault(path, threading.RLock())
 
 
 def _load_guided_session(repo: Path) -> dict[str, Any]:
@@ -1046,13 +1051,15 @@ def _load_guided_session(repo: Path) -> dict[str, Any]:
         raise _SessionIOError(f"Guided session could not be read: {exc}") from exc
 
 
-def _save_guided_session(repo: Path, session: dict[str, Any]) -> int:
+def _save_guided_session(repo: Path, session: dict[str, Any], *, derived: bool = False) -> int:
+    """Save under the session lock. A ``derived`` record is no edit, so it keeps the revision that windows compare."""
     try:
-        return guided_session.commit_session(repo, session)
+        (guided_session.save_session if derived else guided_session.commit_session)(repo, session)
     except ValueError as exc:
         raise _BadRequest(str(exc)) from exc
     except OSError as exc:
         raise _SessionIOError(f"Guided session could not be saved: {exc}") from exc
+    return session["revision"]
 
 
 def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc: str = "",
@@ -1088,10 +1095,14 @@ def _set_session_stage_in(repo: Path, run_id: str, stage: str, *, recovered_rfc:
         _save_guided_session(repo, session)
 
 
-def _brainstorm_content_changed(current: dict[str, Any], previous: dict[str, Any]) -> bool:
-    return any(current[field] != previous[field] for field in (
+def _check_brainstorm_unchanged(repo: Path, epoch: int, current: Mapping[str, Any] = {},
+                                previous: Mapping[str, Any] = {}, *, teams: Sequence[object] = ()) -> None:
+    """Refuse a late result after a reset or when the given drafts or teams differ. The caller holds the session lock."""
+    if _SESSION_RESET_EPOCHS.get(repo.resolve(), 0) != epoch or any(current.get(field) != previous.get(field) for field in (
         "messages", "checklist", "latest_rfc_draft", "has_online_draft",
-    ))
+    )) or any(team != teams[0] for team in teams):
+        raise _LineageError("BRAINSTORM_SESSION_CHANGED",
+                            "The brainstorm session changed during this turn; reload it before retrying")
 
 
 def _merge_session_update(current: dict[str, Any], update: dict[str, Any],
@@ -1215,7 +1226,7 @@ class _ProviderProbeCache:
         config: BatonConfig,
         providers: Iterable[str],
         credentials_path: Path,
-        probe: _ProviderProbe,
+        probe: _ProviderProbe, *, wait_for_cold: bool = True,
     ) -> dict[str, credentials.ProbeResult]:
         checks: dict[str, credentials.ProbeResult] = {}
         cold: dict[str, Future[credentials.ProbeResult]] = {}
@@ -1236,7 +1247,7 @@ class _ProviderProbeCache:
                     pending = Future()
                     self._refreshing[key] = pending
                     start.append((key, pending))
-                if entry is None:
+                if entry is None and wait_for_cold:
                     cold[provider] = pending
 
         for key, pending in start:
@@ -2037,10 +2048,16 @@ def _record_background_approval_failure(
 
 
 def _workspace_info(repo: Path, *, config_path: Path | None = None) -> dict[str, Any]:
-    is_git = is_git_repository(repo)
+    # Loose abbreviation names the branch exactly as ``symbolic-ref --short`` does.
+    probe = _git(repo, "rev-parse", "--is-inside-work-tree", "--abbrev-ref=loose", "--quiet", "--verify", "HEAD")
+    lines = probe.stdout.split("\n") if probe is not None else []
+    is_git = lines[0] == "true" if lines else is_git_repository(repo)
     branch = None
     has_commits = False
-    if is_git:
+    if (is_git and len(lines) == 3 and lines[1] not in ("", "HEAD") and not lines[2]
+            and probe.returncode == 0 and not probe.stderr):
+        branch, has_commits = lines[1].strip() or None, True
+    elif is_git:  # unborn, detached or ambiguous HEAD, or an unreliable combined answer
         head = _git(repo, "symbolic-ref", "--short", "-q", "HEAD")  # also names an unborn branch
         if head is not None and head.returncode == 0:
             branch = head.stdout.strip() or None
@@ -2245,11 +2262,16 @@ def _display_command(command: list[str], literals: tuple[re.Pattern[str], ...]) 
     return shown
 
 
-def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+def _provider_names_payload(config: BatonConfig) -> dict[str, dict[str, str]]:
     from . import dsh_profiles
 
-    literals = case_export._literal_secret_patterns(None, credentials_path, config)
     display_names = dsh_profiles.discovered_dsh_display_names()
+    return {name: {"display_name": display_names[name]} if name in display_names else {} for name in config.providers}
+
+
+def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+    literals = case_export._literal_secret_patterns(None, credentials_path, config)
+    names = _provider_names_payload(config)
     return {
         "config_path": str(path),
         "providers": {
@@ -2257,7 +2279,7 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
                 "max_concurrency": provider.max_concurrency,
                 "command": _display_command(provider.command, literals),
                 **({"billing_kind": provider.billing_kind} if provider.billing_kind is not None else {}),
-                **({"display_name": display_names[name]} if name in display_names else {}),
+                **names[name],
             }
             for name, provider in config.providers.items()
         },
@@ -2933,17 +2955,13 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     if data is None:
         return {"run": None, "milestones": [], "tasks": [], "events": [], "quotas": [], "telemetry": None,
                 "approval_policy": None, "open_decisions": []}
+    approval = _run_approval_state(store, data.pop("decision_state"))
     run, events, milestones, tasks = data["run"], data["events"], data["milestones"], data["tasks"]
-    approval = _run_approval_state(store, data["decision_state"])
     telemetry = compute_run_telemetry(
         store, run["id"], run=run, milestones=milestones, tasks=tasks, events=events,
     )
     return {
-        "run": run,
-        "milestones": milestones,
-        "tasks": tasks,
-        "events": events,
-        "quotas": data["quotas"],
+        **cast(_RunSnapshot, data),
         "telemetry": telemetry,
         **web_unattended.checklist(store, run, events, approval["open_decisions"], telemetry),
         "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
@@ -2961,6 +2979,8 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
 # The Studio keeps this many too (LIVE_EVENT_LIMIT in web/src/state/runStore.ts). The whole history of a long
 # run is over 1 MB, and the stream sends a snapshot on every change.
 STREAM_EVENT_LIMIT = 200
+# The Studio overview reads these kinds from the whole run (OVERVIEW_EVENT_KINDS in ContextDrawer.tsx).
+_OVERVIEW_EVENT_KINDS = ("scope_deferred", "scope_deferred_resolved", "plan_lint_reported", "plan_lint_failed")
 
 
 def _recent_events(snapshot: _RunSnapshot) -> _RunSnapshot:
@@ -3126,11 +3146,30 @@ def _catalog_models(server: _CanvasHTTPServer) -> list[Any]:
     return model_catalog.get_model_catalog(cache_path=cache)["models"]
 
 
-def _budget_config_payload(server: _CanvasHTTPServer, config: BatonConfig) -> dict[str, Any]:
-    checks = server.provider_checks(config, config.providers)
+def _provider_readiness(
+    server: _CanvasHTTPServer, repo: Path, config: BatonConfig, *,
+    scan_result: cli_registry.CliScanResult | None = None, force_refresh: bool = False, facts_only: bool = False,
+) -> ReadinessSnapshot:
+    try:
+        # The setup step recommends from this catalog; the workflow recommendation must match it.
+        cache = _model_catalog_cache_path(server.credentials_path)
+        models = model_catalog.get_model_catalog(cache_path=cache)["models"]
+        ranking = None if facts_only else panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
+        max_age = (0.0 if force_refresh or scan_result is not None
+                   else studio_settings.cli_scan_max_age_sec(server.credentials_path))
+        return build_readiness_snapshot(
+            repo, config, server.credentials_path, models=models, panel_ranking=ranking,
+            scan_result=scan_result, scan_max_age_sec=max_age, facts_only=facts_only,
+        )
+    except (OSError, ValueError) as exc:
+        raise _SessionIOError(f"Provider readiness could not be checked: {exc}", code="READINESS_UNAVAILABLE") from exc
+
+
+def _budget_config_payload(server: _CanvasHTTPServer, config: BatonConfig, *, catalog: bool = True) -> dict[str, Any]:
+    checks = server.provider_checks(config, config.providers, wait_for_cold=catalog)
     return {
         "budget_profile": config.policies.budget_profile,
-        "model_catalog": [capability.to_dict() for capability in build_model_catalog(config, checks)],
+        "model_catalog": [capability.to_dict() for capability in build_model_catalog(config, checks)] if catalog else [],
     }
 
 
@@ -3439,19 +3478,7 @@ def _retry_failed_for_server(
         )
         retry_model = diagnosis.validate_retry_model(options["retry_model"], cfg, needs_worktree_edits=needs_edits)
         provider = retry_model.partition(":")[0]
-        if readiness_fn is not None:
-            snapshot = readiness_fn(repo, cfg)
-        else:
-            try:
-                cache = _model_catalog_cache_path(server.credentials_path)
-                models = model_catalog.get_model_catalog(cache_path=cache)["models"]
-                ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
-                snapshot = build_readiness_snapshot(
-                    repo, cfg, server.credentials_path, models=models, panel_ranking=ranking, scan_max_age_sec=0.0,
-                )
-            except (OSError, ValueError) as exc:
-                raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
-                                      code="READINESS_UNAVAILABLE") from exc
+        snapshot = (readiness_fn or partial(_provider_readiness, server, force_refresh=True))(repo, cfg)
         if provider not in _ready_providers(snapshot):
             raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
     return web_diagnosis.retry_failed_run(
@@ -3631,25 +3658,24 @@ def _node_models_body(
 ) -> dict[str, Any]:
     """Each node's current choice and whether it may still change, read without side effects."""
     run_id = run["id"]
-    events = store.get_events(run_id, limit=-1)
+    events = store.get_events_by_kinds(run_id, ("node_model_updated",))
+    choices = dict(diagnosis.node_model_choices(events))
     editable = run.get("archived_at") is None and run["status"] not in (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
     settled = (TaskStatus.PASSED.value, TaskStatus.FAILED.value, TaskStatus.SKIPPED.value)
-
-    def chosen(node_kind: str, target_id: str) -> dict[str, str | None]:
-        models = diagnosis.node_models(events, node_kind, target_id)
-        return {key: getattr(models, key) for key in diagnosis.NODE_MODEL_FIELDS[node_kind]}
 
     return {
         "run_id": run_id,
         "editable": editable,
         "tasks": [
             {"id": task["id"], "title": task["title"], "milestone_id": task["milestone_id"], "status": task["status"],
-             "editable": editable and task["status"] in (TaskStatus.PENDING.value, TaskStatus.COOLDOWN.value), **chosen("task", task["id"])}
+             "editable": editable and task["status"] in (TaskStatus.PENDING.value, TaskStatus.COOLDOWN.value),
+             **choices.get(("task", task["id"]), dict.fromkeys(diagnosis.NODE_MODEL_FIELDS["task"]))}
             for task in store.get_tasks(run_id)
         ],
         "milestones": [
             {"id": milestone["id"], "title": milestone["title"], "status": milestone["status"],
-             "editable": editable and milestone["status"] not in settled, **chosen("milestone", milestone["id"])}
+             "editable": editable and milestone["status"] not in settled,
+             **choices.get(("milestone", milestone["id"]), dict.fromkeys(diagnosis.NODE_MODEL_FIELDS["milestone"]))}
             for milestone in store.get_milestones(run_id)
         ],
         "options": _node_model_options(store, run_id, cfg, snapshot),
@@ -3726,9 +3752,14 @@ def _switch_workspace_locked(
     return 200, {**info, "generation": server.workspace_generation}
 
 
-def _current_workspace_info(server: _CanvasHTTPServer) -> dict[str, Any]:
+def _current_workspace_info(server: _CanvasHTTPServer, identity: list[str] | None = None) -> dict[str, Any]:
     with server.config_lock:
         repo, generation, config_path = server.repo_path, server.workspace_generation, server.loader.path
+    # The assistant only checks which workspace is open; the git facts below cost three processes.
+    if [value for value in identity or () if value] == ["1"]:
+        return {"path": str(repo), "generation": generation}
+    if identity == ["key"]:
+        return {"path": str(repo), "generation": generation, "workspace_key": workspace_key(repo)}
     return {**_workspace_info(repo, config_path=config_path), "generation": generation}
 
 
@@ -3783,21 +3814,26 @@ def _run_cli_registry_scan(prepared: _PreparedCliRegistryScan) -> _JsonResponse:
         # A runtime installed by hand from its download page only shows up once PATH is reread.
         cli_registry.refresh_windows_path()
         cli_registry.invalidate_scan_cache()
+    registry = cli_registry.load_cli_registry()
     scan = cli_registry.scan_host_clis(prepared.repo_path, prepared.config, prepared.credentials_path,
-                                       max_age_sec=max_age)
+                                       registry=registry, max_age_sec=max_age)
     # Computed after reading the scan cache and never stored in it: key readiness and prerequisites can
-    # change without a rescan (a saved key, a refreshed PATH).
-    refs = credentials.read_dsh_credential_refs()
-    keys_needed = cli_registry.driver_keys_needed(scan, prepared.config, refs)
-    lineup = cli_registry.build_recommended_lineup(scan, prepared.config, refs)
+    # change without a rescan (a saved key, a refreshed PATH). Everything below shares one reading.
     from . import dsh_profiles
 
+    facts = (scan, prepared.config, credentials.read_dsh_credential_refs())
+    drivers = cli_registry.drivers_by_id(registry)
+    discovered = {p.vibe_provider_id: p for p in dsh_profiles.discover_dsh_providers()}
+    keys_needed = cli_registry.driver_keys_needed(*facts, drivers=drivers, discovered=discovered)
+    ready = cli_registry.lineup_ready_providers(*facts, drivers=drivers, discovered=discovered)
+    lineup = cli_registry.build_recommended_lineup(
+        *facts, drivers=drivers, discovered=discovered, ready=ready, keys_needed=keys_needed)
     return 200, {
         "scan": {**scan, "drivers": [{**entry, "keys_needed": keys_needed.get(entry["id"], [])}
                                      for entry in scan["drivers"]]},
-        "lineup": {**lineup, "providers_ready": cli_registry.lineup_ready_providers(scan, prepared.config, refs)},
-        "prereqs": cli_registry.prereq_status(),
-        "provider_display_names": dsh_profiles.discovered_dsh_display_names(),
+        "lineup": {**lineup, "providers_ready": ready},
+        "prereqs": cli_registry.prereq_status(registry),
+        "provider_display_names": dsh_profiles.discovered_dsh_display_names(discovered=discovered),
     }
 
 
@@ -3809,7 +3845,7 @@ def _scan_launch_host(repo: Path, config: BatonConfig, credentials_path: Path) -
         drivers = registry["drivers"]
         http_keys, keys_present = cli_registry._scan_keys(drivers, config, credentials_path)
         key = (
-            str(credentials_path),
+            cli_registry._normalize_credentials_path(credentials_path),
             tuple((driver["id"], cli_registry.resolve_cli_binary(driver["binary"])) for driver in drivers),
             frozenset(keys_present), frozenset(http_keys),
         )
@@ -3968,9 +4004,10 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
                 traceback.print_exc()
 
     def provider_checks(
-        self, config: BatonConfig, providers: Iterable[str]
+        self, config: BatonConfig, providers: Iterable[str], *, wait_for_cold: bool = True
     ) -> dict[str, credentials.ProbeResult]:
-        return self.provider_probe_cache.check(config, providers, self.credentials_path, self.provider_probe)
+        return self.provider_probe_cache.check(config, providers, self.credentials_path, self.provider_probe,
+                                               wait_for_cold=wait_for_cold)
 
     def credentials_write_path(self) -> Path:
         path = self.credentials_path.resolve()
@@ -4006,6 +4043,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     server: _CanvasHTTPServer
 
     def handle_one_request(self) -> None:
+        self._project_check = False
         self._headers_sent = False
         self._json_body: bytes | None = None
         super().handle_one_request()
@@ -4101,7 +4139,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         *,
         cors: bool = False,
         extra_headers: Mapping[str, str] | None = None,
-    ) -> None:
+    ) -> Literal[False] | None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -4110,8 +4148,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 self.send_header(name, value)
         if cors:
             self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            if getattr(self, "_project_check", False) is not True:
+                raise
+            self.close_connection = True
+            return False
 
     def _send_json(
         self,
@@ -4119,9 +4163,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         payload: Mapping[str, Any] | list[credentials.CredentialStatus],
         *,
         extra_headers: Mapping[str, str] | None = None,
-    ) -> None:
+    ) -> Literal[False] | None:
         data = dict(payload) if isinstance(payload, Mapping) else payload
-        self._send_bytes(
+        return self._send_bytes(
             status,
             "application/json",
             json.dumps(data).encode("utf-8"),
@@ -4341,13 +4385,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     continue
                 if handler_name in _LOCAL_DESKTOP_ONLY_HANDLERS and not self._is_trusted_local_request():
                     self._discard_request_body()
-                    self._send_json(
-                        403,
-                        {
-                            "error": "This action is restricted to the local desktop Studio.",
-                            "code": "LOCAL_DESKTOP_ONLY",
-                        },
-                    )
+                    self._send_json(403, _LOCAL_DESKTOP_ONLY)
                     return
                 # Exempt routes are decided before any session lookup.
                 if (
@@ -4362,13 +4400,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     and self._remote_auth_required()
                 ):
                     if not self._transport_allowed():
-                        self._send_json(
-                            403,
-                            {
-                                "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
-                                "code": "PLAINTEXT_LAN_DISABLED",
-                            },
-                        )
+                        self._send_json(403, _PLAINTEXT_LAN_DISABLED)
                         return
                     if self._current_remote_session() is None:
                         self._send_json(401, {"error": "Authentication required", "code": "AUTH_REQUIRED"})
@@ -4378,6 +4410,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 expected = (_expected_workspace_query(target.query)
                             if run_route or path in ("/api/workspace/open", "/api/workspace/stash/restore", "/api/briefing") else None)
                 self._run_expected = expected
+                self._project_check = handler_name in {
+                    "_get_guided_session", "_get_workspace_info", "_get_workspace_worktree_presets",
+                    "_get_lineup_profiles", "_get_cli_registry", "_post_cli_registry_scan",
+                }
                 handler = getattr(self, handler_name)
                 if handler_name == "_get_run_stream":
                     self._get_run_stream(expected)
@@ -4470,6 +4506,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "repo": str(repo),
             **config,
             "quotas": store.get_all_quotas(),
+            "trusted_local": self._is_trusted_local_request(),
         }
         if self._is_loopback_direct():
             payload["system_animates"] = studio_startup.system_animates()
@@ -4533,13 +4570,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_remote_auth_login(self) -> None:
         if not self._transport_allowed():
-            self._send_json(
-                403,
-                {
-                    "error": "Plaintext LAN HTTP is disabled in Desktop Settings.",
-                    "code": "PLAINTEXT_LAN_DISABLED",
-                },
-            )
+            self._send_json(403, _PLAINTEXT_LAN_DISABLED)
             return
         code, label = self._read_login_body()
         try:
@@ -4794,15 +4825,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {key: result[key] for key in ("status", "visited_nodes", "trace")})
 
     def _get_config_roles(self) -> None:
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        names_only = [v for v in query.get("providers", ()) if v] == ["1"]
         with self.server.config_lock:
             config = self.server.loader.current
-            payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
-            try:
-                legacy = "review_separation" not in _load_raw_mapping(self.server.loader.path).get("policies", {})
-            except (OSError, ValueError):
-                legacy = False  # Hot reload may still be serving the previous valid config.
-            payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
-        payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
+            workspace = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
+            if not names_only:
+                payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
+                try:
+                    legacy = "review_separation" not in _load_raw_mapping(self.server.loader.path).get("policies", {})
+                except (OSError, ValueError):
+                    legacy = False  # Hot reload may still be serving the previous valid config.
+        if names_only:
+            self._send_json(200, {"workspace": workspace, "providers": _provider_names_payload(config)})
+            return
+        catalog = query.get("catalog") != ["0"]
+        payload.update(_budget_config_payload(self.server, config, catalog=catalog),
+                       workspace=workspace, limits=asdict(config.limits),
                        role_defaults=role_defaults(config),
                        role_providers={role: [name for name in config.providers if can_do_role(config, role, name)]
                                        for role in config.roles},
@@ -5322,7 +5361,6 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         cache_path = _model_catalog_cache_path(self.server.credentials_path)
         ranking = panel_ranking.read_scene_ranking(cache_path)
         recommended = scene_mode.recommend_scene_table(snapshot, ranking)
-        offer = scene_mode.scene_offer(snapshot)
         saved_table = saved["table"]
         if saved_table is not None:
             table, adjustments = scene_mode.normalize_scene_table(saved_table, snapshot)
@@ -5332,9 +5370,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "state": saved["state"],
             "customized": saved_table is not None,
             "saved_table": saved_table,
-            "eligible": offer["eligible"],
-            "usable_models": offer["usable_models"],
-            "families": offer["families"],
+            **scene_mode.scene_offer(snapshot),
             "min_models": scene_mode.SCENE_MIN_MODELS,
             "min_families": scene_mode.SCENE_MIN_FAMILIES,
             "recommended": recommended,
@@ -5344,7 +5380,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         }
 
     def _get_scene_mode(self) -> None:
-        snapshot = self._readiness()
+        snapshot = self._readiness(facts_only=True)
         saved = studio_settings.load_scene_mode(self.server.credentials_path)
         self._send_json(200, self._scene_mode_payload(snapshot, saved))
 
@@ -5354,7 +5390,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
                 return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
-        snapshot = self._readiness()
+        snapshot = self._readiness(facts_only=True)
         unknown = sorted(set(payload) - {"state", "table", "expected_workspace"})
         if unknown:
             raise _BadRequest(f"Unknown scene-mode field(s): {', '.join(unknown)}")
@@ -5539,21 +5575,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_lineup_profiles(self) -> None:
         path = _lineup_profiles_path(self.server.credentials_path)
         result = _correct_lineup_store(path, self._catalog_models(), persist=False)
-        corrections = result["corrections"]
-        if corrections:
+        added = None
+        if corrections := result["corrections"]:
             try:
                 st = path.stat()
                 file_key = (st.st_mtime_ns, st.st_size)
             except OSError:
                 file_key = (0, 0)
-            sig = (
-                file_key[0],
-                file_key[1],
-                tuple((c["where"], c["role"], c["before"], c["after"], c["reason"]) for c in corrections),
-            )
+            changes = tuple((c["where"], c["role"], c["before"], c["after"], c["reason"]) for c in corrections)
+            sig = (*file_key, changes)
             with _LINEUP_PROFILES_LOCK:
-                shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-                if isinstance(shown_map, dict):
+                if isinstance(shown_map := getattr(self.server, "_shown_lineup_corrections", None), dict):
                     seen = shown_map.setdefault(path.resolve(), set())
                     if sig in seen:
                         result = {**result, "corrections": []}
@@ -5561,6 +5593,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         self.headers.get("Origin"), self.headers.get("Host")
                     ):
                         seen.add(sig)
+                        added = seen
+        if self._send_json(200, result) is False and added is not None:
+            with _LINEUP_PROFILES_LOCK:
+                added.discard(sig)
+
+    def _send_lineup_update(self, path: Path, result: Mapping[str, Any]) -> None:
+        with _LINEUP_PROFILES_LOCK:
+            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
+            if isinstance(shown_map, dict):
+                shown_map.pop(path.resolve(), None)
         self._send_json(200, result)
 
     def _post_lineup_profile(self) -> None:
@@ -5584,11 +5626,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Lineup profiles could not be saved"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        self._send_lineup_update(path, result)
 
     def _post_lineup_last_used(self) -> None:
         payload = self._read_json_body()
@@ -5620,11 +5658,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Last-used lineup could not be saved"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        self._send_lineup_update(path, result)
 
     def _delete_lineup_profile(self, profile_id: str) -> None:
         path = _lineup_profiles_path(self.server.credentials_path)
@@ -5645,11 +5679,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if result is None:
             self._send_json(404, {"error": f"Unknown lineup profile: {profile_id}"})
             return
-        with _LINEUP_PROFILES_LOCK:
-            shown_map = getattr(self.server, "_shown_lineup_corrections", None)
-            if isinstance(shown_map, dict):
-                shown_map.pop(path.resolve(), None)
-        self._send_json(200, result)
+        self._send_lineup_update(path, result)
 
     def _post_rfc_check(self) -> None:
         markdown = _text_field(self._read_json_body(), "rfc_markdown")
@@ -5697,13 +5727,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         repo_path = None
         if "repo_path" in body:
             if not self._is_trusted_local_request():
-                self._send_json(403, {"error": "This action is restricted to the local desktop Studio.", "code": "LOCAL_DESKTOP_ONLY"})
+                self._send_json(403, _LOCAL_DESKTOP_ONLY)
                 return
             repo_path = Path(_text_field(body, "repo_path")).expanduser().resolve()
             if not repo_path.is_dir():
                 raise _BadRequest("repo_path must be an existing directory")
+        expected = _expected_workspace(body)
         force = body.get("force") is True
         with self.server.config_lock:
+            self._check_run_workspace(expected)
+            if expected and repo_path is not None and str(repo_path) != expected[0]:
+                raise _LineageError("WORKSPACE_CHANGED", "repo_path does not match the selected workspace")
             _, prepared = _post_cli_registry_scan_locked(self.server, repo_path or self.server.repo_path, force)
         status_code, payload = _run_cli_registry_scan(prepared)
         if force and status_code == 200 and os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") != "1":
@@ -5711,6 +5745,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 cache_path=_model_catalog_cache_path(self.server.credentials_path),
                 **_catalog_probe_kwargs(self.server, include_vendor=False),
             )
+        if expected:
+            with self.server.config_lock:
+                self._check_run_workspace(expected)
         self._send_json(status_code, payload)
 
     @staticmethod
@@ -5769,13 +5806,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, result)
 
     def _get_workspace_info(self) -> None:
-        if parse_qs(urlsplit(self.path).query).get("identity") == ["1"]:
-            # The assistant only checks which workspace is open; the git facts below cost three processes.
-            with self.server.config_lock:
-                repo, generation = self.server.repo_path, self.server.workspace_generation
-            self._send_json(200, {"path": str(repo), "generation": generation})
-            return
-        self._send_json(200, _current_workspace_info(self.server))
+        identity = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("identity")
+        self._send_json(200, _current_workspace_info(self.server, identity))
 
     def _get_workspace_launch_base(self) -> None:
         with self.server.config_lock:
@@ -5815,24 +5847,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         with self._guided_session_write(payload, operation="saved") as repo:
             previous = _load_guided_session(repo)
-            if conflict := guided_session.session_conflict(previous, update, expected_revision):
-                self._send_json(409, conflict)
-                return
-            session = _merge_session_update(previous, update)
-            if previous["brainstorm"]["has_online_draft"] and (
-                not isinstance(session.get("brainstorm"), dict)
-                or session["brainstorm"].get("has_online_draft") is not True
-                or not isinstance(session["brainstorm"].get("latest_rfc_draft"), str)
-                or not session["brainstorm"]["latest_rfc_draft"].strip()
-            ):
-                raise _BadRequest("Reset the session to discard a protected online draft")
-            team = session["workflow"].get("lineup") if isinstance(session.get("workflow"), dict) else None
-            if (isinstance(team, dict) and "lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
-                    and team.get("remembered") is None and _setup_lineup(session) != _setup_lineup(previous)):
-                team["remembered"] = True  # the setup sheet found other tools, so the next check works the team out again
-            _save_guided_session(repo, session)
-            session = _load_guided_session(repo)
-        self._send_json(200, {"session": session})
+            conflict = guided_session.session_conflict(previous, update, expected_revision)
+            if not conflict:
+                session = _merge_session_update(previous, update)
+                if previous["brainstorm"]["has_online_draft"] and (
+                    not isinstance(session.get("brainstorm"), dict)
+                    or session["brainstorm"].get("has_online_draft") is not True
+                    or not isinstance(session["brainstorm"].get("latest_rfc_draft"), str)
+                    or not session["brainstorm"]["latest_rfc_draft"].strip()
+                ):
+                    raise _BadRequest("Reset the session to discard a protected online draft")
+                team = session["workflow"].get("lineup") if isinstance(session.get("workflow"), dict) else None
+                if (isinstance(team, dict) and "lineup" not in _json_object(update.get("workflow")) and not team.get("customized")
+                        and team.get("remembered") is None and _setup_lineup(session) != _setup_lineup(previous)):
+                    team["remembered"] = True  # the setup sheet found other tools, so the next check works the team out again
+                _save_guided_session(repo, session)
+                session = _load_guided_session(repo)
+        self._send_json(409 if conflict else 200, conflict or {"session": session})
 
     def _post_guided_session_reset(self, scope: str | None = None) -> None:
         payload = self._read_json_body(optional=True)
@@ -5866,36 +5897,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             _SESSION_RESET_EPOCHS[key] = _SESSION_RESET_EPOCHS.get(key, 0) + 1
         self._send_json(200, {"session": session})
 
-    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None, *,
-                   scan_result: cli_registry.CliScanResult | None = None,
-                   force_refresh: bool = False) -> ReadinessSnapshot:
+    def _readiness(self, repo: Path | None = None, config: BatonConfig | None = None, **options: Any) -> ReadinessSnapshot:
         if config is None:
             with self.server.config_lock:
                 config = self.server.loader.current
                 repo = repo or self.server.repo_path
-        try:
-            # The setup step recommends from this catalog; the workflow recommendation must match it.
-            cache = _model_catalog_cache_path(self.server.credentials_path)
-            models = model_catalog.get_model_catalog(cache_path=cache)["models"]
-            ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
-            max_age = (0.0 if force_refresh or scan_result is not None
-                       else studio_settings.cli_scan_max_age_sec(self.server.credentials_path))
-            return build_readiness_snapshot(
-                repo or self.server.repo_path, config, self.server.credentials_path, models=models,
-                panel_ranking=ranking, scan_result=scan_result, scan_max_age_sec=max_age,
-            )
-        except (OSError, ValueError) as exc:
-            raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
-                                  code="READINESS_UNAVAILABLE") from exc
+        return _provider_readiness(self.server, repo or self.server.repo_path, config, **options)
 
     def _get_guided_l0_models(self) -> None:
         with self.server.config_lock:
             repo, config = self.server.repo_path, self.server.loader.current
-        snapshot = self._readiness(repo, config)
-        cache = _model_catalog_cache_path(self.server.credentials_path)
-        catalog = model_catalog.get_model_catalog(cache_path=cache)["models"]
+        snapshot = self._readiness(repo, config, facts_only=True)
+        catalog = snapshot.catalog or ()
         selected = snapshot.chosen_roles.get("brainstorm_and_final_gate") or auto_select_l0_model(snapshot, models=catalog)
-        ready = {p.provider_id for p in snapshot.providers if p.provider_ready and p.credential_ready}
+        ready = _ready_providers(snapshot)
         models = []
         for model in catalog:
             for provider in model["providers"]:
@@ -5975,13 +5990,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_workspace_worktree_presets(self) -> None:
         with self.server.config_lock:
-            payload = _worktree_presets_payload(
-                self.server.repo_path,
-                self.server.loader.path,
-                self.server.loader.current.worktree,
-                self.server.workspace_generation,
-            )
-        self._send_json(200, payload)
+            repo, path = self.server.repo_path, self.server.loader.path
+            settings = deepcopy(self.server.loader.current.worktree)
+            generation = self.server.workspace_generation
+        self._send_json(200, _worktree_presets_payload(repo, path, settings, generation))
 
     def _put_workspace_worktree_presets(self) -> None:
         payload = self._read_json_body()
@@ -6036,26 +6048,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         requested = payload.get("requested_l0_model")
         if requested is not None and (not isinstance(requested, str) or not requested.strip()):
             raise _BadRequest("requested_l0_model must be a non-empty provider:model string or null")
-        expected = _expected_workspace(payload)
-        with self.server.config_lock:
-            repo = self.server.repo_path
-            if expected is not None and expected != (str(repo), self.server.workspace_generation):
-                raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the brainstorm could start")
-            config = self.server.loader.current
+        repo, config, started = self._recommendation_start(payload)
+        _, reset_epoch, original_session = started
         overrides = self._lineup_overrides(payload, config)
-        with _session_lock(repo):
-            original_session = _load_guided_session(repo)
-            draft = original_session["brainstorm"]
-            reset_epoch = _SESSION_RESET_EPOCHS.get(repo.resolve(), 0)
-            if "latest_rfc_draft" in payload:
-                latest = payload["latest_rfc_draft"]
-                if not isinstance(latest, str) or (draft["has_online_draft"] and not latest.strip()):
-                    raise _BadRequest("latest_rfc_draft must preserve the existing online draft")
-            else:
-                latest = draft["latest_rfc_draft"]
-            l0_role = "brainstorm_and_final_gate"
-            selected = (requested if "requested_l0_model" in payload else
-                        None if l0_role in overrides else draft["selected_l0_model"])
+        draft = original_session["brainstorm"]
+        latest = payload.get("latest_rfc_draft", draft["latest_rfc_draft"])
+        if "latest_rfc_draft" in payload and (
+                not isinstance(latest, str) or (draft["has_online_draft"] and not latest.strip())):
+            raise _BadRequest("latest_rfc_draft must preserve the existing online draft")
+        l0_role = "brainstorm_and_final_gate"
+        selected = (requested if "requested_l0_model" in payload else
+                    None if l0_role in overrides else draft["selected_l0_model"])
         if selected:
             provider, separator, model = selected.partition(":")
             if not separator or provider not in config.providers or not model.strip():
@@ -6073,12 +6076,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with _session_lock(repo):
             session = _load_guided_session(repo)
             current_draft = session["brainstorm"]
-            if (_SESSION_RESET_EPOCHS.get(repo.resolve(), 0) != reset_epoch or
-                    _brainstorm_content_changed(current_draft, draft)):
-                raise _LineageError(
-                    "BRAINSTORM_SESSION_CHANGED",
-                    "The brainstorm session changed during this turn; reload it before retrying",
-                )
+            _check_brainstorm_unchanged(repo, reset_epoch, current_draft, draft)
             if current_draft["has_online_draft"] and (
                 not isinstance(result.get("rfc_markdown"), str)
                 or not result["rfc_markdown"].strip() or result.get("offline")
@@ -6109,29 +6107,33 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             readiness = self._readiness(repo, config)
             with _session_lock(repo):
                 session = _load_guided_session(repo)
-                if (_SESSION_RESET_EPOCHS.get(repo.resolve(), 0) != reset_epoch or
-                        _brainstorm_content_changed(session["brainstorm"], completed_draft)):
-                    raise _LineageError(
-                        "BRAINSTORM_SESSION_CHANGED",
-                        "The brainstorm session changed during this turn; reload it before retrying",
-                    )
+                _check_brainstorm_unchanged(repo, reset_epoch, session["brainstorm"], completed_draft)
                 if previous is None:
                     previous = _recommendation_base_lineup(session)
             result["recommendation"] = self._blueprint_recommendation(
                 repo, readiness, result.get("rfc_markdown", ""), result.get("guide", {}).get("size"),
-                previous, session,
+                previous, session, started,
             )
         self._send_json(200, result)
 
+    def _recommendation_start(self, payload: Mapping[str, Any]) -> tuple[Path, BatonConfig, tuple[int, int, dict[str, Any]]]:
+        """The workspace, with its generation, reset epoch and session as they are before any slow work."""
+        with self.server.config_lock:
+            self._check_config_workspace_locked(payload)
+            repo = self.server.repo_path
+            with _session_lock(repo):
+                return repo, self.server.loader.current, (
+                    self.server.workspace_generation, _SESSION_RESET_EPOCHS.get(repo.resolve(), 0), _load_guided_session(repo))
+
     def _blueprint_recommendation(self, repo: Path, readiness: ReadinessSnapshot, rfc_markdown: str, size: object,
-                                  previous: dict[str, Any] | None, session: dict[str, Any]) -> dict[str, Any]:
+                                  previous: dict[str, Any] | None, session: dict[str, Any],
+                                  started: tuple[int, int, dict[str, Any]]) -> dict[str, Any]:
         """The recommendation for a ready blueprint; the chat and the pasted-RFC lane share it."""
         if session["active_run_id"] in _json_object(session["brainstorm"].get("replan_contexts")):
             readiness = replace(readiness, chosen_roles={})  # A revision keeps its parent's team.
-        basis = "model"
-        if size not in ("small", "medium", "large"):
+        basis = "model" if size in ("small", "medium", "large") else "estimated"
+        if basis == "estimated":
             size = estimate_project_size(rfc_markdown, repo_is_empty=_repo_is_empty(repo))
-            basis = "estimated"
         recommendation = _with_l0_choice(asdict(recommend_workflow(
             size, readiness, previous_lineup=previous, size_basis=basis,
         )), session["brainstorm"].get("selected_l0_model"), readiness)
@@ -6140,14 +6142,31 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             own = recommend_workflow(size, replace(readiness, chosen_roles={}), previous_lineup=previous).lineup["model_overrides"]
             laid = {role: {spec: own[role]} for role, spec in lineup["model_overrides"].items()
                     if role in (*readiness.chosen_roles, "milestone_reviewer") and spec != own.get(role, spec)}
-            with _session_lock(repo):
-                _save_guided_session(repo, _merge_session_update(
-                    _load_guided_session(repo), {"workflow": {"guided_settings_roles": laid}}))
+            self._record_settings_roles(repo, laid, session, *started)
         # The flow the engine picks for this RFC when launched as recommended with the lean switch on.
         recommendation["flow"], recommendation["flow_reason"] = plan_flow(
             recommendation["size"], recommendation["mode"], rfc_markdown,
         )
         return recommendation
+
+    def _record_settings_roles(self, repo: Path, laid: dict[str, dict[str, str]], computed: dict[str, Any],
+                               generation: int, epoch: int, before: dict[str, Any]) -> None:
+        """Merge what the settings replaced in a team that never changed, except where a newer source was recorded since."""
+        with self.server.config_lock, _session_lock(repo):
+            self._check_run_workspace((str(repo), generation))
+            session = _load_guided_session(repo)
+            bases = [_recommendation_base_lineup(item) for item in (before, computed, session) if laid]
+            # Only what shapes the recommendation: the page also saves the project size with a team.
+            _check_brainstorm_unchanged(repo, epoch, teams=[base and (
+                base["roles"], base["model_overrides"], base.get("budget", "balanced"),
+                base.get("customized") is True, bool(base.get("remembered")),
+            ) for base in bases])
+            held, known = (_json_object(item["workflow"].get("guided_settings_roles")) for item in (session, before))
+            fresh = {role: {spec: own} for role, specs in laid.items() for spec, own in specs.items()
+                     if own != _json_object(held.get(role)).get(spec) == _json_object(known.get(role)).get(spec)}
+            if fresh:
+                _save_guided_session(repo, _merge_session_update(
+                    session, {"workflow": {"guided_settings_roles": fresh}}), derived=True)
 
     def _post_guided_recommend(self) -> None:
         payload = self._read_json_body()
@@ -6155,14 +6174,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         size = payload.get("size")
         if size is not None and size not in ("small", "medium", "large"):
             raise _BadRequest("size must be small, medium, large, or null")
-        repo, config = self._blueprint_workspace(payload)
+        repo, config, started = self._recommendation_start(payload)
         readiness = self._readiness(repo, config)
         with _session_lock(repo):
             session = _load_guided_session(repo)
         base, keep = _recommendation_base_lineup(session), payload.get("keep_team") is True
         standing = _standing_lineup(session, readiness) if keep else None
         recommendation = self._blueprint_recommendation(
-            repo, readiness, markdown, size, standing or base, session,
+            repo, readiness, markdown, size, standing or base, session, started,
         )
         if standing:  # A new size alone does not change it.
             recommendation["lineup"] = {**standing, "size": recommendation["size"]}
@@ -6367,8 +6386,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             )
         self._send_json(200, {"runs": items})
 
+    def _run_events_view(self) -> str | None:
+        """The one ``events`` view a run read names; a missing or repeated parameter reads everything."""
+        views = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("events", [])
+        return views[0] if len(views) == 1 else None
+
+    def _send_run_snapshot(self, snapshot: _RunSnapshot) -> None:
+        self._send_json(200, _recent_events(snapshot) if self._run_events_view() == "recent" else snapshot)
+
     def _get_latest_run(self, workspace: _RunReadWorkspace) -> None:
-        self._send_json(200, _latest_run_snapshot(workspace.store))
+        self._send_run_snapshot(_latest_run_snapshot(workspace.store))
 
     def _check_run_workspace(self, expected: tuple[str, int] | None) -> None:
         """Check the selected workspace while holding the launch or configuration lock."""
@@ -6379,11 +6406,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(*_run_not_found(run_id))
 
     def _get_run(self, workspace: _RunReadWorkspace, run_id: str) -> None:
-        snapshot = _run_snapshot(workspace.store, run_id)
-        if snapshot["run"] is None:
-            self._send_run_not_found(run_id)
+        store = workspace.store
+        if self._run_events_view() == "overview":
+            _require_run(_HandoffReadStore(store), run_id)  # Reads without reaping executor locks.
+            self._send_json(200, {"events": store.get_events_by_kinds(run_id, _OVERVIEW_EVENT_KINDS)})
             return
-        self._send_json(200, snapshot)
+        snapshot = _run_snapshot(store, run_id)
+        if snapshot["run"] is None:
+            raise _UnknownRun(run_id)
+        self._send_run_snapshot(snapshot)
 
     def _get_run_report(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
@@ -6399,10 +6430,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_run_handoffs(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
         _require_run(store, run_id)
-        events = store.get_events(run_id, limit=-1)
-        handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id))
-        # Every receipt of the run once, oldest first; a handoff repeats the ones that belong to it.
-        self._send_json(200, {"run_id": run_id, "handoffs": handoffs, "receipts": evidence.gate_receipts(events)})
+        events = store.get_events_by_kinds(run_id, evidence.HANDOFF_EVENT_KINDS)
+        receipts = evidence.gate_receipts(events)
+        handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id), receipts=receipts)
+        self._send_json(200, {"run_id": run_id, "handoffs": handoffs, "receipts": receipts})
 
     def _get_run_relay_timeline(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
@@ -7128,8 +7159,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if panelists is not None:
             models = snapshot.catalog if cross_review else None
             if models is None:
-                cache = _model_catalog_cache_path(self.server.credentials_path)
-                models = tuple(model_catalog.ensure_resolved(model_catalog.get_model_catalog(cache_path=cache)["models"]))
+                models = tuple(model_catalog.ensure_resolved(_catalog_models(self.server)))
             try:
                 plan, code = customize_panel_plan(plan, panelists, ready, models)
             except ValueError as exc:

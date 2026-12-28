@@ -12,19 +12,60 @@
   color: var(--foreground);
 }
 
-.guided-sign-off__header {
+.guided-sign-off__header,
+.guided-sign-off__header-actions,
+.guided-sign-off__detail,
+.guided-sign-off__command,
+.guided-sign-off__outcome-header,
+.guided-sign-off__file,
+.guided-sign-off__deliverable-head,
+.guided-sign-off__actions,
+.guided-sign-off__revise,
+.guided-sign-off__waiver,
+.guided-sign-off__status,
+.guided-sign-off__dirty-list li {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.guided-sign-off__outcome,
+.guided-sign-off__outcome-empty,
+.guided-sign-off__originals,
+.guided-sign-off__waivers,
+.guided-sign-off__bar,
+.guided-sign-off__tray,
+.guided-sign-off__progress,
+.guided-sign-off__notice {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.guided-sign-off__waivers,
+.guided-sign-off__file,
+.guided-sign-off__deliverable,
+.guided-sign-off__dirty-tag,
+.guided-sign-off__verification {
+  border: 1px solid var(--border);
+  background: var(--muted);
+}
+
+/* Neutral unless the checks passed (green) or failed (red): no records and no answer are not successes. */
+.guided-sign-off__verification,
+.guided-sign-off__kpi-value {
+  color: var(--text-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.guided-sign-off__header {
   align-items: flex-start;
   justify-content: space-between;
   gap: 0.75rem 1rem;
 }
 
 .guided-sign-off__title {
-  margin: 0;
-  color: var(--text-strong);
   font-size: var(--fs-stage);
-  font-weight: var(--fw-strong);
   line-height: 1.3;
 }
 
@@ -34,8 +75,6 @@
   padding: 0.25rem 0.5rem;
   border: 1px solid transparent;
   border-radius: 0.5rem;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   font-weight: var(--fw-medium);
   line-height: 1.3;
   text-decoration: none;
@@ -48,9 +87,7 @@
 }
 
 .guided-sign-off__outcome {
-  display: grid;
   min-width: 0;
-  gap: 0.5rem;
   padding: 1rem;
   border-radius: 0.75rem;
   background: var(--muted);
@@ -58,13 +95,13 @@
 }
 
 .guided-sign-off__outcome-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: space-between;
   gap: 0.375rem 0.75rem;
 }
 
+.guided-sign-off__title,
+.guided-sign-off__section-title,
+.guided-sign-off__files-title,
 .guided-sign-off__outcome h3,
 .guided-sign-off__outcome h4,
 .guided-sign-off__outcome h5,
@@ -79,7 +116,9 @@
 .guided-sign-off__outcome h5 { font-size: var(--fs-body); }
 
 .guided-sign-off__outcome p { margin: 0; }
-.guided-sign-off__outcome-intro {
+.guided-sign-off__outcome-intro,
+.guided-sign-off__deliverable-title,
+.guided-sign-off__status strong {
   color: var(--text-strong);
   font-size: var(--fs-body);
 }
@@ -87,13 +126,6 @@
 .guided-sign-off__outcome-header + .guided-sign-off__outcome-intro {
   font-size: var(--fs-title);
   font-weight: var(--fw-strong);
-}
-
-.guided-sign-off__item-reason,
-.guided-sign-off__outcome-note,
-.guided-sign-off__outcome small {
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
 }
 
 .guided-sign-off__outcome-groups {
@@ -132,22 +164,27 @@
 
 .guided-sign-off__count {
   white-space: nowrap;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
 }
 
-.guided-sign-off__outcome-items {
+.guided-sign-off__outcome-items,
+.guided-sign-off__waiver-list,
+.guided-sign-off__deliverable-list,
+.guided-sign-off__file-list {
   display: grid;
-  align-content: start;
   gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.guided-sign-off__outcome-items {
+  align-content: start;
   min-width: 0;
   max-height: 16rem;
   overflow-y: auto;
   scrollbar-width: thin;
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
 
 .guided-sign-off__outcome-items li {
@@ -162,6 +199,11 @@
 
 .guided-sign-off__item-title {
   display: block;
+}
+
+.guided-sign-off__item-title,
+.approval-activity__title,
+.approval-activity__meta strong {
   color: var(--text-strong);
   font-weight: var(--fw-medium);
 }
@@ -209,9 +251,7 @@
 }
 
 .guided-sign-off__outcome-empty {
-  display: grid;
   justify-items: center;
-  gap: 0.5rem;
   place-self: center;
   padding-block: 0.5rem;
   color: var(--muted-foreground);
@@ -234,6 +274,9 @@
 .guided-sign-off__report:focus-visible,
 .guided-sign-off__toggle:focus-visible,
 .guided-sign-off__outcome-items:focus-visible,
+.guided-sign-off__jump:focus-visible,
+.guided-sign-off__technical > summary:focus-visible,
+.guided-sign-off__files summary:focus-visible,
 .approval-activity__receipt-link:focus-visible,
 .approval-activity__receipt summary:focus-visible {
   outline: 2px solid var(--ring);
@@ -241,8 +284,6 @@
 }
 
 .guided-sign-off__originals {
-  display: grid;
-  gap: 0.5rem;
   margin: 0;
   padding-inline-start: 1.5rem;
   list-style: decimal;
@@ -270,10 +311,7 @@
   display: flex;
   align-items: center;
   gap: 0.625rem;
-  margin: 0;
-  color: var(--text-strong);
   font-size: var(--fs-title);
-  font-weight: var(--fw-strong);
   line-height: 1.4;
 }
 
@@ -285,15 +323,6 @@
   content: '';
 }
 
-.guided-sign-off__header-actions,
-.guided-sign-off__detail,
-.guided-sign-off__command {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
 .guided-sign-off__detail {
   min-width: 0;
 }
@@ -303,34 +332,24 @@
 }
 
 .guided-sign-off__waivers {
-  display: grid;
-  gap: 0.5rem;
   min-width: 0;
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
   border-radius: 0.6rem;
-  background: var(--muted);
-}
-
-.guided-sign-off__waiver-list,
-.guided-sign-off__deliverable-list {
-  display: grid;
-  gap: 0.375rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  overflow-wrap: anywhere;
 }
 
 .guided-sign-off__waiver {
-  display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   gap: 0.25rem 0.75rem;
   min-width: 0;
   color: var(--text-strong);
   font-size: var(--fs-meta);
   line-height: 1.45;
+}
+
+.guided-sign-off__waiver-label,
+.guided-sign-off__deliverable-status {
+  color: var(--muted-foreground);
+  font-weight: var(--fw-strong);
 }
 
 .guided-sign-off__waiver-field {
@@ -341,15 +360,6 @@
   overflow-wrap: anywhere;
 }
 
-.guided-sign-off__waiver-label {
-  color: var(--muted-foreground);
-  font-weight: var(--fw-strong);
-}
-
-.guided-sign-off__waiver code {
-  font-family: var(--font-mono);
-}
-
 .guided-sign-off__files {
   display: grid;
   gap: 0.375rem;
@@ -357,34 +367,22 @@
 }
 
 .guided-sign-off__files-title {
-  margin: 0;
-  color: var(--text-strong);
   font-size: var(--fs-body);
-  font-weight: var(--fw-strong);
   line-height: 1.4;
 }
 
 .guided-sign-off__file-list {
-  display: grid;
   gap: 0.25rem;
   max-height: 14rem;
-  margin: 0;
-  padding: 0;
   overflow-y: auto;
-  list-style: none;
 }
 
 .guided-sign-off__file {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: space-between;
   gap: 0.375rem 0.5rem;
   min-width: 0;
   padding: 0.375rem 0.5rem;
-  border: 1px solid var(--border);
   border-radius: 0.45rem;
-  background: var(--muted);
 }
 
 .guided-sign-off__file code {
@@ -418,15 +416,11 @@
 }
 
 .guided-sign-off__kpi-label {
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   font-weight: var(--fw-strong);
 }
 
 .guided-sign-off__kpi-value {
-  color: var(--text-strong);
   font-size: var(--fs-figure);
-  font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
   line-height: 1.2;
 }
@@ -435,31 +429,19 @@
   display: grid;
   gap: 0.25rem;
   padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border);
   border-radius: 0.55rem;
-  background: var(--muted);
 }
 
 .guided-sign-off__deliverable-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: space-between;
   gap: 0.375rem;
-}
-
-.guided-sign-off__deliverable-title {
-  color: var(--text-strong);
-  font-size: var(--fs-body);
 }
 
 .guided-sign-off__deliverable-status {
   padding: 0.125rem 0.5rem;
   border-radius: 999px;
   background: var(--card);
-  color: var(--muted-foreground);
   font-size: var(--fs-badge);
-  font-weight: var(--fw-strong);
 }
 
 .guided-sign-off__deliverable-status[data-status='PASSED'],
@@ -468,9 +450,6 @@
 }
 
 .guided-sign-off__deliverable-summary {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
@@ -487,12 +466,8 @@
   font-size: inherit;
 }
 
-:is(.guided-sign-off__outcome-note, .guided-sign-off__deliverable-summary)[data-markdown='block'] ul {
-  list-style: disc;
-}
-
-:is(.guided-sign-off__outcome-note, .guided-sign-off__deliverable-summary)[data-markdown='block'] ol {
-  list-style: decimal;
+:is(.guided-sign-off__outcome-note, .guided-sign-off__deliverable-summary)[data-markdown='block'] :is(ul, ol) {
+  list-style: revert;
 }
 
 :is(.guided-sign-off__outcome-note, .guided-sign-off__deliverable-summary)[data-markdown='block'] code {
@@ -511,13 +486,15 @@
   white-space: normal;
 }
 
-.guided-sign-off__file-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-}
-
+.guided-sign-off__report,
+.guided-sign-off__item-reason,
+.guided-sign-off__outcome-note,
+.guided-sign-off__outcome small,
+.guided-sign-off__count,
+.guided-sign-off__kpi-label,
 .guided-sign-off__kpi-note,
+.guided-sign-off__deliverable-summary,
+.guided-sign-off__status,
 .guided-sign-off__report-state,
 .guided-sign-off__dirty-hint {
   margin: 0;
@@ -546,28 +523,15 @@
   color: var(--text-strong);
 }
 
-.guided-sign-off__error {
-  border: 1px solid var(--status-failed-border);
-  background: var(--status-failed-soft);
-  color: var(--status-failed);
-}
-
-/* Neutral unless the checks passed (green) or failed (red): no records and no answer are not successes. */
-.guided-sign-off__verification {
-  border: 1px solid var(--border);
-  background: var(--muted);
-  color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
-}
-
 .guided-sign-off__verification[data-verification='passed'] {
   border-color: var(--status-passed-border);
   background: var(--status-passed-soft);
   color: var(--status-passed);
 }
 
+.guided-sign-off__error,
 .guided-sign-off__verification[data-verification='failed'] {
-  border-color: var(--status-failed-border);
+  border: 1px solid var(--status-failed-border);
   background: var(--status-failed-soft);
   color: var(--status-failed);
 }
@@ -582,9 +546,7 @@
   position: sticky;
   inset-block-end: 0;
   z-index: 2;
-  display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.5rem;
   min-width: 0;
   margin: 0 -1.5rem -1.5rem;
   padding: 0.75rem 1.5rem;
@@ -596,9 +558,7 @@
 
 /* What happened and the change note: long content scrolls here, so the buttons below stay in view. */
 .guided-sign-off__tray {
-  display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.5rem;
   max-height: calc(var(--sign-off-stage, 100vh) * 0.5);
   overflow-y: auto;
 }
@@ -608,29 +568,19 @@
 }
 
 .guided-sign-off__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: flex-end;
-  gap: 0.5rem;
 }
 
 .guided-sign-off__status {
-  display: flex;
   flex: 1 1 16rem;
-  flex-wrap: wrap;
   align-items: baseline;
   gap: 0.125rem 0.75rem;
   min-width: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
 .guided-sign-off__status strong {
-  color: var(--text-strong);
-  font-size: var(--fs-body);
   font-weight: var(--fw-strong);
 }
 
@@ -649,13 +599,6 @@
 
 .guided-sign-off__jump[data-tone='failed'] {
   color: var(--status-failed);
-}
-
-.guided-sign-off__jump:focus-visible,
-.guided-sign-off__technical > summary:focus-visible,
-.guided-sign-off__files summary:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
 }
 
 .guided-sign-off__technical,
@@ -682,10 +625,6 @@
 }
 
 .guided-sign-off__revise {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
   min-width: 0;
   /* Room for the focus ring inside the scrolling tray. */
   padding: 2px;
@@ -720,9 +659,6 @@
 }
 
 .guided-sign-off__dirty-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: 0.375rem;
 }
 
@@ -730,9 +666,7 @@
   display: inline-flex;
   align-items: center;
   padding: 0.0625rem 0.375rem;
-  border: 1px solid var(--border);
   border-radius: 999px;
-  background: var(--muted);
   color: var(--muted-foreground);
   font-size: var(--fs-badge);
   font-weight: var(--fw-medium);
@@ -761,6 +695,7 @@
   white-space: pre-wrap;
 }
 
+.guided-sign-off__waiver code,
 .guided-sign-off__done code,
 .guided-sign-off__error code,
 .guided-sign-off__command code,
@@ -807,9 +742,7 @@
 
 .approval-activity__title {
   margin: 0;
-  color: var(--text-strong);
   font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
 }
 
 .approval-activity__counts,
@@ -857,15 +790,6 @@
   flex-wrap: wrap;
 }
 
-.approval-activity__meta strong {
-  color: var(--text-strong);
-  font-weight: var(--fw-medium);
-}
-
-.approval-activity p {
-  margin: 0;
-}
-
 .approval-activity__receipt-link {
   display: inline-flex;
   align-items: center;
@@ -893,12 +817,7 @@
 }
 
 /* A background approval in progress: integrating, then running checks on the integrated result. */
-.guided-sign-off__progress,
-.guided-sign-off__notice {
-  display: grid;
-  gap: 0.5rem;
-}
-
+.approval-activity p,
 .guided-sign-off__progress-status,
 .guided-sign-off__notice p {
   margin: 0;

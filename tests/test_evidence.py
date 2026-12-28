@@ -227,6 +227,33 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual((onward["recorded"], onward["event_ids"], onward["at"], onward["review"]), (False, [], None, None))
         self.assertEqual([call["artifact_key"] for call in onward["invocations"]], ["milestone_M1_review_r0"])
 
+    def test_indexed_handoffs_preserve_event_order_and_invalidate_old_passes(self) -> None:
+        class Row(dict):
+            reads = 0
+
+            def get(self, key, default=None):
+                if key == "kind":
+                    Row.reads += 1
+                return super().get(key, default)
+
+        tasks = [{"id": f"T{i}", "milestone_id": "M1", "depends_on": [f"T{i-1}"]} for i in range(30)]
+        events = [event(i, "task_passed", task_id=t["id"]) for i, t in enumerate(tasks)] + [
+            event(53, "task_changes", {"changed_files": ["b", "a"]}, task_id="T1"),
+            event(40, "task_changes", {"changed_files": ["c", "b"]}, task_id="T0"),
+            receipt(42, "merge", 1, "merge", "task_T0"), receipt(41, "test", 0, "task", "T0"),
+            event(44, "task_review_rejected", task_id="T0"), event(45, "role_invoked", task_id="T1"),
+            event(47, "milestone_passed", milestone_id="M1"), event(46, "role_invoked", task_id="T2", milestone_id="M1"),
+            event(49, "ready_for_final_gate"),
+        ]
+        edges = {h["id"]: h for h in evidence.derive_handoffs(list(map(Row, events)), MILESTONES[:1], tasks)}
+        self.assertLess(Row.reads, 15 * len(events))
+        dep = edges["task:T0>task:T1"]
+        self.assertEqual([r["event_id"] for r in dep["receipts"]], [42, 41])
+        self.assertEqual((dep["event_ids"], dep["review"]["verdict"]), ([], "REJECT"))
+        self.assertFalse(edges["task:T1>milestone:M1"]["recorded"])
+        final = edges["milestone:M1>final_gate"]
+        self.assertEqual((final["event_ids"], final["changed_files"]), ([49], ["b", "a", "c"]))
+
     def test_dependencies_inside_a_milestone_are_handoffs_between_tasks(self) -> None:
         milestones = [{"id": "M1", "status": "RUNNING", "reviewer_role": "milestone_reviewer"}]
         spec = lambda deps: json.dumps({"depends_on": deps})  # noqa: E731

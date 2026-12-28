@@ -248,7 +248,7 @@ describe('loading the matrix', () => {
     expect(signOffSource).toContain('const receiptStatus = completedResult?.status ?? runStatus;');
     expect(signOffSource).toContain('<EvidenceMatrix runId={runId} runStatus={receiptStatus} locale={locale} loader={evidenceLoader}');
     expect(signOffSource).toContain('receiptRevision={receiptRevision}');
-    expect(workbenchSource).toContain('runClient.getRunEvidence(id)');
+    expect(workbenchSource).toContain("optionalCall(runClient, 'getRunEvidence')");
     expect(workbenchSource).toContain('evidenceLoader={evidenceLoader}');
   });
 });

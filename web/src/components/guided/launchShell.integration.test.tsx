@@ -3,8 +3,8 @@ import { expect, onTestFinished, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type WorkspaceInfo } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
-import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
-import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { dispatch, LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
+import { collectElements, deferred, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import type { ReviewSettings } from './reviewSeparation';
@@ -26,7 +26,7 @@ const roles = { brainstorm_and_final_gate: 'codex_sub', critical_executor: 'code
 
 const LINEUP = { roles, model_overrides: {} };
 
-async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], provider = 'codex_sub', projectLock = false, reviewPolicy?: 'relaxed' | 'strict') {
+async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], provider = 'codex_sub', projectLock = false, reviewPolicy?: 'relaxed' | 'strict', runId: string | null = null) {
   const reviewEnabled = !!reviewPolicy;
   const roles = { ...LINEUP.roles, critical_executor: provider, ...reviewEnabled && { milestone_reviewer: provider } };
   const team = { ...LINEUP, roles };
@@ -36,7 +36,7 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
   const client = new BatonApiClient('', async url => { throw new Error(String(url)); });
   client.mode = 'local';
   const session: GuidedSession = {
-    schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
+    schema_version: 1, active_stage: runId ? 'build' : 'blueprint', workspace_path: workspace.path, active_run_id: runId,
     brainstorm: {
       messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false,
       guided_entry: 'paste', guided_pasted_rfc: RFC,
@@ -55,7 +55,8 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     saved = { ...saved, workflow: { ...saved.workflow, ...patch.workflow, lineup: saved.workflow.lineup } };
     return saved;
   });
-  vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue(workspace);
+  const info = vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue(workspace);
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   vi.spyOn(client, 'getLaunchBase').mockResolvedValue({ branch: 'main', sha: '1a2b3c4d5e6f', current_branch: 'main', uncommitted: 0 });
   vi.spyOn(client, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [codex], tags: [] });
   vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({
@@ -94,10 +95,11 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
   vi.spyOn(client, 'proposeBindings').mockResolvedValue({
     status: 'no_criteria', commands: [], criteria: [], bindings: [], model: null, error: null,
   });
-
-
+  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  const quotaRead = vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
+  const selected = vi.fn();
   const props: GuidedWorkbenchProps = { client, apiMode: 'local', locale: 'en', liveSnapshot: null,
-    liveNowSec: LAUNCH_NOW_SEC, onFollowRun: vi.fn() };
+    liveNowSec: LAUNCH_NOW_SEC, onFollowRun: vi.fn(), onSelectedTaskChange: selected };
   function Shell(changes: Partial<GuidedWorkbenchProps>) {
     const [subscriptionOnly, setSubscriptionOnly] = useState<boolean>();
     const [reviewSeparation, setReviewSeparation] = useState<ReviewSettings>();
@@ -112,26 +114,63 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     || el.getAttribute('aria-hidden') === 'true' || (el.tagName === 'DIALOG' && !el.open);
   const primary = () => collectElements(doc.body, el => el.getAttribute('data-primary') === 'true'
     && !hidden(el) && !findAncestor(el, hidden));
-  const find = (name: string) => collectElements(doc.body, el => el.className.split(' ').includes(name))[0];
-  const click = (el: TestElement) => act(async () => {
-    el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
-  });
-  return { doc, primary, find, click, show, client };
+  const find = (name: string) => collectElements(doc.body, el => el.className.split(/\s+/).includes(name))[0];
+  const click = (el: TestElement) => dispatch(el, new Event('click', { bubbles: true, cancelable: true }));
+  const check = (state: string, count: number) => {
+    for (const name of runId ? ['readiness-capsule'] : ['readiness-capsule', 'guided-launch-bar']) {
+      expect(find(name).getAttribute('data-state')).toBe(state);
+      expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
+    }
+    return find('readiness-capsule');
+  };
+  const pending = deferred<WorkspaceInfo>();
+  const hang = () => info.mockClear().mockReturnValueOnce(pending.promise);
+  const refresh = () => click(find('readiness-capsule__refresh'));
+  return { doc, primary, find, click, show, client, check, hang, pending, refresh, selected, start, quotaRead };
 }
+
+function cooldown(provider = 'codex_sub', summary = ''): ProviderQuotaEntry[] {
+  return [{
+    provider, cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
+    quota_kind: 'unknown', rate_limit_summary: summary,
+  }];
+}
+
+test.each([[true, null], [false, null], [false, 'r1']] as const)('replaced check ignores late quotas (new cooldown: %s, run: %s)', async (limited, runId) => {
+  const { client, find, check, hang, pending, refresh, selected, quotaRead: quotas } = await mountShell(repo, [], 'codex_sub', false, undefined, runId);
+  const old = deferred<ProviderQuotaEntry[]>(), latest = deferred<ProviderQuotaEntry[]>();
+  quotas.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+  hang();
+  await refresh();
+  await act(async () => { await vi.advanceTimersByTimeAsync(3999); });
+  expect(find('readiness-capsule__refresh').hasAttribute('data-retry-wait')).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(find('readiness-capsule__refresh').getAttribute('data-retry-wait')).toBe('folder');
+  await refresh();
+  expect(client.getWorkspaceInfo).toHaveBeenCalledTimes(2);
+  await act(async () => pending.resolve({ ...repo, path: '/other' }));
+  check('ready', 0);
+  expect(find('readiness-capsule').hasAttribute('data-failed')).toBe(false);
+  if (runId) expect(find('guided-workbench__live')).toBeDefined();
+  expect(selected).toHaveBeenLastCalledWith(runId, null);
+  expect(quotas).toHaveBeenCalledTimes(1);
+  await refresh();
+  await act(async () => latest.resolve(limited ? cooldown() : []));
+  check(limited ? 'cooldown' : 'ready', Number(limited));
+  await act(async () => old.resolve(limited ? [] : cooldown()));
+  check(limited ? 'cooldown' : 'ready', Number(limited));
+  expect(quotas.mock.calls[0][0]?.aborted).toBe(true);
+});
 
 test.each([
   [repo, 'other', 'ready', 0],
+  [{ ...repo, path: '/other' }, 'other', 'ready', 0],
   [repo, 'codex_sub', 'cooldown', 1],
   [{ ...repo, has_commits: false }, 'codex_sub', 'blocked', 2],
 ] as const)('工作区和渠道变化时胶囊与开始施工栏同步显示 %s / %s / %s', async (workspace, provider, state, count) => {
-  const { find } = await mountShell(workspace, [{
-    provider, cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
-    quota_kind: 'unknown', rate_limit_summary: '',
-  }]);
-  for (const name of ['readiness-capsule', 'guided-launch-bar']) {
-    expect(find(name).getAttribute('data-state')).toBe(state);
-    expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
-  }
+  const { find, check } = await mountShell(workspace, cooldown(provider));
+  check(state, count);
+  expect(find('readiness-capsule__folder').textContent).toBe(workspace.path.slice(1));
   if (state === 'ready') expect(find('readiness-capsule__quota-pill')).toBeUndefined();
 });
 
@@ -225,7 +264,7 @@ test('配置抽屉保留输入和检查结果，切页后不重开', async () =>
 });
 
 test.each(['panel', 'refresh button'])('tools checked from the launch page (%s) bring the team there up to date', async (way) => {
-  const { find, click, show, client, doc } = await mountShell();
+  const { find, click, show, client, doc, refresh } = await mountShell();
   await show({ defaultsVersion: 1 });
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   const asked = vi.mocked(client.recommendBlueprint).mock.calls.length;
@@ -233,10 +272,7 @@ test.each(['panel', 'refresh button'])('tools checked from the launch page (%s) 
     await click(find('readiness-capsule__pill'));
     const [done] = collectElements(doc.body, el => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.m3.readiness.done);
     await click(done);
-  } else {
-    vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
-    await click(find('readiness-capsule__refresh'));
-  }
+  } else await refresh();
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(client.recommendBlueprint).toHaveBeenCalledTimes(asked + 1);
 });
@@ -249,69 +285,80 @@ test('the note about a missing project config goes once Settings wrote one', asy
   expect(doc.body.textContent).not.toContain(MESSAGES.en.guided.m3.launch.defaultLineupNotice);
 });
 
+test('quota summary opens every channel and preserves full details during a slow check', async () => {
+  const { click, find, hang, quotaRead } = await mountShell(repo, [...cooldown(), ...cooldown('openai_http', 'Hourly limit')], 'openai_http');
+  const pill = find('readiness-capsule__quota-pill');
+  expect(pill.textContent).toBe('Provider Quotas 2');
+  quotaRead.mockReturnValue(deferred<ProviderQuotaEntry[]>().promise);
+  hang();
+  await click(find('readiness-capsule__refresh'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(pill.textContent).toBe('+2');
+  await click(pill);
+  expect(find('ui-popover').textContent).toContain('OpenAI Codex');
+  expect(find('ui-popover').textContent).toContain('OpenAI API');
+  expect(find('ui-popover').textContent).toContain('Hourly limit');
+});
+
 test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned', async () => {
-  const { find, show, click, client } = await mountShell(repo, [{
-    provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
-    quota_kind: 'unknown', rate_limit_summary: '',
-  }]);
-  const check = (state: string, count: number) => {
-    for (const name of ['readiness-capsule', 'guided-launch-bar']) {
-      expect(find(name).getAttribute('data-state')).toBe(state);
-      expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
-    }
-  };
+  const identity = { path: repo.path, generation: 7 };
+  const workspace = { ...repo, ...identity };
+  const { find, show, client, check, hang, pending, refresh } = await mountShell(workspace, cooldown());
   check('cooldown', 1);
   const button = find('action-dock__primary');
   expect(find('guided-launch-bar__launch')).toBe(button);
   expect(button.getAttribute('aria-disabled')).toBe('true');
-  await act(async () => {
-    button.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
-  });
+  await dispatch(button, Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
   expect(find('action-dock__reason')).toBeDefined();
   await show({ active: false });
   await show({ liveNowSec: LAUNCH_NOW_SEC + 1 });
   expect(find('action-dock__reason')).toBeUndefined();
   await show({ liveNowSec: LAUNCH_NOW_SEC + 60 });
   check('ready', 0);
-  vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
-  let finish!: (workspace: WorkspaceInfo) => void;
-  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  const scan = await vi.mocked(client.scanCliRegistry).mock.results[0].value;
-  vi.mocked(client.scanCliRegistry).mockResolvedValueOnce({
+  hang();
+  const scans = vi.mocked(client.scanCliRegistry);
+  const scan = await scans.mock.results[0].value;
+  scans.mockResolvedValueOnce({
     ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
   });
-  await click(find('readiness-capsule__refresh'));
+  await refresh();
   check('checking', 0);
-  await act(async () => finish({ ...repo, path: '/other' }));
-  expect(find('readiness-capsule__folder').textContent).toBe('other');
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(find('readiness-capsule__refresh').getAttribute('data-retry-wait')).toBe('folder');
+  await act(async () => pending.resolve({ ...workspace, path: '/other' }));
+  expect(check('blocked', 1).getAttribute('data-failed')).toBe('true');
+  expect(find('readiness-capsule__folder').textContent).toBe('repo');
+  expect(scans).toHaveBeenCalledOnce();
+  await refresh();
+  expect(scans).toHaveBeenCalledTimes(2);
+  expect(scans).toHaveBeenLastCalledWith(repo.path, true, expect.any(AbortSignal), identity);
   check('partial', 1);
 });
 
 test('Leaving during launch verification cancels confirmation and prevents stale launch', async () => {
-  const { client, click, primary, find, show } = await mountShell();
-  const start = vi.spyOn(client, 'startRun');
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  const { client, click, primary, find, show, hang, pending, start } = await mountShell();
   const scans = vi.mocked(client.scanCliRegistry);
   scans.mockClear();
-  let finish!: (workspace: WorkspaceInfo) => void;
-  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  hang();
   await click(primary()[0]);
   await click(primary()[0]);
   expect(find('guided-launch-bar__confirm')).toBeDefined();
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(find('readiness-capsule__refresh').hasAttribute('data-retry-wait')).toBe(false);
   await show({ active: false });
   await show();
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
-  await act(async () => finish({ ...repo, has_commits: false }));
-  expect(scans).toHaveBeenCalledWith(repo.path, true);
+  await act(async () => pending.resolve({ ...repo, generation: 7, has_commits: false }));
+  expect(vi.mocked(client.getWorkspaceInfo).mock.lastCall).toEqual([]);
+  expect(scans.mock.calls).toEqual([[repo.path, true, undefined, { path: repo.path, generation: 7 }]]);
   expect(start).not.toHaveBeenCalled();
   expect(find('guided-launch-bar').getAttribute('data-state')).toBe('blocked');
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
 });
 
 test('Launch timeout error renders inside the open confirmation modal', async () => {
-  const { client, click, primary, find } = await mountShell();
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
-  vi.spyOn(client, 'startRun').mockRejectedValueOnce(new Error('network timeout'));
+  const { start, click, primary, find } = await mountShell();
+  start.mockRejectedValueOnce(new Error('network timeout'));
   await click(primary()[0]);
   expect(find('guided-launch-bar__confirm')).toBeDefined();
   await click(primary()[0]);
@@ -322,16 +369,14 @@ test('Launch timeout error renders inside the open confirmation modal', async ()
 
 async function confirmWithPolicy(provider?: string) {
   const shell = await mountShell(repo, [], provider);
-  const { client, click, primary, find, doc } = shell;
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
-  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  const { click, primary, find, doc } = shell;
   await click(primary()[0]);
   const [slot] = collectElements(doc.body, el => el.getAttribute('data-launch-policy-slot') === 'true');
   expect(slot.contains(find('launch-policy__fallbacks'))).toBe(true);
   const [control] = collectElements(slot, el => el.getAttribute('role') === 'switch');
   await click(control);
   expect(control.getAttribute('aria-checked')).toBe('true');
-  return { ...shell, start, control };
+  return { ...shell, control };
 }
 
 test('Lab 带入蓝图后使用实际接纳的阵容预检', async () => {
@@ -347,9 +392,7 @@ test('Lab 带入蓝图后使用实际接纳的阵容预检', async () => {
 });
 
 test('评审阵容收敛后重新预检并按新阵容开始施工', async () => {
-  const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'strict');
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
-  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  const { click, primary, client, find, start } = await mountShell(repo, [], 'codex_sub', false, 'strict');
   const replacement = 'codex_sub:gpt-6.2-sol@high';
   vi.mocked(client.previewLaunchReview).mockResolvedValueOnce({
     policy: 'strict', active: true, disabled_reasons: {}, alternatives: { milestone_reviewer: [replacement] },
@@ -367,10 +410,8 @@ test('评审阵容收敛后重新预检并按新阵容开始施工', async () =>
 });
 
 test('旧项目切换到严格策略后，开始施工和重试沿用已保存的策略', async () => {
-  const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'relaxed');
+  const { click, primary, client, find, start } = await mountShell(repo, [], 'codex_sub', false, 'relaxed');
   const put = vi.spyOn(client, 'putConfigReviewSeparation').mockResolvedValue({ review_separation: 'strict' });
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
-  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
   await click(primary()[0]);
   expect(find('launch-policy__upgrade')).toBeDefined();
   const [strict] = collectElements(find('launch-policy__segmented'),
@@ -436,9 +477,7 @@ test('server policy refusal shows the blocked channels and releases the pending 
 });
 
 test('project lock includes configured fallbacks and can be overridden for one launch', async () => {
-  const { client, click, primary, find } = await mountShell(repo, [], 'codex_sub', true);
-  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
-  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  const { start, click, primary, find } = await mountShell(repo, [], 'codex_sub', true);
   await click(primary()[0]);
   expect(find('launch-policy__fallback').textContent).toContain('openai_http:model');
   expect(find('launch-policy__blocked').textContent).toContain('openai_http');

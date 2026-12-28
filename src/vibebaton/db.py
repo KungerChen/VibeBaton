@@ -3420,6 +3420,7 @@ class StateStore:
         after_event_id: int | None = None,
         include_inbox: bool = True,
         skip_full_event_run_ids: Sequence[str] = (),
+        run_event_ids: Mapping[str, int] | None = None,
     ) -> dict[str, Any]:
         """Batch-read all inbox and briefing tables in one SQLite snapshot."""
         with self._connect() as conn:
@@ -3440,75 +3441,54 @@ class StateStore:
                 }
             run_ids = tuple(str(r["id"]) for r in runs)
             archived_ids = {str(r["id"]) for r in runs if r.get("archived_at") is not None}
-            inbox_run_ids = (
-                tuple(
-                    str(r["id"])
-                    for r in runs
-                    if r.get("archived_at") is None
-                    and str(r.get("status") or "").upper() not in {"SUPERSEDED", "COMPLETED", "PENDING"}
-                )
-                if include_inbox
-                else ()
+            statuses = {
+                str(r["id"]): str(r.get("status") or "PENDING") for r in runs
+                if include_inbox and r.get("archived_at") is None
+                and str(r.get("status") or "").upper() not in {"SUPERSEDED", "COMPLETED", "PENDING"}
+            }
+            tasks_by_run: dict[str, list[dict[str, Any]]] = {rid: [] for rid in statuses}
+            if statuses:
+                task_ph = ", ".join("?" for _ in statuses)
+                for row in conn.execute(
+                    f"SELECT * FROM tasks WHERE run_id IN ({task_ph}) ORDER BY created_at ASC, id ASC",
+                    tuple(statuses),
+                ):
+                    tasks_by_run[str(row["run_id"])].append(dict(row))
+            # Active runs only need inbox history for a cooling task.
+            inbox_run_ids = tuple(
+                rid for rid, status in statuses.items()
+                if status not in ("RUNNING", "PLANNING") or any(t["status"] == "COOLDOWN" for t in tasks_by_run[rid])
             )
             events_after: list[dict[str, Any]] = []
-            events_by_run: dict[str, list[dict[str, Any]]] = {}
-
+            events_by_run: dict[str, list[dict[str, Any]]] = {rid: [] for rid in inbox_run_ids}
             if after_event_id is not None:
                 all_ph = ", ".join("?" for _ in run_ids)
                 if after_event_id == 0:
-                    all_rows = [
-                        dict(r)
-                        for r in conn.execute(
-                            f"SELECT * FROM events WHERE run_id IN ({all_ph}) ORDER BY id ASC",
-                            run_ids,
-                        ).fetchall()
-                    ]
-                    inbox_set = set(inbox_run_ids)
-                    for rid in inbox_run_ids:
-                        events_by_run[rid] = []
-                    for ev in all_rows:
-                        if int(ev["id"]) > 0:
-                            events_after.append(ev)
-                        rid = str(ev["run_id"])
-                        if rid in inbox_set:
-                            events_by_run[rid].append(ev)
+                    for row in conn.execute(f"SELECT * FROM events WHERE run_id IN ({all_ph}) ORDER BY id ASC", run_ids):
+                        event = dict(row)
+                        if int(event["id"]) > 0:
+                            events_after.append(event)
+                        if (rid := str(event["run_id"])) in events_by_run:
+                            events_by_run[rid].append(event)
                 else:
-                    events_after = [
-                        dict(r)
-                        for r in conn.execute(
-                            f"SELECT * FROM events WHERE id > ? AND run_id IN ({all_ph}) ORDER BY id ASC",
-                            (after_event_id, *run_ids),
-                        ).fetchall()
-                    ]
-                    skip_set = set(skip_full_event_run_ids)
-                    need_full = list(inbox_run_ids)
-                    seen_full = set(inbox_run_ids)
-                    for ev in events_after:
-                        rid = str(ev["run_id"])
-                        if rid not in seen_full and rid not in archived_ids and rid not in skip_set:
-                            seen_full.add(rid)
-                            need_full.append(rid)
-                    if need_full:
-                        full_ph = ", ".join("?" for _ in need_full)
-                        for rid in need_full:
-                            events_by_run[rid] = []
-                        for row in conn.execute(
-                            f"SELECT * FROM events WHERE run_id IN ({full_ph}) ORDER BY id ASC",
-                            tuple(need_full),
-                        ).fetchall():
-                            events_by_run[str(row["run_id"])].append(dict(row))
-            elif inbox_run_ids:
-                inbox_ph = ", ".join("?" for _ in inbox_run_ids)
-                for rid in inbox_run_ids:
-                    events_by_run[rid] = []
+                    skip = archived_ids.union(skip_full_event_run_ids)
+                    positions = run_event_ids or {}
+                    for row in conn.execute(
+                        f"SELECT * FROM events WHERE id > ? AND run_id IN ({all_ph}) ORDER BY id ASC",
+                        (after_event_id, *run_ids),
+                    ):
+                        events_after.append(dict(row))
+                        rid = str(row["run_id"])
+                        if rid not in skip and int(row["id"]) > positions.get(rid, after_event_id):
+                            events_by_run.setdefault(rid, [])
+            if after_event_id != 0 and events_by_run:
+                full_ph = ", ".join("?" for _ in events_by_run)
                 for row in conn.execute(
-                    f"SELECT * FROM events WHERE run_id IN ({inbox_ph}) ORDER BY id ASC",
-                    inbox_run_ids,
-                ).fetchall():
+                    f"SELECT * FROM events WHERE run_id IN ({full_ph}) ORDER BY id ASC", tuple(events_by_run),
+                ):
                     events_by_run[str(row["run_id"])].append(dict(row))
 
             milestones_by_run: dict[str, list[dict[str, Any]]] = {rid: [] for rid in inbox_run_ids}
-            tasks_by_run: dict[str, list[dict[str, Any]]] = {rid: [] for rid in inbox_run_ids}
             open_decisions_by_run: dict[str, list[RunDecision]] = {rid: [] for rid in inbox_run_ids}
             waiting_payloads_by_run: dict[str, dict[str, dict[str, Any]]] = {}
             policies_by_run: dict[str, ApprovalPolicy | None] = {}
@@ -3520,11 +3500,6 @@ class StateStore:
                     inbox_run_ids,
                 ).fetchall():
                     milestones_by_run[str(row["run_id"])].append(dict(row))
-                for row in conn.execute(
-                    f"SELECT * FROM tasks WHERE run_id IN ({inbox_ph}) ORDER BY created_at ASC, id ASC",
-                    inbox_run_ids,
-                ).fetchall():
-                    tasks_by_run[str(row["run_id"])].append(dict(row))
                 for row in conn.execute(
                     f"SELECT d.* FROM run_decisions d JOIN runs r ON r.id = d.run_id "
                     f"WHERE d.run_id IN ({inbox_ph}) AND d.status = 'open' AND r.archived_at IS NULL "

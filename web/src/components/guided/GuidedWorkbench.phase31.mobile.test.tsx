@@ -32,18 +32,25 @@ describe('Phase 31 workbench (mobile & workspace recovery)', () => {
     expect(create).toHaveBeenCalledExactlyOnceWith('/new', { path: '/repo', generation: 3 });
     expect(propsOf(button(container, MESSAGES.zh.guided.setup.pickFolder)).disabled).toBe(true);
     const active = during === 'none' ? next : { path: '/repo', generation: 5 };
-    if (during === 'save') await act(async () => pending.resolve({ ...repo, ...next }));
+    const saved = [{ workspace_path: next.path }, next];
+    if (during === 'save') {
+      Object.assign(workspace, next);
+      await act(async () => pending.resolve({ ...repo, ...next }));
+      // The target workbench is open and its own path save is still pending.
+      expect(propsOf(input()).value).toBe(next.path);
+      expect(api.saveGuidedSession.mock.calls).toEqual([saved]);
+    }
     Object.assign(workspace, active);
     if (during !== 'none') await act(async () => dispatchWorkspaceChanged(active));
     await act(async () => {
       if (during === 'save') saving.reject(new Error('Superseded save'));
       else pending.resolve({ ...repo, ...next });
     });
-    expect(changed).toHaveBeenCalledExactlyOnceWith(active);
-    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(changed.mock.calls).toEqual(during === 'save' ? [[next], [active]] : [[active]]);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(during === 'save' ? 3 : 2);
     expect(propsOf(input()).value).toBe(active.path);
-    if (during === 'create') expect(api.saveGuidedSession).not.toHaveBeenCalled();
-    else expect(api.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ workspace_path: next.path }, next);
+    expect(container.textContent).not.toContain('Superseded save');
+    expect(api.saveGuidedSession.mock.calls).toEqual(during === 'create' ? [] : [saved]);
     unsubscribe();
   });
 
@@ -58,6 +65,7 @@ describe('Phase 31 workbench (mobile & workspace recovery)', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       }
     });
+    expect(collectElements(container, el => el.className === 'guided-app')).toHaveLength(0);
     await toDesktop();
     expect(control().value).toBe('');
     expect((await api.getGuidedSession()).brainstorm.guided_input).toBeUndefined();

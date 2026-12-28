@@ -15,7 +15,8 @@ from unittest.mock import patch
 from tests.lineage_fixtures import LineageFixture
 from tests.readiness_fixtures import make_readiness_snapshot
 from tests.test_failure_diagnosis_web import _ServerCase
-from vibebaton import scene_mode, web_server
+from vibebaton import diagnosis, scene_mode, web_server
+from vibebaton.db import StateStore
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 CONFIG = """\
@@ -133,6 +134,33 @@ class NodeModelsReadTests(NodeModelsApiCase):
         # The cached scan is enough: the route never forces a rescan.
         self.assertEqual(self.readiness.call_count, 1)
         self.assertNotIn("force_refresh", self.readiness.call_args.kwargs)
+
+    def test_get_reads_only_choices_and_launch_selections(self) -> None:
+        def choose(execute: object, review: object = None) -> tuple[str, dict[str, Any]]:
+            return "node_model_updated", {
+                "node_kind": "task", "target_id": "M1-T1", "execute_model": execute, "review_model": review}
+
+        milestone = {"node_kind": "milestone", "target_id": "M1", "review_model": AGY, "fix_model": CODEX}
+        for entries, chosen, metered in (
+            ([choose(AGY), choose(CODEX, AGY), choose(7), ("node_model_updated", milestone),  # 7 is no model
+              ("node_model_updated", {**milestone, "node_kind": []}),
+              ("node_model_updated", {**milestone, "target_id": {}}),
+              ("guided_launch_selection", {"subscription_only": False}),
+              ("guided_launch_selection", {"subscription_only": True})], [CODEX, AGY], False),
+            ([choose(None), ("guided_launch_selection", {})], [None, None], True),  # cleared, back to the configuration
+        ):
+            for kind, payload in entries:
+                self.store.log_event(self.run_id, kind, payload=payload)
+                self.store.log_event(self.run_id, "gate_progress", message="Still running")
+            expected_ids = [event["id"] for event in self.node_events()]
+            with self.subTest(chosen=chosen), patch.object(StateStore, "get_events", side_effect=AssertionError("full history")):
+                with patch.object(diagnosis, "_payload", wraps=diagnosis._payload) as decode:
+                    status, body = self.request("GET", self.path)
+                self.assertCountEqual([call.args[0]["id"] for call in decode.call_args_list], expected_ids)
+                self.assertEqual(status, 200, body)
+                self.assertEqual([body["tasks"][0][key] for key in ("execute_model", "review_model")], chosen)
+                self.assertEqual([body["milestones"][0][key] for key in ("review_model", "fix_model")], [AGY, CODEX])
+                self.assertEqual("dsh_deepseek" in {option["provider"] for option in body["options"]["review"]}, metered)
 
     def test_a_run_still_planning_has_no_nodes(self) -> None:
         rfc = self.fixture.root / "rfc.md"
@@ -379,49 +407,28 @@ command = ["opencode", "run", "--auto", "--model", "{opencode_model}", "--format
 """
         self.config_path.write_text(opencode_cfg, encoding="utf-8")
         self.cfg = self.server.loader.reload(force=True)
+
+        def entry(model_id, label, family, cost_tier, *, supports_effort=True):
+            efforts = ["low", "high", "max"] if supports_effort else []
+            return {
+                "id": model_id,
+                "label": label,
+                "family": family,
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": cost_tier,
+                "rank": 50,
+                "efforts": efforts,
+                "default_effort": "high" if supports_effort else "",
+                "provider_efforts": {"opencode_cli": efforts.copy()},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            }
+
         extra_entries = [
-            {
-                "id": "opencode-go/deepseek-v4.1-flash",
-                "label": "OpenCode Go · DeepSeek V4.1 Flash",
-                "family": "deepseek",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
-                "cost_tier": "eco",
-                "rank": 50,
-                "efforts": ["low", "high", "max"],
-                "default_effort": "high",
-                "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
-                "effort_sources": {"opencode_cli": "opencode_api"},
-            },
-            {
-                "id": "opencode/gpt-6.1-sol",
-                "label": "OpenCode API · GPT-6.1 Sol",
-                "family": "openai",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
-                "cost_tier": "standard",
-                "rank": 50,
-                "efforts": ["low", "high", "max"],
-                "default_effort": "high",
-                "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
-                "effort_sources": {"opencode_cli": "opencode_api"},
-            },
-            {
-                "id": "opencode/big-pickle",
-                "label": "OpenCode Free · Big Pickle",
-                "family": "opencode",
-                "providers": ["opencode_cli"],
-                "provider_listed": [],
-                "status": "synced",
-                "cost_tier": "eco",
-                "rank": 50,
-                "efforts": [],
-                "default_effort": "",
-                "provider_efforts": {"opencode_cli": []},
-                "effort_sources": {"opencode_cli": "opencode_api"},
-            },
+            entry("opencode-go/deepseek-v4.1-flash", "OpenCode Go · DeepSeek V4.1 Flash", "deepseek", "eco"),
+            entry("opencode/gpt-6.1-sol", "OpenCode API · GPT-6.1 Sol", "openai", "standard"),
+            entry("opencode/big-pickle", "OpenCode Free · Big Pickle", "opencode", "eco", supports_effort=False),
         ]
         base_catalog = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
         base_snapshot = make_readiness_snapshot(self.cfg)

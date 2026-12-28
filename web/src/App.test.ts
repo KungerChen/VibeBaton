@@ -1,4 +1,4 @@
-import { act, createElement, Fragment, StrictMode, useCallback, useState, type ReactElement } from 'react';
+import { act, createElement, Fragment, StrictMode, type ReactElement } from 'react';
 import { afterEach, beforeEach, assert, expect, test, vi } from 'vitest';
 import App, { REMOTE_AUTH_LOCK_STORAGE_KEY } from './App';
 import { assistantStore } from './components/assistant/assistantStore';
@@ -6,6 +6,8 @@ import { isTermLensOn, setTermLensOn } from './components/term/termStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
 import { GuidedWorkbench } from './components/guided';
 import { SETTINGS_COPY } from './components/settings/copy';
+// Loaded up front so that transforming the lazy settings page is not timed as part of the first test.
+import './components/settings/SettingsCentre';
 import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
 import { GlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import { RemoteLoginView, type RemoteLoginViewProps } from './components/guided/RemoteLoginView';
@@ -14,8 +16,9 @@ import { HeaderBar } from './components/HeaderBar';
 import type { HeaderBarProps } from './components/types';
 import * as hashRoute from './lib/hashRoute';
 import { LANDING_TIMEOUT_MS } from './lib/locationLanding';
+import { dispatchWorkspaceChanged } from './lib/workspaceEvents';
 import { MESSAGES } from './i18n/messages';
-import { collectElements, mount, propsOf, unmountAll, type MountOptions, type TestElement } from './testSupport/reactDom';
+import { collectElements, deferred, mount, propsOf, unmountAll, type MountOptions, type TestElement } from './testSupport/reactDom';
 
 vi.mock('./components/guided', () => ({
   DecisionInbox: () => null,
@@ -27,16 +30,19 @@ vi.mock('./components/guided/RemoteLoginView', () => ({ RemoteLoginView: vi.fn((
 vi.mock('./components/HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
 
 const inboxWorkspace = { path: '/project-a', generation: 1 };
+const inboxBriefing = (items: unknown[] = []) => Response.json({
+  workspace: inboxWorkspace, workspace_key: 'wk-a', inbox: { window: 20, items },
+  briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+});
+const signedOut = () => Response.json({ auth_required: true }, { status: 401 });
+const sessionHealth = (signedIn: boolean, extra = {}) => signedIn ? Response.json({ status: 'ok', ...extra }) : signedOut();
 async function fetchLandingApp(path: string) {
   switch (path) {
     case '/api/config/roles': return Response.json({ roles: {}, providers: {}, model_catalog: [], budget_profile: 'balanced' });
     case '/api/health': return Response.json({ status: 'ok' });
     case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
     case '/api/runs': return Response.json({ runs: [] });
-    case '/api/inbox-briefing': return Response.json({
-      workspace: inboxWorkspace, workspace_key: 'wk-a', inbox: { window: 20, items: [] },
-      briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
-    });
+    case '/api/inbox-briefing': return inboxBriefing();
     default: throw new Error(`Unexpected request ${path}`);
   }
 }
@@ -66,6 +72,24 @@ function mountApp(
   } });
 }
 
+/** An address whose history calls only move the hash. */
+function hashBrowser(hash: string, state: object | null = null) {
+  const location = { hash };
+  const go = (_state: unknown, _title: string, next: string) => { location.hash = next; };
+  return { location, history: { state, replaceState: vi.fn(go), pushState: vi.fn(go) } };
+}
+
+/** Mounts the app with a document that finds elements by id. */
+async function mountWithIds(browser: Parameters<typeof mountApp>[0]) {
+  let getElementById!: (key: string) => TestElement | null;
+  const mounted = await mountApp(browser, { locale: 'zh', setup({ doc }) {
+    getElementById = (key) => doc.body.find('*', (el) => el.getAttribute('id') === key) ?? null;
+    Object.assign(doc, { getElementById });
+  } });
+  return { ...mounted, getElementById };
+}
+
+const signIn = () => act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
 const strictApp = () => createElement(StrictMode, null, createElement(App));
 
 test.each([
@@ -90,13 +114,7 @@ test.each([
   vi.useFakeTimers();
   vi.stubGlobal('fetch', (path: string) => mode === 'demo' && path === '/api/health'
     ? Promise.resolve(Response.json({ status: 'offline' })) : fetchLandingApp(path));
-  let getElementById!: (key: string) => TestElement | null;
-  const { container } = await mountApp({ location, history }, {
-    locale: 'zh', setup({ doc }) {
-      getElementById = key => doc.body.find('*', el => el.getAttribute('id') === key) ?? null;
-      Object.assign(doc, { getElementById });
-    },
-  });
+  const { container, getElementById } = await mountWithIds({ location, history });
   const path = '#/settings/' + (action === 'onOpenExpressionStyle' ? 'personalization'
     : action === 'onOpenProviders' ? 'providers' : 'workflow');
   const props = vi.mocked(GuidedWorkbench).mock.calls.at(-1)![0];
@@ -138,11 +156,11 @@ test.each([
     note: '无法打开目标位置：加载超时，已停留在施工', wait: true,
   },
 ])('$name', async ({ address, page, note, wait }) => {
-  const location = { hash: address };
   const historyState = { settingsBase: '#/lab' };
-  const replaceState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
+  const browser = hashBrowser(address, historyState);
+  const { location, history: { replaceState } } = browser;
   vi.useFakeTimers();
-  const { container } = await mountApp({ location, history: { state: historyState, replaceState } }, { locale: 'zh' }, strictApp());
+  const { container } = await mountApp(browser, { locale: 'zh' }, strictApp());
   if (wait) {
     await act(async () => { await vi.advanceTimersByTimeAsync(LANDING_TIMEOUT_MS - 1); });
     expect(location.hash).toBe(address);
@@ -169,17 +187,7 @@ test('opening a glossary address strips React route state and replaces the curre
     get hash() { return entries.at(-1)!; },
     set hash(hash: string) { entries.push(hash); },
   };
-  type Navigate = ReturnType<typeof hashRoute.useHashRoute>['navigate'];
-  const hook = vi.spyOn(hashRoute, 'useHashRoute').mockImplementation(function useTestHashRoute() {
-    const [route, setRoute] = useState(() => hashRoute.parseHash(location.hash));
-    const navigate = useCallback<Navigate>((next, opts) => {
-      const hash = hashRoute.formatRoute(next);
-      if (opts?.replace) history.replaceState(opts.state, '', hash);
-      else history.pushState(opts?.state, '', hash);
-      setRoute(hashRoute.parseHash(hash));
-    }, []);
-    return { route, navigate };
-  });
+  const hook = vi.spyOn(hashRoute, 'useHashRoute');
   const actual = await vi.importActual<typeof import('./components/guided/GlossaryDrawer')>('./components/guided/GlossaryDrawer');
   vi.mocked(GlossaryDrawer).mockImplementation(actual.GlossaryDrawer);
 
@@ -203,14 +211,8 @@ test('opening a glossary address strips React route state and replaces the curre
 });
 
 test('the inbox and briefing are not polled while the tab is hidden and are read again once it shows', async () => {
-  const fetchImpl = vi.fn<typeof fetch>(async (path) => {
-    switch (path) {
-      case '/api/inbox': return Response.json({ window: 20, items: [] });
-      case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
-      case '/api/briefing/seen': return Response.json({ cursor: null, run_id: null });
-      default: return fetchLandingApp(String(path));
-    }
-  });
+  const fetchImpl = vi.fn<typeof fetch>(async (path) => path === '/api/briefing/seen'
+    ? Response.json({ cursor: null, run_id: null }) : fetchLandingApp(String(path)));
   const reads = (path: string) => fetchImpl.mock.calls.filter(([url]) => url === path).length;
 
   vi.useFakeTimers();
@@ -249,20 +251,57 @@ test('the inbox and briefing are not polled while the tab is hidden and are read
   expect(reads('/api/briefing/seen')).toBe(1);
 });
 
+test('the briefing is read once at first, then only for real changes in the run list', async () => {
+  vi.useFakeTimers();
+  assistantStore.setCurrentWorkspace(inboxWorkspace);
+  const run = { id: 'r1', status: 'RUNNING', updated_at: 10, archived_at: null, elapsed_sec: 5, passed_tasks: 0, passed_milestones: 0 };
+  const other = { ...run, id: 'r2' };
+  let runs: object[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'http://studio.test').pathname;
+    if (path === '/api/inbox-briefing') reads += 1;
+    if (path === '/api/runs/r1') return Response.json({ run: { id: 'r1', status: 'RUNNING' }, tasks: [], milestones: [], events: [], quotas: [] });
+    return path === '/api/runs' ? Response.json({ runs }) : fetchLandingApp(path);
+  });
+  await mountApp({ location: { hash: '#/blueprint' } });
+  const workbench = () => vi.mocked(GuidedWorkbench).mock.lastCall![0];
+  await act(async () => { workbench().onWorkspaceLoaded!(inboxWorkspace); });
+  expect(reads).toBe(1);
+  async function readsFor(...next: object[]) {
+    const before = reads;
+    runs = next;
+    await act(async () => { workbench().onSelectRun!('r1'); });
+    expect(workbench().recentRuns).toEqual(next);
+    return reads - before;
+  }
+  await readsFor(run, other);
+  expect(await readsFor(run, other)).toBe(0);
+  expect(await readsFor({ ...run, elapsed_sec: 9 }, other)).toBe(0);
+  for (const change of [{ status: 'PAUSED' }, { updated_at: 11 }, { archived_at: 12 }, { passed_tasks: 1 }, { passed_milestones: 1 }, { id: 'r3' }]) {
+    expect(await readsFor({ ...run, ...change }, other), JSON.stringify(change)).toBe(1);
+  }
+  await readsFor(run, other);
+  expect(await readsFor(other, run)).toBe(1);
+  expect(await readsFor(other)).toBe(1);
+
+  const before = reads;
+  await act(async () => { dispatchWorkspaceChanged({ path: '/project-b', generation: 2 }); });
+  expect(reads).toBe(before + 1);
+});
+
 test('assistant run links follow the latest workspace check and never use the unbound store while waiting', async () => {
   const source = { path: '/project-a', generation: 1 };
   const target = { path: '/project-b', generation: 2 };
-  const location = { hash: '#/blueprint' };
-  const history = { state: null, replaceState: (_state: unknown, _title: string, hash: string) => { location.hash = hash; } };
+  const { location, history } = hashBrowser('#/blueprint');
   const workspaceReads: ((response: Response) => void)[] = [];
   let workspace = source;
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
     const url = new URL(String(input), 'http://studio.test');
     const expected = url.searchParams.get('expected_workspace');
     switch (url.pathname) {
-      case '/api/inbox': return Response.json({ window: 20, items: [] });
-      case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
       case '/api/workspace/info':
+        if (!url.search) return Response.json(workspace);
         return new Promise<Response>((resolve) => { workspaceReads.push(resolve); });
       case '/api/assistant/config':
       case '/api/assistant/models': return Response.json({}, { status: 503 });
@@ -281,7 +320,7 @@ test('assistant run links follow the latest workspace check and never use the un
     }
   });
   const readRun = (id: string) => fetchImpl.mock.calls.map(([input]) => new URL(String(input), 'http://studio.test'))
-    .filter((url) => url.pathname === `/api/runs/${id}`);
+    .filter(url => url.pathname === `/api/runs/${id}`).map(url => Object.fromEntries(url.searchParams));
 
   let stream: EventTarget;
   function publish(id: string) {
@@ -307,7 +346,10 @@ test('assistant run links follow the latest workspace check and never use the un
       assert(link.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })));
       // The test DOM has no default anchor navigation.
       location.hash = link.attributes.href;
-      browser.dispatchEvent(new Event('hashchange'));
+      browser.dispatchEvent(new Event('popstate'));
+    });
+    await act(async () => {
+      browser.dispatchEvent(Object.defineProperty(new Event('hashchange'), 'isTrusted', { value: true }));
     });
   }
 
@@ -318,7 +360,7 @@ test('assistant run links follow the latest workspace check and never use the un
       workbench().onWorkspaceLoaded!(source);
       workbench().onFollowRun('current');
     });
-    expect(readRun('current').map(url => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    expect(readRun('current')).toMatchObject([{ expected_workspace: JSON.stringify(source) }]);
     for (const action of ['pause', 'resume', 'retry', 'approve'] as const) {
       await act(async () => { expect(await workbench().onChangeRun!('current', action)).toBe(true); });
     }
@@ -338,7 +380,7 @@ test('assistant run links follow the latest workspace check and never use the un
     expect(workspaceReads).toHaveLength(2);
     expect(readRun('first')).toEqual([]);
     await act(async () => { workspaceReads[1](Response.json({ ...source, workspace_key: 'alpha' })); });
-    expect(readRun('first').map((url) => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
+    expect(readRun('first')).toMatchObject([{ events: 'recent', expected_workspace: JSON.stringify(source) }]);
     await act(async () => { workspaceReads[0](Response.json({ ...source, workspace_key: 'alpha' })); });
     expect(location.hash).toContain('/first/');
     expect(readRun('first')).toHaveLength(1);
@@ -362,8 +404,33 @@ test('assistant run links follow the latest workspace check and never use the un
     expect(location.hash).toBe('#/blueprint');
     expect(readRun('second')).toEqual([]);
     await openLegacy(target.path, 4);
+    expect(readRun('second')).toHaveLength(1);
     expect(location.hash).toBe('#/run/second/signoff?ws=beta');
-    expect(readRun('second')[0].searchParams.get('expected_workspace')).toBe(JSON.stringify(target));
+    const run = workbench().route;
+    assert(run?.view === 'run');
+    await act(async () => { workbench().onRouteChange!({ ...run, stage: 'build' }, { replace: true }); });
+    const canonical = location.hash;
+    expect(canonical).toBe('#/run/second/build?ws=beta');
+    const visit = (hash: string, type = 'popstate') => act(async () => {
+      location.hash = hash;
+      browser.dispatchEvent(new Event(type));
+    });
+    await visit('#/settings/preferences');
+    expect(workbench().route).toMatchObject({ runId: 'second', stage: 'build' });
+    expect(workspaceReads).toHaveLength(5);
+    await visit(canonical);
+    expect(workspaceReads).toHaveLength(6);
+    await visit(canonical, 'hashchange');
+    expect(workspaceReads).toHaveLength(7);
+    await visit(canonical);
+    expect(workspaceReads).toHaveLength(8);
+    await visit(canonical + '&unknown=1', 'hashchange');
+    expect(workspaceReads).toHaveLength(9);
+    expect(location.hash).toBe(canonical);
+    await act(async () => { workspaceReads[8](Response.json({ ...target, workspace_key: 'beta' })); });
+    await act(async () => { workspaceReads[5](Response.json(source)); });
+    expect(location.hash).toBe(canonical);
+    expect(readRun('second')).toMatchObject(Array(2).fill({ events: 'recent', expected_workspace: JSON.stringify(target) }));
   } finally {
     await act(async () => { assistantStore.setOpen(false); });
   }
@@ -375,29 +442,26 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
     title: 'Decision', message: 'Check', target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
     created_at: 10, decision_id: 'dec-B', policy_version: 2,
   };
-  const location = { hash: '#/blueprint' };
+  const browser = hashBrowser('#/blueprint');
+  const { location } = browser;
   const fetchImpl = vi.fn<typeof fetch>(async (path) => {
     switch (path) {
-      case '/api/health': return Response.json({ status: 'ok' });
-      case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
-      case '/api/runs': return Response.json({ runs: [] });
       case '/api/inbox-briefing': return Response.json({
         workspace: { path: '/repo', generation: 1 }, workspace_key: 'snapkey',
         inbox: { window: 20, items: [item] },
         briefing: { window: 20, cursor: { event_id: 1, at: 10 }, has_attention: true, runs: [] },
       });
       case '/api/briefing/seen': return Response.json({ cursor: { event_id: 1, at: 10 }, run_id: null });
-      case '/api/workspace/info': return Response.json({ path: '/repo', generation: 1, workspace_key: 'snapkey' });
+      case '/api/workspace/info?identity=key': return Response.json({ path: '/repo', generation: 1, workspace_key: 'snapkey' });
       default:
         return String(path).startsWith('/api/runs/run-1')
           ? Response.json({ run: { id: 'run-1', status: 'WAITING_HUMAN' }, milestones: [], tasks: [], events: [] })
-          : Response.json({});
+          : fetchLandingApp(new URL(String(path), 'http://studio.test').pathname);
     }
   });
   vi.stubGlobal('fetch', fetchImpl);
   assistantStore.setCurrentWorkspace({ path: '/repo', generation: 0 });
-  const navigate = (_state: unknown, _title: string, hash: string) => { location.hash = hash; };
-  const { doc, win } = await mountApp({ location, history: { state: null, replaceState: navigate, pushState: navigate } });
+  const { doc, win } = await mountApp(browser);
   await act(async () => { await Promise.resolve(); });
   // Trigger visibilitychange(hidden) followed by pagehide -> only 1 leave request!
   await act(async () => {
@@ -426,7 +490,8 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
 });
 
 test('the mobile page shows the run its address names, not the latest one, and the picker updates the address', async () => {
-  const location = { hash: '#/run/old/build' };
+  const browser = hashBrowser('#/run/old/build');
+  const { location } = browser;
   const workspace = { path: '/repo', generation: 1 };
   const runSources: (string | null)[] = [];
   let verify: (response: Response) => void;
@@ -453,10 +518,7 @@ test('the mobile page shows the run its address names, not the latest one, and t
     removeEventListener() {}
     close() {}
   });
-  const { container } = await mountApp({
-    location,
-    history: { state: null, pushState: (_state: unknown, _title: string, hash: string) => { location.hash = hash; } },
-  }, { locale: 'zh', innerWidth: 375 });
+  const { container } = await mountApp(browser, { locale: 'zh', innerWidth: 375 });
   const shown = () => collectElements(container, (el) => el.hasAttribute('data-mobile-workbench'))[0]?.getAttribute('data-run-id');
   expect(runSources).toEqual([]);
   await act(async () => { verify(Response.json({}, { status: 503 })); });
@@ -484,7 +546,7 @@ test('the mobile page shows the run its address names, not the latest one, and t
 
 async function openToastApp(
   hash: string,
-  answer: (path: string, init?: RequestInit) => Response | undefined,
+  answer: (path: string, init?: RequestInit) => Response | Promise<Response> | undefined,
   page: { location?: { hash: string }; history?: object; matchMedia?: () => EventTarget; innerWidth?: number } = {},
 ) {
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => answer(path, init) ?? fetchLandingApp(path));
@@ -573,11 +635,11 @@ test.each([false, true])('animations go by what the server says about Windows, a
   let signedIn = first;
   const browser = Object.assign(new EventTarget(), { matches: false });
   await openToastApp('#/blueprint', (path) => path !== '/api/health' ? undefined
-    : signedIn ? Response.json({ status: 'ok', system_animates: true }) : Response.json({ auth_required: true }, { status: 401 }), { matchMedia: () => browser });
+    : sessionHealth(signedIn, { system_animates: true }), { matchMedia: () => browser });
   try {
     expect(document.documentElement.dataset.motion).toBe(first ? 'full' : 'system');
     signedIn = true;
-    if (!first) await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
+    if (!first) await signIn();
     expect(document.documentElement.dataset.motion).toBe('full');
   } finally {
     // What the server said is kept for the life of the page, until the browser notices a change.
@@ -594,10 +656,7 @@ test.each([true, false])('a scanned code signs a phone in at most once, and neve
   const codes: string[] = [];
   let signedIn = already;
   const { root, container } = await openToastApp('', (path, init) => {
-    if (path === '/api/health') {
-      return signedIn ? Response.json({ status: 'ok', remote_auth: { enabled: true, is_remote: true } })
-        : Response.json({ auth_required: true }, { status: 401 });
-    }
+    if (path === '/api/health') return sessionHealth(signedIn, { remote_auth: { enabled: true, is_remote: true } });
     if (!path.startsWith('/api/remote-auth/')) return undefined;
     signedIn = path.endsWith('/login');
     if (signedIn) codes.push(JSON.parse(String(init?.body)).code);
@@ -631,128 +690,63 @@ test('App.tsx no longer uses DOM scraper MutationObserver or node CSS selectors'
   expect(appSource).not.toContain('.node-detail-drawer__task-id');
 });
 
-test('unauthenticated run deep link preserves hash without error toast and opens after login', async () => {
+test.each([
+  ['run', '#/run/run_1/build?ws=ws_a&decision=dec_1'],
+  ['settings', '#/settings/workflow?dialog=pricing'],
+  ['attention', '#/blueprint'],
+])('unauthenticated %s landing waits for login before fetching protected data or consuming the route', async (view, address) => {
+  if (view === 'settings') vi.useFakeTimers();
+  const browser = hashBrowser(address);
+  const workspace = '/api/workspace/info';
+  const run = '/api/runs/run_1';
+  const dismissed = '/api/attention/dismissed';
+  const briefing = '/api/inbox-briefing';
+  const reads = new Map<string, number>();
+  const count = (path: string) => reads.get(path) ?? 0;
   let signedIn = false;
-  let workspaceInfoCalls = 0;
-  let runFetchCalls = 0;
-  const address = '#/run/run_1/build?ws=ws_a&decision=dec_1';
-  const location = { hash: address };
-  const replaceState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
-  const pushState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
-
   vi.stubGlobal('fetch', async (input: string) => {
-    const url = new URL(input, 'http://studio.test');
-    const path = url.pathname;
-    if (path === '/api/health') {
-      return signedIn
-        ? Response.json({ status: 'ok' })
-        : Response.json({ auth_required: true }, { status: 401 });
+    const path = new URL(input, 'http://studio.test').pathname;
+    reads.set(path, count(path) + 1);
+    if (path === '/api/health') return sessionHealth(signedIn);
+    if (view === 'run' && path === workspace) {
+      return signedIn ? Response.json({ path: '/project-a', generation: 1, workspace_key: 'ws_a' }) : signedOut();
     }
-    if (path === '/api/workspace/info') {
-      workspaceInfoCalls += 1;
-      return signedIn
-        ? Response.json({ path: '/project-a', generation: 1, workspace_key: 'ws_a' })
-        : Response.json({ auth_required: true }, { status: 401 });
-    }
-    if (path === '/api/runs/run_1') {
-      runFetchCalls += 1;
+    if (view === 'run' && path === run) {
       return signedIn
         ? Response.json({ run: { id: 'run_1', status: 'WAITING_USER' }, tasks: [], milestones: [], events: [], quotas: [] })
-        : Response.json({ auth_required: true }, { status: 401 });
+        : signedOut();
     }
+    if (view === 'attention' && path === dismissed) return Response.json({ fingerprints: ['run_1:failed:1'] });
     return fetchLandingApp(path);
   });
-
-  const { container } = await mountApp({ location, history: { state: null, replaceState, pushState } }, { locale: 'zh' });
-  await act(async () => { await Promise.resolve(); });
-
-  expect(location.hash).toBe(address);
-  expect(workspaceInfoCalls).toBe(0);
-  expect(runFetchCalls).toBe(0);
-  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
-
-  signedIn = true;
-  await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
-  await act(async () => { await Promise.resolve(); });
-
-  expect(workspaceInfoCalls).toBeGreaterThanOrEqual(1);
-  expect(runFetchCalls).toBe(1);
-  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
-  const lastWorkbenchProps = vi.mocked(GuidedWorkbench).mock.lastCall?.[0];
-  expect(lastWorkbenchProps?.route).toMatchObject({ view: 'run', runId: 'run_1', stage: 'build', workspaceKey: 'ws_a' });
-});
-
-test('unauthenticated settings landing does not time out or strip query params and lands after login', async () => {
-  vi.useFakeTimers();
-  let signedIn = false;
-  const address = '#/settings/workflow?dialog=pricing';
-  const location = { hash: address };
-  const replaceState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
-  const pushState = vi.fn((_state: unknown, _title: string, hash: string) => { location.hash = hash; });
-
-  vi.stubGlobal('fetch', async (input: string) => {
-    const path = new URL(input, 'http://studio.test').pathname;
-    if (path === '/api/health') {
-      return signedIn
-        ? Response.json({ status: 'ok' })
-        : Response.json({ auth_required: true }, { status: 401 });
-    }
-    return fetchLandingApp(path);
-  });
-
-  let getElementById!: (key: string) => TestElement | null;
-  const { container } = await mountApp({ location, history: { state: null, replaceState, pushState } }, {
-    locale: 'zh',
-    setup({ doc }) {
-      getElementById = (key) => doc.body.find('*', (el) => el.getAttribute('id') === key) ?? null;
-      Object.assign(doc, { getElementById });
-    },
-  });
-
-  await act(async () => { await vi.advanceTimersByTimeAsync(LANDING_TIMEOUT_MS + 100); });
-  expect(location.hash).toBe(address);
-  expect(replaceState).not.toHaveBeenCalled();
-  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
+  const app = view === 'settings' ? await mountWithIds(browser)
+    : { ...await mountApp(browser, { locale: view === 'run' ? 'zh' : 'en' }), getElementById: null };
+  if (view === 'settings') await act(async () => { await vi.advanceTimersByTimeAsync(LANDING_TIMEOUT_MS + 100); });
+  else await act(async () => { await Promise.resolve(); });
+  const errors = () => collectElements(app.container, el => el.className.includes('toast-host__item--err'));
+  expect(errors()).toEqual([]);
+  expect(browser.location.hash).toBe(address);
+  expect([count(workspace), count(run), count(dismissed), count(briefing)]).toEqual([0, 0, 0, 0]);
+  if (view === 'settings') expect(browser.history.replaceState).not.toHaveBeenCalled();
 
   signedIn = true;
-  await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
-  await act(async () => { await vi.dynamicImportSettled(); });
-  await act(async () => { await vi.dynamicImportSettled(); });
-
-  const target = getElementById('settings-pricing');
-  assert(target);
-  expect(target.getAttribute('data-location-highlight')).toBe('true');
-  expect(location.hash).toBe('#/settings/workflow');
-  expect(collectElements(container, (el) => el.className.includes('toast-host__item--err'))).toEqual([]);
-});
-
-test('remote login fetches server-dismissed attention fingerprints after authRequired becomes false', async () => {
-  let signedIn = false;
-  let dismissedFetches = 0;
-  const location = { hash: '#/blueprint' };
-
-  vi.stubGlobal('fetch', async (input: string) => {
-    const path = new URL(input, 'http://studio.test').pathname;
-    if (path === '/api/health') {
-      return signedIn
-        ? Response.json({ status: 'ok' })
-        : Response.json({ auth_required: true }, { status: 401 });
-    }
-    if (path === '/api/attention/dismissed') {
-      dismissedFetches += 1;
-      return Response.json({ fingerprints: ['run_1:failed:1'] });
-    }
-    return fetchLandingApp(path);
-  });
-
-  await mountApp({ location }, { locale: 'en' });
-  await act(async () => { await Promise.resolve(); });
-  expect(dismissedFetches).toBe(0);
-
-  signedIn = true;
-  await act(async () => { await vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated(); });
-  await act(async () => { await Promise.resolve(); });
-  expect(dismissedFetches).toBe(1);
+  await signIn();
+  if (view === 'run') {
+    expect(count(workspace)).toBeGreaterThanOrEqual(1);
+    expect(count(run)).toBe(1);
+    expect(vi.mocked(GuidedWorkbench).mock.lastCall?.[0].route).toMatchObject({
+      view: 'run', runId: 'run_1', stage: 'build', workspaceKey: 'ws_a',
+    });
+  } else if (view === 'settings') {
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    assert(app.getElementById);
+    const target = app.getElementById('settings-pricing');
+    assert(target);
+    expect(target.getAttribute('data-location-highlight')).toBe('true');
+    expect(browser.location.hash).toBe('#/settings/workflow');
+  } else expect([count(dismissed), count(briefing)]).toEqual([1, 1]);
+  expect(errors()).toEqual([]);
 });
 
 test('identical 5s inbox-briefing polls skip redundant AppContent re-renders while changed payloads update state', async () => {
@@ -766,12 +760,7 @@ test('identical 5s inbox-briefing polls skip redundant AppContent re-renders whi
     const path = new URL(input, 'http://studio.test').pathname;
     if (path === '/api/inbox-briefing') {
       pollCount += 1;
-      return Response.json({
-        workspace: inboxWorkspace,
-        workspace_key: 'wk-a',
-        inbox: { window: 20, items },
-        briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
-      });
+      return inboxBriefing(items);
     }
     return fetchLandingApp(path);
   });
@@ -803,7 +792,7 @@ test('identical 5s inbox-briefing polls skip redundant AppContent re-renders whi
   expect(lastInbox?.props.items.map((item) => item.run_id)).toEqual(['run_changed']);
 });
 
-test('signOutRemote shows an error toast without unhandled rejection when logoutRemote fails', async () => {
+test.each([500, 401])('signOutRemote shows an error toast and reloads once on logout failure %i', async (status) => {
   const unhandled: unknown[] = [];
   const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
   const nodeProcess = (globalThis as {
@@ -813,27 +802,26 @@ test('signOutRemote shows an error toast without unhandled rejection when logout
     };
   }).process;
   nodeProcess?.on('unhandledRejection', onUnhandled);
-  let healthCalls = 0;
+  const pending = deferred<Response>();
+  const remote_auth = { enabled: true, is_remote: true };
+  const health = vi.fn(async () => pending.promise).mockResolvedValueOnce(sessionHealth(true, { remote_auth }));
+  vi.mocked(RemoteLoginView).mockClear();
   try {
     const { container, texts } = await openToastApp('#/blueprint', (path) => {
-      if (path === '/api/health') {
-        healthCalls += 1;
-        return Response.json({ status: 'ok', remote_auth: { enabled: true, is_remote: true } });
-      }
+      if (path === '/api/health') return health();
       if (path === '/api/remote-auth/logout') {
-        return Response.json({ error: 'logout unavailable' }, { status: 500 });
+        return Response.json({ error: 'logout unavailable', code: status === 401 ? 'AUTH_REQUIRED' : undefined }, { status });
       }
-      return undefined;
     }, { innerWidth: 375 });
     const signOutBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-signout'))[0];
     assert(signOutBtn);
-    const healthBefore = healthCalls;
-    await act(async () => {
-      await (propsOf(signOutBtn).onClick as () => Promise<void>)();
-    });
-    expect(unhandled).toEqual([]);
+    const healthBefore = health.mock.calls.length;
+    await act(async () => { (propsOf(signOutBtn).onClick as () => void)(); });
     expect(texts()).toContain('logout unavailable');
-    expect(healthCalls).toBeGreaterThan(healthBefore);
+    expect(health).toHaveBeenCalledTimes(healthBefore + 1);
+    await act(async () => { pending.resolve(sessionHealth(status !== 401, { remote_auth })); });
+    expect(unhandled).toEqual([]);
+    if (status === 401) expect(vi.mocked(RemoteLoginView)).toHaveBeenCalled();
   } finally {
     nodeProcess?.off('unhandledRejection', onUnhandled);
   }
@@ -842,13 +830,7 @@ test('signOutRemote shows an error toast without unhandled rejection when logout
 test('global shortcuts are disabled while locked (authRequired)', async () => {
   setTermLensOn(true);
   assistantStore.setOpen(false);
-  vi.stubGlobal('fetch', async (input: string) => {
-    const path = new URL(input, 'http://studio.test').pathname;
-    if (path === '/api/health') {
-      return Response.json({ auth_required: true }, { status: 401 });
-    }
-    return fetchLandingApp(path);
-  });
+  vi.stubGlobal('fetch', (path: string) => path === '/api/health' ? Promise.resolve(signedOut()) : fetchLandingApp(path));
 
   const { container, win } = await mountApp({ location: { hash: '#/blueprint' } }, { locale: 'en' });
   await act(async () => { await Promise.resolve(); });
@@ -873,78 +855,80 @@ test('global shortcuts are disabled while locked (authRequired)', async () => {
 });
 
 test.each([
-  [401, 'AUTH_REQUIRED'],
-  [403, 'PLAINTEXT_LAN_DISABLED'],
-] as const)('HTTP %i %s locks an unlocked session back to RemoteLoginView', async (status, code) => {
-  vi.useFakeTimers();
+  ['HTTP', 401, 'AUTH_REQUIRED', true, null],
+  ['HTTP', 403, 'PLAINTEXT_LAN_DISABLED', false, null],
+  ['quota', 401, 'auth_required', true, null],
+  ['quota', 401, 'auth_required', false, null],
+  ['quota', 401, 'auth_required', true, 401],
+  ['quota', 401, 'auth_required', true, 200],
+  ['storage', 401, 'sibling tab sign-out', true, null],
+] as const)('%s %i %s locks the session (transport %s, prior response %s)', async (source, status, code, transportAllowed, prior) => {
+  if (source === 'HTTP') vi.useFakeTimers();
   vi.mocked(RemoteLoginView).mockClear();
-  let locked = false;
-  vi.stubGlobal('fetch', async (input: string) => {
-    const path = new URL(input, 'http://studio.test').pathname;
-    if (path === '/api/health') {
-      return locked
-        ? Response.json({ status: 'auth_required', auth_required: true, transport_allowed: status !== 403 }, { status: 401 })
-        : Response.json({ status: 'ok' });
-    }
-    if (path === '/api/inbox-briefing' && locked) {
-      return Response.json({ code, error: 'locked' }, { status });
-    }
-    return fetchLandingApp(path);
-  });
-
-  await mountApp({ location: { hash: '#/blueprint' } }, { locale: 'en' });
-  await act(async () => { await Promise.resolve(); });
-  expect(vi.mocked(RemoteLoginView)).not.toHaveBeenCalled();
-
-  locked = true;
-  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-  await act(async () => { await vi.dynamicImportSettled(); });
-
-  expect(vi.mocked(RemoteLoginView)).toHaveBeenCalled();
-  const loginProps = vi.mocked(RemoteLoginView).mock.lastCall![0];
-  expect(loginProps.client.transportAllowed).toBe(status !== 403);
-});
-
-test('storage event from a sibling tab sign-out triggers session reload and locks the tab', async () => {
-  vi.mocked(RemoteLoginView).mockClear();
+  const remote_auth = { enabled: true, is_remote: true, allow_remote_launch: false, allow_remote_finalize: false };
   let locked = false;
   let healthCalls = 0;
+  const earlier = deferred<Response>();
+  let hold = false;
   vi.stubGlobal('fetch', async (input: string) => {
     const path = new URL(input, 'http://studio.test').pathname;
     if (path === '/api/health') {
       healthCalls += 1;
+      if (hold) return earlier.promise;
+      if (locked && source === 'storage') return Response.json({ status: 'auth_required', auth_required: true }, { status: 401 });
       return locked
-        ? Response.json({ status: 'auth_required', auth_required: true }, { status: 401 })
-        : Response.json({ status: 'ok' });
+        ? Response.json({ status: 'auth_required', auth_required: true, transport_allowed: transportAllowed }, { status: 401 })
+        : sessionHealth(true, source === 'quota' ? { remote_auth } : {});
     }
+    if (source === 'HTTP' && path === '/api/inbox-briefing' && locked) return Response.json({ code, error: 'locked' }, { status });
     return fetchLandingApp(path);
   });
-
   const { win, unmount } = await mountApp({ location: { hash: '#/blueprint' } }, { locale: 'en' });
   await act(async () => { await Promise.resolve(); });
   expect(vi.mocked(RemoteLoginView)).not.toHaveBeenCalled();
 
   locked = true;
   const before = healthCalls;
+  const workbench = vi.mocked(GuidedWorkbench).mock.lastCall![0];
+  const signOut = () => win.dispatchEvent(Object.assign(new Event('storage'), {
+    key: REMOTE_AUTH_LOCK_STORAGE_KEY,
+    newValue: String(Date.now()),
+  }));
+  const overlap = prior !== null;
+  if (overlap) {
+    hold = true;
+    await act(async () => { signOut(); });
+    hold = false;
+  }
   await act(async () => {
-    win.dispatchEvent(Object.assign(new Event('storage'), {
-      key: REMOTE_AUTH_LOCK_STORAGE_KEY,
-      newValue: String(Date.now()),
-    }));
-    await Promise.resolve();
+    if (source === 'quota') await workbench.client.refreshQuotas();
+    else if (source === 'storage') signOut();
+    else await vi.advanceTimersByTimeAsync(5000);
   });
   await act(async () => { await vi.dynamicImportSettled(); });
-
-  expect(healthCalls).toBe(before + 1);
+  expect(healthCalls).toBe(before + (overlap ? 2 : 1));
   expect(vi.mocked(RemoteLoginView)).toHaveBeenCalled();
-
-  // After unmount, storage events no longer trigger health checks.
+  const { client } = vi.mocked(RemoteLoginView).mock.lastCall![0];
+  expect(client.transportAllowed).toBe(transportAllowed);
+  if (source === 'quota') expect(workbench.client.remoteAuthInfo).toEqual(remote_auth);
+  if (overlap) {
+    locked = false;
+    vi.mocked(GuidedWorkbench).mockClear();
+    await act(async () => {
+      const login = vi.mocked(RemoteLoginView).mock.lastCall![0].onAuthenticated();
+      if (prior === 401) earlier.resolve(signedOut());
+      await login;
+    });
+    if (prior === 200) await act(async () => { earlier.resolve(sessionHealth(true)); });
+    expect(GuidedWorkbench).toHaveBeenCalled();
+    expect(workbench.client.remoteAuthInfo).toEqual(remote_auth);
+    expect(healthCalls).toBe(before + 3);
+    expect(workbench.client.authRequired).toBe(false);
+  }
+  if (source !== 'storage') return;
   unmount();
   const afterUnmount = healthCalls;
-  win.dispatchEvent(Object.assign(new Event('storage'), {
-    key: REMOTE_AUTH_LOCK_STORAGE_KEY,
-    newValue: String(Date.now() + 1),
-  }));
+  signOut();
   await Promise.resolve();
   expect(healthCalls).toBe(afterUnmount);
 });

@@ -2,7 +2,7 @@ import { Term } from '../term/Term';
 import { deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { flushSync } from 'react-dom';
-import { memo, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { memo, useReducer, useCallback, useDeferredValue, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
   BatonApiClient,
@@ -16,7 +16,6 @@ import {
   type GuidedSession,
   type L0ModelsResult,
   type LaunchNotReadyEntry,
-  type ModelCatalogResponse,
   type PanelSpecialist,
   type ProjectSize,
   type ProposeBindingsResponse,
@@ -48,6 +47,7 @@ import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
 import { subscribeBlueprintCarryIn } from '../../lib/blueprintCarryIn';
+import { cooldownProviderSet } from '../../lib/providerQuota';
 import { summarizeLaunchPolicy, type LaunchLineupLike } from '../../lib/launchPolicy';
 import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
 import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchStart, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection, useLaunchPanel } from './GuidedLaunchBar';
@@ -110,6 +110,8 @@ export function appendTurn(
   return [...messages, { role, content }];
 }
 
+const MemoModelSwitcher = memo(L0ModelSwitcher);
+
 /** One chat turn in the brainstorm transcript; assistant replies render as Markdown. */
 export const BrainstormTurn = memo(function BrainstormTurn({ message, respondingModel, modelLabel, streaming = false }: {
   message: BrainstormMessage; respondingModel?: string | null; modelLabel?: string; streaming?: boolean;
@@ -123,6 +125,12 @@ export const BrainstormTurn = memo(function BrainstormTurn({ message, responding
     </li>
   );
 });
+
+/** Display only: a long preview may trail the editor, so each key shows without waiting for it. */
+function RfcPreview({ markdown }: { markdown: string }) {
+  const shown = useDeferredValue(markdown);
+  return <div className="guided-brainstorm__rfc" aria-busy={shown !== markdown}><MarkdownView markdown={shown} /></div>;
+}
 
 /** Protect the visible online draft when a later live turn returns a retryable failure. */
 export function selectBrainstormResult(previous: BrainstormTurnResult | null, incoming: BrainstormTurnResult) {
@@ -273,13 +281,12 @@ const TYPEWRITER_TOKEN = /[　-鿿＀-￯]|\s+|[^\s　-鿿＀-￯]+\s*/g;
  * reply of any length plays in about 2-4 seconds.
  */
 export function typewriterFrames(text: string): { frames: string[]; intervalMs: number } {
-  const tokens = text.match(TYPEWRITER_TOKEN) ?? [];
-  if (tokens.length <= 1) return { frames: [text], intervalMs: 0 };
-  const count = Math.min(tokens.length, TYPEWRITER_MAX_FRAMES);
-  const frames: string[] = [];
-  for (let frame = 1; frame <= count; frame += 1) {
-    frames.push(tokens.slice(0, Math.round((frame * tokens.length) / count)).join(''));
-  }
+  let end = 0;
+  const ends = (text.match(TYPEWRITER_TOKEN) ?? []).map((token) => (end += token.length));
+  if (ends.length <= 1) return { frames: [text], intervalMs: 0 };
+  const count = Math.min(ends.length, TYPEWRITER_MAX_FRAMES);
+  const frames = Array.from({ length: count }, (_, index) =>
+    text.slice(0, ends[Math.round(((index + 1) * ends.length) / count) - 1]));
   const duration = Math.min(TYPEWRITER_MAX_MS, Math.max(TYPEWRITER_MIN_MS, text.length * 20));
   return { frames, intervalMs: Math.round(duration / count) };
 }
@@ -427,8 +434,6 @@ function defaultServices(): GuidedBrainstormServices {
   defaultApi();
   return sharedClient!;
 }
-
-type Catalog = Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'role_tiers' | 'efforts'>;
 
 /** What a Guided launch sends besides its request ID; the confirmation is rendered from this same object. */
 export interface LaunchRequest {
@@ -749,6 +754,28 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
   return <GuidedBrainstormBody {...props} guidedSession={guidedSession} />;
 }
 
+function useModelRead<T>(read: (signal: AbortSignal) => Promise<T>, initial: T, locale?: Locale) {
+  const pending = useRef<AbortController | null>(null);
+  const [attempt, refresh] = useReducer((n: number) => n + 1, 0);
+  const [state, setState] = useState<{ value: T; error?: string | null }>({ value: initial });
+  const replace = useCallback((value: T) => {
+    pending.current?.abort();
+    setState({ value, error: null });
+  }, []);
+  useEffect(() => {
+    const request = new AbortController();
+    pending.current = request;
+    setState(current => current.error === undefined ? current : { value: current.value });
+    void read(request.signal).then(value => {
+      if (!request.signal.aborted) setState({ value, error: null });
+    }, failure => {
+      if (!request.signal.aborted) setState(({ value }) => ({ value, error: locale ? localizeGuidedError(failure, locale) : '' }));
+    });
+    return () => request.abort();
+  }, [read, attempt, locale]);
+  return { ...state, replace, refresh, attempt };
+}
+
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange, formatRetention,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
@@ -798,12 +825,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [launchNotReady, setLaunchNotReady] = useState<readonly LaunchNotReadyEntry[]>([]);
   const [retryError, setRetryError] = useState<string | null>(null);
   const [modelChoice, setModelChoice] = useState<string | null>(null);
-  const [models, setModels] = useState<L0ModelsResult>({ models: [], auto_selected: null });
-  const [modelsLoading, setModelsLoading] = useState(true);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [modelsAttempt, setModelsAttempt] = useState(0);
-  const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [catalog, setCatalog] = useState<Catalog>(BUILTIN_MODEL_CATALOG);
   const currentVersions = { defaultsVersion: incomingDefaults, providersVersion: incomingProviders, modelLocale: locale };
   const lastModelVersions = useRef({ ...currentVersions, deferRefresh: false });
   // A hidden editor can render once more after saving the reply and just before unmount.
@@ -862,7 +883,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const appliedCarriedDraftTokenRef = useRef<string | null>(null);
   const lastLocalCarry = useRef<string | null>(null);
   const [labLineupApplied, setLabLineupApplied] = useState<{ kept: string[] } | null>(null);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const initializedSelection = useRef(false);
   const [sessionRestored, setSessionRestored] = useState(false);
   const busy = busyAction !== null;
@@ -878,23 +898,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     : checkLaunch && !launchAttempt ? m3.launch.requestChanged : null;
   const sessionReady = sessionMatches && !workspaceSwitchPending && !launchConflict;
 
-  useEffect(() => {
-    let active = true;
-    setModelsLoading(true);
-    setModelError(null);
-    void services.getL0Models().then((result) => { if (active) setModels(result); })
-      .catch((failure: unknown) => { if (active) setModelError(localizeGuidedError(failure, modelLocale)); })
-      .finally(() => { if (active) setModelsLoading(false); });
-    return () => { active = false; };
-  }, [services, modelLocale, modelsAttempt]);
-
-  useEffect(() => {
-    let active = true;
-    setCatalogLoaded(false);
-    void services.getModelCatalog().then((result) => { if (active) setCatalog(result); }).catch(() => {})
-      .finally(() => { if (active) setCatalogLoaded(true); });
-    return () => { active = false; };
-  }, [services, catalogAttempt]);
+  const { value: models, error: modelError, refresh: refreshList, attempt: modelsAttempt } = useModelRead<L0ModelsResult>(
+    useCallback(signal => services.getL0Models(signal), [services]), { models: [], auto_selected: null }, modelLocale);
+  const { value: catalog, replace: setCatalog, error: catalogError, refresh: refreshCatalog, attempt: catalogAttempt } =
+    useModelRead<typeof BUILTIN_MODEL_CATALOG>(useCallback(signal => services.getModelCatalog(signal), [services]), BUILTIN_MODEL_CATALOG);
+  const modelsLoading = modelError === undefined;
+  const catalogLoaded = catalogError !== undefined;
+  const retryRound = useMemo(() => Symbol(), [services, modelsAttempt, catalogAttempt, modelLocale]);
 
   useEffect(() => {
     const previous = lastModelVersions.current;
@@ -903,8 +913,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       && (providersVersion ?? 0) === (previous.providersVersion ?? 0)) return;
     lastAutoModelRefresh.current = Date.now();
     // The model list already reloads when its error language changes.
-    if (previous.modelLocale === modelLocale) setModelsAttempt((n) => n + 1);
-    setCatalogAttempt((n) => n + 1);
+    if (previous.modelLocale === modelLocale) refreshList();
+    refreshCatalog();
   }, [defaultsVersion, providersVersion, modelLocale, deferRefresh]);
 
   useEffect(() => {
@@ -914,8 +924,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       const now = Date.now();
       if (now - lastAutoModelRefresh.current < 60_000) return;
       lastAutoModelRefresh.current = now;
-      setModelsAttempt((n) => n + 1);
-      setCatalogAttempt((n) => n + 1);
+      refreshList();
+      refreshCatalog();
     };
     window.addEventListener?.('focus', refreshModels);
     if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', refreshModels);
@@ -1134,17 +1144,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     let current = true;
     setBudget(null);
     setRunLimits(null);
-    void services.getRolesConfig().then(
+    void services.getRolesConfig('defaults').then(
       (config) => {
         if (!current) return;
         setBudget(config.budget_profile);
         setRunLimits(config.limits);
       },
-      () => {
-        if (!current) return;
-        setBudget('unavailable');
-        setRunLimits(null);
-      },
+      () => { if (current) setBudget('unavailable'); },
     );
     return () => { current = false; };
   }, [readProjectDefaults, defaultsVersion, services]);
@@ -1369,11 +1375,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         adoptRecommendation(result.turn.recommendation);
       }
     }
-    if (selected.retryError) { setTyping(null); return; }
+    if (selected.retryError || !isTypewriterOn() || deviceReducesMotion()) { setTyping(null); return; }
     const { frames, intervalMs } = typewriterFrames(result.turn.reply);
-    setTyping(isTypewriterOn() && !deviceReducesMotion() && frames.length > 1
-      ? { index: result.messages.length - 1, frames, intervalMs, step: 0 }
-      : null);
+    setTyping(frames.length > 1 ? { index: result.messages.length - 1, frames, intervalMs, step: 0 } : null);
   }
 
   /** The first recommendation sets the team and mode; defaults refreshes update automatic teams. */
@@ -1538,17 +1542,27 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setPreset(nextPreset);
   }
 
-  function changeModel(next: string | null) {
+  // The model picker is memoized: its props must keep their identity while a draft is typed.
+  const { save: saveSession, flush: flushSession } = guidedSession;
+  const hasSession = !!session;
+  const changeModel = useCallback((next: string | null) => {
     if (controlsDisabled) return;
     setModelChoice(next);
-    if (session) {
-      guidedSession.save({ brainstorm: { selected_l0_model: next } });
-      void guidedSession.flush().catch(() => {});
+    if (hasSession) {
+      saveSession({ brainstorm: { selected_l0_model: next } });
+      void flushSession().catch(() => {});
     }
-  }
+  }, [controlsDisabled, hasSession, saveSession, flushSession]);
+  const retryModels = useCallback(() => {
+    if (modelError !== null) refreshList();
+    if (catalogError !== null) refreshCatalog();
+  }, [modelError, catalogError, refreshList, refreshCatalog]);
+  // The picker's clock moves only when the set of cooling channels changes.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cooling = [...cooldownProviderSet(quotas, nowSec)].join('\0');
+  const quotaNowSec = useMemo(() => nowSec, [quotas, cooling]);
 
-  function requestContext(text: string): Pick<BrainstormChatRequest,
-    'requested_l0_model' | 'revision_context' | 'failure_context' | 'previous_lineup'> {
+  function requestContext(text: string) {
     return brainstormRequestContext(session, revisionPrior.current, text, modelChoice, models.auto_selected);
   }
 
@@ -1862,10 +1876,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     </button>
   );
 
-  const formatModels = useMemo(() => models.models.map((option) => ({
-    ...option,
-    cost_tier: option.cost_tier ?? catalog.models.find((model) => model.id === option.model)?.cost_tier,
-  })), [models.models, catalog.models]);
+  const formatModels = useMemo(() => {
+    // Reversed, so the first entry of a repeated model ID wins.
+    const tiers = new Map([...catalog.models].reverse().map((model) => [model.id, model.cost_tier]));
+    return models.models.map((option) => ({ ...option, cost_tier: option.cost_tier ?? tiers.get(option.model) }));
+  }, [models.models, catalog.models]);
   const formatDisabledReason = modelsLoading || !catalogLoaded ? m3.l0Model.loading
     : modelError ?? (budget === null ? m3.launch.budgetLoading : undefined);
   const pasteDraftActions = {
@@ -1886,9 +1901,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           <>
             <div className="guided-brainstorm__toolbar">
               <fieldset className="guided-brainstorm__model-controls" disabled={controlsDisabled}>
-                <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
+                <MemoModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
                   loading={modelsLoading || !catalogLoaded} error={modelError} catalog={catalog} quotas={quotas}
-                  onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
+                  retryRound={retryRound} readFailed={catalogError != null || modelError != null}
+                  nowSec={quotaNowSec} onChange={changeModel} onRetry={retryModels} />
               </fieldset>
               {started ? (
                 <button type="button" className="guided-brainstorm__restart" onClick={() => setConfirmRestart(true)} disabled={controlsDisabled}>
@@ -1957,16 +1973,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             {busyAction === 'send' ? (
               <p className="guided-brainstorm__waiting" role="status" aria-live="polite">{waitingText}</p>
             ) : null}
-            {!typing && retryError && !busy ? (
+            {!typing && (retryError || turn?.error) && !busy ? (
               <div className="guided-brainstorm__failure" role="alert">
-                <p>{m3.brainstorm.offlineGuard} {retryError}</p>
-                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{m3.brainstorm.retry}</button>
-              </div>
-            ) : null}
-            {!typing && !retryError && turn?.error && !busy ? (
-              <div className="guided-brainstorm__failure" role="alert">
-                <p>{labels.liveFailed(turn.error)}</p>
-                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>{labels.retry}</button>
+                <p>{retryError ? `${m3.brainstorm.offlineGuard} ${retryError}` : labels.liveFailed(turn!.error!)}</p>
+                <button type="button" className="guided-brainstorm__retry" disabled={sendDisabled} onClick={retry}>
+                  {retryError ? m3.brainstorm.retry : labels.retry}
+                </button>
               </div>
             ) : null}
           </>
@@ -2154,7 +2166,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         <aside className="guided-brainstorm__card" aria-label={paste.previewTitle}>
           <h3 className="guided-brainstorm__heading">{paste.previewTitle}</h3>
           {rfc.markdown.trim() ? (
-            <div className="guided-brainstorm__rfc"><MarkdownView markdown={rfc.markdown} /></div>
+            <RfcPreview key={`${session?.workspace_path ?? ''}:${editorVersion}`} markdown={rfc.markdown} />
           ) : (
             <p className="guided-brainstorm__empty">{paste.previewEmpty}</p>
           )}

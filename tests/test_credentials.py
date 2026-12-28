@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, patch
 
 from vibebaton.config import BatonConfig, ProviderConfig, build_model_catalog, parse_config_dict
@@ -48,9 +49,19 @@ class _IsolatedCredentials(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.credentials_path = self.directory / ".vibebaton" / "credentials.json"
-        self.enterContext(patch.dict(os.environ))
+        self.enterContext(patch.dict(os.environ, {
+            "VIBEBATON_DSH_HOME": str(self.directory / ".dsh"),
+            "VIBEBATON_DSH_CREDENTIALS": str(self.directory / ".dsh" / ".credentials.yaml"),
+        }))
         for key in SUPPORTED_KEYS:
             os.environ.pop(key, None)
+
+    def write_store(self, text: str) -> None:
+        self.credentials_path.parent.mkdir(exist_ok=True)
+        self.credentials_path.write_text(text, encoding="utf-8")
+
+    def probe(self, **options: Any) -> ProbeResult:
+        return probe_role_or_provider(self.cfg, credentials_path=self.credentials_path, **options)
 
 
 class TestCredentialStore(_IsolatedCredentials):
@@ -72,15 +83,12 @@ class TestCredentialStore(_IsolatedCredentials):
         self.assertFalse(self.credentials_path.parent.exists())
 
     def test_lists_present_keys_from_env_and_store_without_values(self) -> None:
-        self.credentials_path.parent.mkdir(parents=True)
-        self.credentials_path.write_text(
-            json.dumps({"DEEPSEEK_API_KEY": "ds-secret", "GEMINI_API_KEY": "", "EXTRA_KEY": "x"}), encoding="utf-8"
-        )
+        self.write_store(json.dumps({"DEEPSEEK_API_KEY": "ds-secret", "GEMINI_API_KEY": "", "EXTRA_KEY": "x"}))
         os.environ["OPENAI_API_KEY"] = "oa-secret"
         os.environ["GEMINI_API_KEY"] = ""
         keys = ("OPENAI_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY")
         self.assertEqual(list_present_provider_keys(keys, self.credentials_path), ["DEEPSEEK_API_KEY", "OPENAI_API_KEY"])
-        self.credentials_path.write_text("{broken", encoding="utf-8")
+        self.write_store("{broken")
         self.assertEqual(list_present_provider_keys(keys, self.credentials_path), ["OPENAI_API_KEY"])
 
     def test_masks_empty_short_and_long_values(self) -> None:
@@ -184,9 +192,8 @@ class TestCredentialStore(_IsolatedCredentials):
         self.assertFalse(self.credentials_path.parent.exists())
 
     def test_saving_a_builtin_key_preserves_custom_provider_credentials(self) -> None:
-        self.credentials_path.parent.mkdir(parents=True)
         original = {"CUSTOM_API_KEY": "custom-fixture", "metadata": {"version": 2}}
-        self.credentials_path.write_text(json.dumps(original), encoding="utf-8")
+        self.write_store(json.dumps(original))
         statuses = save_credentials({"OPENAI_API_KEY": "new-fixture"}, self.credentials_path)
         stored = json.loads(self.credentials_path.read_text(encoding="utf-8"))
         self.assertEqual(stored, {**original, "OPENAI_API_KEY": "new-fixture"})
@@ -236,8 +243,7 @@ credentials.save_credentials({key: key + '-fixture'}, path)
 
     def test_preserves_malformed_local_data_and_reports_a_safe_error(self) -> None:
         raw = '{"OPENAI_API_KEY": "test-malformed-secret"'
-        self.credentials_path.parent.mkdir()
-        self.credentials_path.write_text(raw, encoding="utf-8")
+        self.write_store(raw)
 
         with self.assertRaisesRegex(ValueError, "Invalid local credentials JSON") as raised:
             save_credentials({"DEEPSEEK_API_KEY": "test-valid-update"}, self.credentials_path)
@@ -307,10 +313,7 @@ class TestCredentialProbe(_IsolatedCredentials):
             with self.subTest(args=args):
                 checker = Mock(return_value=(True, "Ready"))
 
-                result = probe_role_or_provider(
-                    self.cfg, **args, health_checker=checker,
-                    timeout_sec=0.5, credentials_path=self.credentials_path,
-                )
+                result = self.probe(**args, health_checker=checker, timeout_sec=0.5)
 
                 checker.assert_called_once_with(self.cfg.providers[expected], 0.5)
                 self.assertEqual({key: value for key, value in result.items() if key != "latency_ms"}, {
@@ -330,9 +333,7 @@ class TestCredentialProbe(_IsolatedCredentials):
             with self.subTest(ok=ok, provider=provider):
                 checker = Mock()
 
-                result = probe_role_or_provider(
-                    self.cfg, **args, health_checker=checker, credentials_path=self.credentials_path,
-                )
+                result = self.probe(**args, health_checker=checker)
 
                 self.assertEqual((result["ok"], result["provider"]), (ok, provider))
                 self.assertNotIn("test-secret-as-provider", json.dumps(result))
@@ -347,9 +348,7 @@ class TestCredentialProbe(_IsolatedCredentials):
             with self.subTest(provider=provider):
                 checker = Mock()
 
-                result = probe_role_or_provider(
-                    self.cfg, provider=provider, health_checker=checker, credentials_path=self.credentials_path,
-                )
+                result = self.probe(provider=provider, health_checker=checker)
 
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["provider"], provider)
@@ -362,10 +361,7 @@ class TestCredentialProbe(_IsolatedCredentials):
                 with self.subTest(provider=provider, logged_in=logged_in):
                     checker = Mock(return_value=(logged_in, detail))
 
-                    result = probe_role_or_provider(
-                        self.cfg, provider=provider, health_checker=checker,
-                        credentials_path=self.credentials_path,
-                    )
+                    result = self.probe(provider=provider, health_checker=checker)
 
                     checker.assert_called_once_with(self.cfg.providers[provider], 5.0)
                     self.assertIs(result["ok"], logged_in)
@@ -376,15 +372,11 @@ class TestCredentialProbe(_IsolatedCredentials):
                         self.assertIn(f"`{login}`", result["install_hint"])
 
     def test_subscription_probes_can_use_cli_when_local_store_is_invalid(self) -> None:
-        self.credentials_path.parent.mkdir()
-        self.credentials_path.write_text("{", encoding="utf-8")
+        self.write_store("{")
 
         for provider in ("codex_sub", "claude_sub"):
             with self.subTest(provider=provider):
-                result = probe_role_or_provider(
-                    self.cfg, provider=provider, health_checker=lambda _provider, _timeout: (True, "Logged in"),
-                    credentials_path=self.credentials_path,
-                )
+                result = self.probe(provider=provider, health_checker=lambda _provider, _timeout: (True, "Logged in"))
 
                 self.assertTrue(result["ok"], result)
 
@@ -396,9 +388,7 @@ class TestCredentialProbe(_IsolatedCredentials):
         save_credentials({key: local_secret}, self.credentials_path)
         checker = Mock(return_value=(False, f"CLI unavailable ({env_secret}, {local_secret})"))
 
-        result = probe_role_or_provider(
-            self.cfg, role="bulk_worker", health_checker=checker, credentials_path=self.credentials_path,
-        )
+        result = self.probe(role="bulk_worker", health_checker=checker)
 
         self.assertFalse(result["ok"])
         self.assertEqual(result["detail"], "CLI unavailable (••••, ••••)")
@@ -416,9 +406,7 @@ class TestCredentialProbe(_IsolatedCredentials):
             with self.subTest(error=type(error).__name__):
                 checker = Mock(side_effect=error)
 
-                result = probe_role_or_provider(
-                    self.cfg, provider="local_cli", health_checker=checker, credentials_path=self.credentials_path,
-                )
+                result = self.probe(provider="local_cli", health_checker=checker)
 
                 self.assertFalse(result["ok"])
                 self.assertIn(detail, result["detail"])
@@ -439,10 +427,7 @@ class TestCredentialProbe(_IsolatedCredentials):
 
         start = time.monotonic()
         try:
-            result = probe_role_or_provider(
-                self.cfg, provider="local_cli", health_checker=slow_checker,
-                timeout_sec=0.15, credentials_path=self.credentials_path,
-            )
+            result = self.probe(provider="local_cli", health_checker=slow_checker, timeout_sec=0.15)
             elapsed = time.monotonic() - start
 
             self.assertTrue(started.is_set())
@@ -459,9 +444,7 @@ class TestCredentialProbe(_IsolatedCredentials):
         os.environ["OPENAI_API_KEY"] = "test-secret-from-env"
         completed = subprocess.CompletedProcess([], 0, "test-secret-from-stdout", "test-secret-from-stderr")
         with patch("vibebaton.credentials.subprocess.run", return_value=completed) as run:
-            result = probe_role_or_provider(
-                self.cfg, provider="local_cli", timeout_sec=0.5, credentials_path=self.credentials_path,
-            )
+            result = self.probe(provider="local_cli", timeout_sec=0.5)
 
         self.assertTrue(result["ok"])
         self.assertNotIn("test-secret", json.dumps(result))
@@ -476,7 +459,7 @@ class TestCredentialProbe(_IsolatedCredentials):
     def test_default_checker_reports_missing_executable(self) -> None:
         self.cfg.providers["local_cli"].command = [str(self.directory / "missing-cli")]
 
-        result = probe_role_or_provider(self.cfg, provider="local_cli", credentials_path=self.credentials_path)
+        result = self.probe(provider="local_cli")
 
         self.assertFalse(result["ok"])
         self.assertIn("not found", result["detail"])
@@ -502,9 +485,7 @@ class TestCredentialProbe(_IsolatedCredentials):
                         command, exit_code, stdout="test-private-auth-output", stderr="test-private-auth-error",
                     )) as run,
                 ):
-                    result = probe_role_or_provider(
-                        self.cfg, provider=provider, timeout_sec=0.5, credentials_path=self.credentials_path,
-                    )
+                    result = self.probe(provider=provider, timeout_sec=0.5)
 
                     self.assertIs(result["ok"], exit_code == 0)
                     self.assertNotIn("test-private-auth", json.dumps(result))
@@ -528,21 +509,12 @@ class TestHTTPCredentialProbe(_IsolatedCredentials):
         os.environ.pop("CUSTOM_HTTP_API_KEY", None)
         self.cfg = parse_config_dict({
             "providers": {
-                "openai_http": {
-                    "type": "http",
-                    "base_url": "https://api.openai.com/v1",
-                    "api_key_env": "OPENAI_API_KEY",
-                },
-                "custom_http": {
-                    "type": "http",
-                    "base_url": "https://gateway.example.test/v1",
-                    "api_key_env": "CUSTOM_HTTP_API_KEY",
-                },
-                "invalid_http": {
-                    "type": "http",
-                    "base_url": "ftp://gateway.example.test/v1",
-                    "api_key_env": "CUSTOM_HTTP_API_KEY",
-                },
+                name: {"type": "http", "base_url": base_url, "api_key_env": key}
+                for name, base_url, key in (
+                    ("openai_http", "https://api.openai.com/v1", "OPENAI_API_KEY"),
+                    ("custom_http", "https://gateway.example.test/v1", "CUSTOM_HTTP_API_KEY"),
+                    ("invalid_http", "ftp://gateway.example.test/v1", "CUSTOM_HTTP_API_KEY"),
+                )
             },
             "roles": {
                 "http_worker": {"provider": "openai_http", "model": "gpt-4o-mini"},
@@ -554,9 +526,7 @@ class TestHTTPCredentialProbe(_IsolatedCredentials):
             patch("vibebaton.credentials._check_cli", side_effect=AssertionError("HTTP used the CLI checker")) as cli,
             patch("vibebaton.credentials.subprocess.run", side_effect=AssertionError("HTTP spawned a process")) as run,
         ):
-            result = probe_role_or_provider(
-                self.cfg, provider=provider, credentials_path=self.credentials_path,
-            )
+            result = self.probe(provider=provider)
         cli.assert_not_called()
         run.assert_not_called()
         return result
@@ -669,8 +639,7 @@ class TestHTTPCredentialProbe(_IsolatedCredentials):
         os.environ["CUSTOM_HTTP_API_KEY"] = secret
         provider = self.cfg.providers["custom_http"]
         provider.headers["X-Api-Key"] = header_secret
-        self.credentials_path.parent.mkdir()
-        self.credentials_path.write_text(json.dumps({"CUSTOM_HTTP_API_KEY": local_secret}), encoding="utf-8")
+        self.write_store(json.dumps({"CUSTOM_HTTP_API_KEY": local_secret}))
         secrets = (secret, local_secret, header_secret)
         with patch(
             "vibebaton.http_provider.probe_http_provider",
@@ -709,10 +678,7 @@ class TestHTTPCredentialProbe(_IsolatedCredentials):
 
     def test_resolve_env_reads_a_non_supported_api_key_env_from_local_credentials(self) -> None:
         secret = "custom-http-local-credential"
-        self.credentials_path.parent.mkdir(parents=True)
-        self.credentials_path.write_text(
-            json.dumps({"CUSTOM_HTTP_API_KEY": secret}), encoding="utf-8",
-        )
+        self.write_store(json.dumps({"CUSTOM_HTTP_API_KEY": secret}))
 
         self.assertEqual(
             resolve_env_for_provider(self.cfg.providers["custom_http"], self.credentials_path),
@@ -720,26 +686,17 @@ class TestHTTPCredentialProbe(_IsolatedCredentials):
         )
 
     def test_model_catalog_readiness_matches_the_http_probe(self) -> None:
-        secret = "sk-http-catalog-credential-2468"
-        os.environ["OPENAI_API_KEY"] = secret
-
-        ready_check = self._probe("openai_http")
-        ready_catalog = build_model_catalog(self.cfg, {"openai_http": ready_check})
-
-        os.environ.pop("OPENAI_API_KEY")
-        unready_check = self._probe("openai_http")
-        unready_catalog = build_model_catalog(self.cfg, {"openai_http": unready_check})
-
-        self.assertTrue(ready_check["ok"])
-        self.assertFalse(unready_check["ok"])
-        self.assertEqual(
-            [(item.model, item.ready, item.detail) for item in ready_catalog if item.provider == "openai_http"],
-            [("gpt-4o-mini", True, ready_check["detail"])],
-        )
-        self.assertEqual(
-            [(item.model, item.ready, item.detail) for item in unready_catalog if item.provider == "openai_http"],
-            [("gpt-4o-mini", False, unready_check["detail"])],
-        )
+        os.environ["OPENAI_API_KEY"] = "sk-http-catalog-credential-2468"
+        for ready in (True, False):
+            if not ready:
+                os.environ.pop("OPENAI_API_KEY")
+            check = self._probe("openai_http")
+            catalog = build_model_catalog(self.cfg, {"openai_http": check})
+            self.assertIs(check["ok"], ready)
+            self.assertEqual(
+                [(item.model, item.ready, item.detail) for item in catalog if item.provider == "openai_http"],
+                [("gpt-4o-mini", ready, check["detail"])],
+            )
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ import { dispatchProjectDefaultsChanged, dispatchWorkspaceChanged, subscribeWork
 import { TestDocument, TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from '../guided/GuidedWorkbench';
 import { AssistantApiClient, assistantApi } from './api';
-import { AssistantRoot, resolveAssistantConnection } from './AssistantRoot';
+import { AssistantRoot, type AssistantRootProps, resolveAssistantConnection } from './AssistantRoot';
 import { assistantStore, createAssistantStore } from './assistantStore';
 import type { AssistantConfig, AssistantModelsResponse, CardAction, ChatEvent, ChatRequest, WorkspaceDetails, WorkspaceIdentity } from './types';
 
@@ -211,7 +211,16 @@ function setup(hash = '#/blueprint', platform = 'Win32') {
     target.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
   const render = (node: Parameters<Root['render']>[0]) => act(async () => app.render(node));
-  return { document, container, window, launcher, mutate, press, click, render, query, find, popup };
+  async function openAssistant({ store = createAssistantStore(), ...props }: Partial<AssistantRootProps>, message?: string) {
+    await render(createElement(AssistantRoot, { locale: 'en', store, ...props }));
+    await click(launcher());
+    if (message) await act(async () => { await store.send(message); });
+  }
+  const navigate = (hash: string) => act(async () => {
+    window.location.hash = hash;
+    window.dispatchEvent(new Event('hashchange'));
+  });
+  return { document, container, window, launcher, mutate, press, click, render, openAssistant, navigate, query, find, popup };
 }
 
 afterEach(async () => {
@@ -228,7 +237,7 @@ afterEach(async () => {
 
 describe('AssistantRoot integration', () => {
   test('shows a single loading indicator in the toolbar until the workspace and model are ready', async () => {
-    const { render, launcher, click, find, query } = setup();
+    const { openAssistant, find, query } = setup();
     const store = createAssistantStore({ startChat: vi.fn() });
     store.setDraft('保留这段草稿');
     let confirmWorkspace!: (workspace: WorkspaceIdentity) => void;
@@ -238,8 +247,7 @@ describe('AssistantRoot integration', () => {
       getConfig: async () => CONFIG,
       getModels: () => new Promise<AssistantModelsResponse>((resolve) => { finishDiscovery = resolve; }),
     };
-    await render(createElement(AssistantRoot, { locale: 'zh', store, client }));
-    await click(launcher());
+    await openAssistant({ locale: 'zh', store, client });
     const loading = find('[data-assistant-loading]');
     expect(loading.getAttribute('role')).toBe('status');
     expect(loading.textContent).toContain('正在检查工作区');
@@ -257,7 +265,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test.each([200, 400, 502])('shows offline readiness when model discovery responds with %i', async (status) => {
-    const { render, click, launcher, find, query } = setup();
+    const { openAssistant, find, query } = setup();
     const models: AssistantModelsResponse = {
       ...MODELS,
       workspace: FIRST_WORKSPACE,
@@ -270,13 +278,12 @@ describe('AssistantRoot integration', () => {
     };
     const client = new AssistantApiClient(async (input) => {
       if (input === '/api/assistant/config') return Response.json(CONFIG);
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=key') return Response.json(FIRST_WORKSPACE);
       expect(input).toBe('/api/assistant/models');
       return Response.json(status === 200 ? models : { ...models, error: 'Model listing failed' }, { status });
     });
 
-    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
-    await click(launcher());
+    await openAssistant({ client });
 
     expect(query('[data-assistant-loading]')).toBeNull();
     expect(find('[data-provider="claude_sub"]').textContent).toContain('Not installed');
@@ -292,16 +299,16 @@ describe('AssistantRoot integration', () => {
     const { render, launcher, click, find, query } = setup();
     let workspace = FIRST_WORKSPACE;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=key') return Response.json(workspace);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('budget'));
       expect(input).toBe('/api/assistant/cards/budget/confirm');
       return Response.json({ code: 'CARD_STALE', reason: 'workspace_changed' }, { status: 409 });
     });
-    const reads = () => fetch.mock.calls.filter(([url]) => url === '/api/workspace/info');
+    const reads = () => fetch.mock.calls.filter(([url]) => url === '/api/workspace/info?identity=key');
     await render(createElement(AssistantRoot, { locale: 'en', store, client }));
     expect(reads()).toHaveLength(0);
     await click(launcher());
-    expect(reads()).toEqual([['/api/workspace/info', { method: 'GET' }]]);
+    expect(reads()).toEqual([['/api/workspace/info?identity=key', { method: 'GET' }]]);
     expect(find('[data-assistant-project]').textContent).toBe('alpha');
     await act(async () => { await store.send('Change the budget'); });
 
@@ -329,7 +336,7 @@ describe('AssistantRoot integration', () => {
     let workspace = FIRST_WORKSPACE;
     let workspaceUnavailable = false;
     const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') {
+      if (input === '/api/workspace/info?identity=key') {
         if (workspaceUnavailable) throw new TypeError('Workspace info unavailable');
         return Response.json(workspace);
       }
@@ -389,13 +396,13 @@ describe('AssistantRoot integration', () => {
   });
 
   test('blocks both run entrances while reopening fails and restores them only in the verified source project', async () => {
-    const { render, launcher, click, find, query } = setup();
+    const { openAssistant, launcher, click, find, query } = setup();
     let workspace = FIRST_WORKSPACE;
     let pendingRead: Promise<WorkspaceIdentity> | null = null;
     const run = '#/run/run-alpha/signoff';
     const settings = '#/settings/providers';
     const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(pendingRead ? await pendingRead : workspace);
+      if (input === '/api/workspace/info?identity=key') return Response.json(pendingRead ? await pendingRead : workspace);
       expect(input).toBe('/api/assistant/chat');
       return workspaceReply(workspace, [], [
         ['navigate', { route: run, label: 'Sign-Off' }],
@@ -421,9 +428,7 @@ describe('AssistantRoot integration', () => {
       expect(query('a[href="#/settings/providers"]')).toBeTruthy();
       expect(query('a.assistant-boundary-card__entry[href="#/settings/providers"]')).toBeTruthy();
     };
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
-    await act(async () => { await store.send('Show sign-off and settings'); });
+    await openAssistant({ store, client }, 'Show sign-off and settings');
     assertLinks();
 
     await click(launcher());
@@ -449,7 +454,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test('requires a fresh workspace read after reopening and rediscovers models behind the last result', async () => {
-    const { render, launcher, click, find, query } = setup();
+    const { openAssistant, launcher, click, find, query } = setup();
     const fetchWorkspaceInfo = vi.fn().mockResolvedValueOnce(FIRST_WORKSPACE).mockResolvedValueOnce(FIRST_WORKSPACE)
       .mockRejectedValueOnce(new Error('Workspace info unavailable')).mockResolvedValue(NEXT_WORKSPACE);
     let finishAlphaDiscovery!: (models: AssistantModelsResponse) => void;
@@ -459,8 +464,7 @@ describe('AssistantRoot integration', () => {
       .mockReturnValueOnce(new Promise((resolve) => { finishBetaDiscovery = resolve; }))
       .mockResolvedValueOnce({ ...READY_CLI, workspace: NEXT_WORKSPACE });
     const client = { getConfig: async () => CONFIG, getModels, fetchWorkspaceInfo };
-    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
-    await click(launcher());
+    await openAssistant({ client });
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
 
     await click(launcher());
@@ -516,12 +520,11 @@ describe('AssistantRoot integration', () => {
   });
 
   test('blocks the composer when the background rediscovery finds no usable model', async () => {
-    const { render, launcher, click, find, query } = setup();
+    const { openAssistant, launcher, click, find, query } = setup();
     const getModels = vi.fn().mockResolvedValueOnce({ ...READY_CLI, workspace: FIRST_WORKSPACE })
       .mockResolvedValueOnce({ ...MODELS, workspace: FIRST_WORKSPACE });
     const client = { getConfig: async () => CONFIG, getModels, fetchWorkspaceInfo: async () => FIRST_WORKSPACE };
-    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
-    await click(launcher());
+    await openAssistant({ client });
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
 
     await click(launcher());
@@ -532,7 +535,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test('keeps the input after a stale send and waits for an explicit resend to the new destination', async () => {
-    const { render, launcher, click, find, query, window } = setup();
+    const { openAssistant, click, find, query, window } = setup();
     const switched = vi.fn();
     window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
     let workspace = FIRST_WORKSPACE;
@@ -541,7 +544,7 @@ describe('AssistantRoot integration', () => {
     const alphaUrl = 'https://alpha.example.test/v1';
     const betaUrl = 'https://beta.example.test/v1';
     const client = new AssistantApiClient(async (url, init) => {
-      if (url === '/api/workspace/info') return Response.json(workspace);
+      if (url === '/api/workspace/info?identity=key') return Response.json(workspace);
       if (url === '/api/assistant/config') return Response.json({
         ...CONFIG, mode: 'api', api: { ...CONFIG.api, source: 'shared', model: 'fixture-model' },
         probes: { [alphaUrl]: { 'fixture-model': probe }, [betaUrl]: { 'fixture-model': probe } },
@@ -558,8 +561,7 @@ describe('AssistantRoot integration', () => {
         : workspaceReply(workspace);
     });
     const store = createAssistantStore(client);
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
+    await openAssistant({ store, client });
     expect(find('[data-assistant-destination]').textContent).toContain('alpha.example.test');
     const value = ' Show current status. ';
     await act(async () => { (propsOf(find('textarea')).onChange as (event: unknown) => void)({ currentTarget: { value } }); });
@@ -584,22 +586,21 @@ describe('AssistantRoot integration', () => {
     expect(propsOf(find('textarea')).value).toBe('');
   });
 
-  test.each(['/api/workspace/info', '/api/assistant/models'])(
+  test.each(['/api/workspace/info?identity=key', '/api/assistant/models'])(
     'keeps offline tools and retries when %s cannot be reached', async (failedUrl) => {
-      const { render, launcher, click, find, query } = setup();
+      const { openAssistant, launcher, click, find, query } = setup();
       let workspace = FIRST_WORKSPACE;
       let unavailable = false;
       const client = new AssistantApiClient(async (url) => {
         if (unavailable && url === failedUrl) throw new TypeError('Network unavailable');
-        if (url === '/api/workspace/info') return Response.json(workspace);
+        if (url === '/api/workspace/info?identity=key') return Response.json(workspace);
         if (url === '/api/assistant/config') return Response.json(CONFIG);
         expect(url).toBe('/api/assistant/models');
         return Response.json({ ...(workspace === FIRST_WORKSPACE ? MODELS : READY_CLI), workspace, readiness: [
           { provider_id: workspace === FIRST_WORKSPACE ? 'alpha_http' : 'beta_http', kind: 'http', provider_ready: false, credential_ready: false },
         ] });
       });
-      await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(client), client }));
-      await click(launcher());
+      await openAssistant({ store: createAssistantStore(client), client });
       expect(find('[data-provider="alpha_http"]')).toBeTruthy();
       await click(launcher());
 
@@ -621,26 +622,22 @@ describe('AssistantRoot integration', () => {
   );
 
   test('labels active streamed evidence with its starting workspace until it finishes', async () => {
-    const { render, launcher, click, find, query } = setup();
+    const { openAssistant, find, query } = setup();
     let workspace = FIRST_WORKSPACE;
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const response = new Response(new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; } }),
       { headers: { 'Content-Type': 'text/event-stream' } });
-    const client = new AssistantApiClient(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
-      if (input === '/api/assistant/config') return Response.json(CONFIG);
-      if (input === '/api/assistant/models') return Response.json({ ...READY_CLI, workspace });
+    const { client, store } = localAssistant(async (input) => {
+      if (input === '/api/workspace/info?identity=key') return Response.json(workspace);
       expect(input).toBe('/api/assistant/chat');
       return response;
     });
-    const store = createAssistantStore(client);
     function emit(type: string, payload: object) {
       stream.enqueue(new TextEncoder().encode(
         `event: ${type}\ndata: ${JSON.stringify({ session_id: 'streaming', ...payload })}\n\n`,
       ));
     }
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
+    await openAssistant({ store, client });
     let answer!: Promise<void>;
     await act(async () => {
       answer = store.send('Show the gate evidence');
@@ -668,10 +665,10 @@ describe('AssistantRoot integration', () => {
   });
 
   test('keeps old cards and exposes the offline tools in the destination workspace', async () => {
-    const { render, launcher, click, find, query } = setup();
+    const { openAssistant, find, query } = setup();
     let workspace = FIRST_WORKSPACE;
     const client = new AssistantApiClient(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=key') return Response.json(workspace);
       if (input === '/api/assistant/config') return Response.json(CONFIG);
       if (input === '/api/assistant/models') return Response.json(workspace === FIRST_WORKSPACE
         ? { ...READY_CLI, workspace }
@@ -682,9 +679,7 @@ describe('AssistantRoot integration', () => {
       return cardReply(cardPreview('budget'));
     });
     const store = createAssistantStore(client);
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
-    await act(async () => { await store.send('Change the budget'); });
+    await openAssistant({ store, client }, 'Change the budget');
     await act(async () => { workspace = NEXT_WORKSPACE; dispatchWorkspaceChanged(workspace); });
 
     expect(find('[data-assistant-project]').textContent).toBe('beta');
@@ -703,18 +698,16 @@ describe('AssistantRoot integration', () => {
   });
 
   test('dispatches the executed switch receipt and updates the header and old previews', async () => {
-    const { render, launcher, click, find, window } = setup();
+    const { openAssistant, click, find, window } = setup();
     const switched = vi.fn();
     window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=key') return Response.json(FIRST_WORKSPACE);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('budget'), cardPreview('switch', 'switch_workspace'));
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE });
     });
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
-    await act(async () => { await store.send('Switch projects'); });
+    await openAssistant({ store, client }, 'Switch projects');
     expect(switched).not.toHaveBeenCalled();
 
     const confirm = find('[data-primary="true"]');
@@ -732,22 +725,20 @@ describe('AssistantRoot integration', () => {
   });
 
   test('waits for queued Guided edits to save before posting a workspace confirmation', async () => {
-    const { render, launcher, click, find } = setup();
+    const { openAssistant, click, find } = setup();
     let finishSave!: () => void;
     const saved = new Promise<void>((resolve) => { finishSave = resolve; });
     const flushGuidedSession = vi.fn().mockRejectedValueOnce(new Error('Draft could not be saved')).mockReturnValueOnce(saved);
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=key') return Response.json(FIRST_WORKSPACE);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE });
     });
     const confirmations = () => fetch.mock.calls.filter(([url]) => url === '/api/assistant/cards/switch/confirm');
     const release = vi.fn();
-    await render(createElement(AssistantRoot, { locale: 'en', store, client,
-      lockGuidedSession: () => ({ flush: flushGuidedSession, release }) }));
-    await click(launcher());
-    await act(async () => { await store.send('Switch to beta'); });
+    await openAssistant({ store, client,
+      lockGuidedSession: () => ({ flush: flushGuidedSession, release }) }, 'Switch to beta');
 
     await click(find('[data-primary="true"]'));
     expect(confirmations()).toHaveLength(0);
@@ -765,20 +756,18 @@ describe('AssistantRoot integration', () => {
   });
 
   test('reconciles the current workspace when the source draft save discovers a switch', async () => {
-    const { render, launcher, click, find, window } = setup();
+    const { openAssistant, click, find, window } = setup();
     const switched = vi.fn();
     window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
     let workspace = FIRST_WORKSPACE;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=key') return Response.json(workspace);
       expect(input).toBe('/api/assistant/chat');
       return cardReply(cardPreview('switch', 'switch_workspace'));
     });
     const flushGuidedSession = vi.fn().mockRejectedValue(new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' }));
-    await render(createElement(AssistantRoot, { locale: 'en', store, client,
-      lockGuidedSession: () => ({ flush: flushGuidedSession, release() {} }) }));
-    await click(launcher());
-    await act(async () => { await store.send('Switch to beta'); });
+    await openAssistant({ store, client,
+      lockGuidedSession: () => ({ flush: flushGuidedSession, release() {} }) }, 'Switch to beta');
 
     workspace = NEXT_WORKSPACE;
     await click(find('[data-primary="true"]'));
@@ -792,15 +781,13 @@ describe('AssistantRoot integration', () => {
   });
 
   test('updates old cards on a manual workspace switch without reopening the panel', async () => {
-    const { render, launcher, click, find } = setup();
+    const { openAssistant, find } = setup();
     const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=key') return Response.json(FIRST_WORKSPACE);
       expect(input).toBe('/api/assistant/chat');
       return cardReply(cardPreview('budget'));
     });
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
-    await act(async () => { await store.send('Change the budget'); });
+    await openAssistant({ store, client }, 'Change the budget');
 
     await act(async () => { dispatchWorkspaceChanged(NEXT_WORKSPACE); });
     expect(find('[data-assistant-project]').textContent).toBe('beta');
@@ -812,7 +799,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test('discovers the hostname again for the same HTTP provider and ignores older discoveries', async () => {
-    const { render, launcher, click, find, query } = setup();
+    const { openAssistant, find, query } = setup();
     const alpha = 'https://alpha.example/v1';
     const beta = 'https://beta.example/v1';
     const gamma = 'https://gamma.example/v1';
@@ -829,8 +816,7 @@ describe('AssistantRoot integration', () => {
       .mockReturnValueOnce(new Promise((resolve) => { finishBeta = resolve; }))
       .mockResolvedValueOnce(options(gamma, gammaWorkspace));
     const client = { getModels, getConfig: async () => config, fetchWorkspaceInfo: async () => FIRST_WORKSPACE };
-    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
-    await click(launcher());
+    await openAssistant({ client });
     expect(find('[data-assistant-destination]').textContent).toContain('alpha.example');
 
     await act(async () => { dispatchWorkspaceChanged(NEXT_WORKSPACE); });
@@ -846,7 +832,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test('preserves new source edits when retrying a confirmation that never reached Studio', async () => {
-    const { render, launcher, click, find } = setup();
+    const { openAssistant, click, find } = setup();
     let workspace = FIRST_WORKSPACE;
     let queuedDraft = '';
     const drafts = new Map([[FIRST_WORKSPACE.path, 'Original draft'], [NEXT_WORKSPACE.path, 'Destination draft']]);
@@ -856,7 +842,7 @@ describe('AssistantRoot integration', () => {
     });
     let confirmations = 0;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
+      if (input === '/api/workspace/info?identity=key') return Response.json(workspace);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       if (++confirmations === 1) throw new TypeError('Request did not reach Studio');
@@ -864,10 +850,8 @@ describe('AssistantRoot integration', () => {
       workspace = NEXT_WORKSPACE;
       return Response.json({ status: 'executed', receipt: workspace });
     });
-    await render(createElement(AssistantRoot, { locale: 'en', store, client,
-      lockGuidedSession: () => ({ flush: flushGuidedSession, release() {} }) }));
-    await click(launcher());
-    await act(async () => { await store.send('Switch to beta'); });
+    await openAssistant({ store, client,
+      lockGuidedSession: () => ({ flush: flushGuidedSession, release() {} }) }, 'Switch to beta');
     await click(find('[data-primary="true"]'));
     expect(find('[data-assistant-project]').textContent).toBe('alpha');
     queuedDraft = 'Edited in alpha after the first confirmation';
@@ -882,31 +866,43 @@ describe('AssistantRoot integration', () => {
     expect(drafts.get(NEXT_WORKSPACE.path)).toBe('Destination draft');
   });
 
-  test('recovers a lost switch receipt after Cancel even when workspace info is unavailable', async () => {
-    const { render, launcher, click, find, window } = setup();
+  async function loseSwitchReceipt(scenario: 'cancel' | 'retry' | 'switch again', failFirstRead = false) {
+    const page = setup();
     let workspace = FIRST_WORKSPACE;
+    let failed = false;
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') {
-        if (workspace === NEXT_WORKSPACE) throw new TypeError('Workspace info unavailable');
+      if (input === '/api/workspace/info?identity=key') {
+        if (workspace === NEXT_WORKSPACE) {
+          if (scenario === 'cancel') throw new TypeError('Workspace info unavailable');
+          if (failFirstRead && !failed) {
+            failed = true;
+            throw new TypeError('Workspace status unavailable');
+          }
+        }
         return Response.json(workspace);
       }
       if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
-      if (input === '/api/assistant/cards/switch/dismiss') return Response.json({ status: 'executed' });
+      if (scenario === 'cancel' && input === '/api/assistant/cards/switch/dismiss') return Response.json({ status: 'executed' });
       expect(input).toBe('/api/assistant/cards/switch/confirm');
       if (workspace === FIRST_WORKSPACE) {
         workspace = NEXT_WORKSPACE;
-        throw new TypeError('Receipt lost');
+        throw new TypeError(scenario === 'cancel' ? 'Receipt lost' : 'Connection lost after switching');
       }
-      return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE, replayed: true, workspace });
+      return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE, replayed: true,
+        workspace: scenario === 'cancel' ? workspace : undefined });
     });
-    const switched = vi.fn();
     const flushGuidedSession = vi.fn(async () => {});
-    window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
-    await render(createElement(AssistantRoot, { locale: 'en', store, client,
-      lockGuidedSession: () => ({ flush: flushGuidedSession, release() {} }) }));
-    await click(launcher());
-    await act(async () => { await store.send('Switch to beta'); });
-    await click(find('[data-primary="true"]'));
+    const switched = vi.fn();
+    page.window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
+    const lockGuidedSession = scenario === 'switch again' ? undefined : () => ({ flush: flushGuidedSession, release() {} });
+    await page.openAssistant({ store, client, lockGuidedSession }, 'Switch to beta');
+    await page.click(page.find('[data-primary="true"]'));
+    const select = (next: WorkspaceDetails) => { workspace = next; };
+    return { ...page, fetch, flushGuidedSession, switched, select };
+  }
+
+  test('recovers a lost switch receipt after Cancel even when workspace info is unavailable', async () => {
+    const { click, find, fetch, flushGuidedSession, switched } = await loseSwitchReceipt('cancel');
     expect(find('[data-assistant-project]').textContent).toBe('alpha');
     const cancel = collectElements(find('[data-card-status="pending"]'), (el) => el.tagName === 'BUTTON' && el.textContent === 'Cancel')[0];
     await click(cancel);
@@ -921,33 +917,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test.each([false, true])('replays a lost workspace receipt (first workspace read fails: %s)', async (failWorkspaceRead) => {
-    const { render, launcher, click, find, window } = setup();
-    let workspace = FIRST_WORKSPACE;
-    let workspaceReadFailed = false;
-    const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') {
-        if (workspace === NEXT_WORKSPACE && failWorkspaceRead && !workspaceReadFailed) {
-          workspaceReadFailed = true;
-          throw new TypeError('Workspace status unavailable');
-        }
-        return Response.json(workspace);
-      }
-      if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
-      expect(input).toBe('/api/assistant/cards/switch/confirm');
-      if (workspace === FIRST_WORKSPACE) {
-        workspace = NEXT_WORKSPACE;
-        throw new TypeError('Connection lost after switching');
-      }
-      return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE, replayed: true });
-    });
-    const flushGuidedSession = vi.fn(async () => {});
-    const switched = vi.fn();
-    window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
-    await render(createElement(AssistantRoot, { locale: 'en', store, client,
-      lockGuidedSession: () => ({ flush: flushGuidedSession, release() {} }) }));
-    await click(launcher());
-    await act(async () => { await store.send('Switch to beta'); });
-    await click(find('[data-primary="true"]'));
+    const { click, find, launcher, fetch, flushGuidedSession, switched } = await loseSwitchReceipt('retry', failWorkspaceRead);
     expect(find('[data-assistant-project]').textContent).toBe(failWorkspaceRead ? 'alpha' : 'beta');
     await click(launcher());
     await click(launcher());
@@ -963,28 +933,11 @@ describe('AssistantRoot integration', () => {
   });
 
   test('shows a replayed switch receipt while the workbench follows the workspace selected later', async () => {
-    const { render, launcher, click, find, window } = setup();
     const finalWorkspace = { ...NEXT_WORKSPACE, path: '/projects/gamma', generation: 9 };
-    let workspace = FIRST_WORKSPACE;
-    const { client, store } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(workspace);
-      if (input === '/api/assistant/chat') return cardReply(cardPreview('switch', 'switch_workspace'));
-      expect(input).toBe('/api/assistant/cards/switch/confirm');
-      if (workspace === FIRST_WORKSPACE) {
-        workspace = NEXT_WORKSPACE;
-        throw new TypeError('Connection lost after switching');
-      }
-      return Response.json({ status: 'executed', receipt: NEXT_WORKSPACE, replayed: true });
-    });
-    const switched = vi.fn();
-    window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
-    await act(async () => { await store.send('Switch to beta'); });
-    await click(find('[data-primary="true"]'));
+    const { click, find, switched, select } = await loseSwitchReceipt('switch again');
     expect(find('[data-assistant-project]').textContent).toBe('beta');
 
-    workspace = finalWorkspace;
+    select(finalWorkspace);
     await click(find('[data-primary="true"]'));
 
     expect(find('[data-card-status="executed"]').textContent).toContain(NEXT_WORKSPACE.path);
@@ -996,20 +949,18 @@ describe('AssistantRoot integration', () => {
   });
 
   test('tabs between the composer and the pending and stale card controls in transcript order', async () => {
-    const { render, launcher, click, find, press, document } = setup();
+    const { openAssistant, click, find, press, document } = setup();
     const { client, store, fetch } = localAssistant(async (input) => {
-      if (input === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (input === '/api/workspace/info?identity=key') return Response.json(FIRST_WORKSPACE);
       if (input === '/api/assistant/chat') return cardReply(cardPreview('budget'), cardPreview('limits', 'set_project_limits'));
       expect(input).toBe('/api/assistant/cards/budget/confirm');
       return Response.json({ code: 'CARD_STALE', reason: 'state_changed' }, { status: 409 });
     });
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
-    await act(async () => { await store.send('Show budget and limit previews'); });
+    await openAssistant({ store, client }, 'Show budget and limit previews');
     const confirm = firstButton(find('[aria-label="Change budget profile"]'));
     assert(confirm);
     await click(confirm);
-    expect(fetch.mock.calls.filter(([url]) => url === '/api/workspace/info')).toHaveLength(1);
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/workspace/info?identity=key')).toHaveLength(1);
     const composer = find('textarea');
     await act(async () => { composer.focus(); });
 
@@ -1052,9 +1003,9 @@ describe('AssistantRoot integration', () => {
   });
 
   test('opens the current project drawer offline and closes it before the assistant on Escape', async () => {
-    const { document, render, launcher, click, find, mutate, press } = setup();
+    const { document, openAssistant, launcher, click, find, mutate, press } = setup();
     const client = new AssistantApiClient(async (path) => {
-      if (path === '/api/workspace/info') return Response.json(FIRST_WORKSPACE);
+      if (path === '/api/workspace/info?identity=key') return Response.json(FIRST_WORKSPACE);
       if (path === '/api/assistant/config') return Response.json(CONFIG);
       if (path === '/api/assistant/models') return Response.json({ ...MODELS, workspace: FIRST_WORKSPACE });
       return new Response(null, { status: 404 });
@@ -1063,8 +1014,7 @@ describe('AssistantRoot integration', () => {
       items: [], used_chars: 0, limit_chars: 3000, skipped_count: 0, workspace: FIRST_WORKSPACE,
     });
     vi.spyOn(assistantApi, 'fetchLogs').mockResolvedValue([]);
-    await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(client), client }));
-    await click(launcher());
+    await openAssistant({ store: createAssistantStore(client), client });
     const entry = find('button[aria-haspopup="dialog"]');
     await click(entry);
     await act(async () => { await vi.dynamicImportSettled(); });
@@ -1083,7 +1033,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test('closes expanded dividers in reverse order before closing the panel', async () => {
-    const { document, container, render, press, click, find, query } = setup();
+    const { document, container, openAssistant, press, click, find, query } = setup();
     let emit!: (event: ChatEvent) => void;
     const store = createAssistantStore({ startChat: (_, onEvent) => {
       emit = onEvent;
@@ -1097,8 +1047,7 @@ describe('AssistantRoot integration', () => {
       emit({ session_id: 's1', type: 'status', phase: 'context', divider: { kind, archived_messages: [], note: '' } });
     }
     await sent;
-    await render(createElement(AssistantRoot, { locale: 'en', store }));
-    await click(find('[data-assistant-launcher]'));
+    await openAssistant({ store });
     const first = find('[data-context-divider="cleared"]') as ElementWithQueries;
     const second = find('[data-context-divider="compacted"]') as ElementWithQueries;
     for (const detail of [second, first]) {
@@ -1119,23 +1068,36 @@ describe('AssistantRoot integration', () => {
     expect(query('[data-assistant-panel]')).toBeNull();
   });
 
-  test('refreshes the loaded workbench when the first assistant open discovers another tab switched projects', async () => {
-    const { window, render, launcher, click, find, query } = setup('#/run/run-alpha/build');
+  function stubLocalApp() {
+    const api = BatonApiClient.prototype;
+    vi.spyOn(api, 'init').mockResolvedValue('local');
+    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(api, 'getInbox').mockResolvedValue({ window: 20, items: [] });
+    return vi.spyOn(api, 'listRuns').mockResolvedValue([]);
+  }
+
+  function stubAssistant(workspace: WorkspaceIdentity) {
+    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue(CONFIG);
+    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({ ...READY_CLI, workspace });
+    return vi.spyOn(assistantApi, 'fetchWorkspaceInfo').mockResolvedValue(workspace);
+  }
+
+  function runPage() {
+    const page = setup('#/run/run-alpha/build');
     loadedWorkspace = FIRST_WORKSPACE;
     const streams: Array<{ close: ReturnType<typeof vi.fn> }> = [];
     vi.stubGlobal('EventSource', class extends EventTarget {
       close = vi.fn();
       constructor() { super(); streams.push(this); }
     });
-    const api = BatonApiClient.prototype;
-    vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
-    vi.spyOn(api, 'getInbox').mockResolvedValue({ window: 20, items: [] });
-    vi.spyOn(api, 'getBriefing').mockRejectedValue(new Error('No briefing'));
-    vi.spyOn(api, 'listRuns').mockResolvedValue([]);
-    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue(CONFIG);
-    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({ ...READY_CLI, workspace: NEXT_WORKSPACE });
-    const fetchWorkspaceInfo = vi.spyOn(assistantApi, 'fetchWorkspaceInfo').mockResolvedValue(NEXT_WORKSPACE);
+    const listRuns = stubLocalApp();
+    vi.spyOn(BatonApiClient.prototype, 'getBriefing').mockRejectedValue(new Error('No briefing'));
+    return { ...page, streams, listRuns };
+  }
+
+  test('refreshes the loaded workbench when the first assistant open discovers another tab switched projects', async () => {
+    const { window, render, launcher, click, find, query, streams } = runPage();
+    const fetchWorkspaceInfo = stubAssistant(NEXT_WORKSPACE);
     const switched = vi.fn();
     window.addEventListener(WORKSPACE_CHANGED_EVENT, switched);
 
@@ -1154,19 +1116,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test('resets the run route and reconnects the stream when Studio changes workspaces', async () => {
-    const { window, render, query } = setup('#/run/run-alpha/build');
-    loadedWorkspace = FIRST_WORKSPACE;
-    const streams: Array<{ close: ReturnType<typeof vi.fn> }> = [];
-    vi.stubGlobal('EventSource', class extends EventTarget {
-      close = vi.fn();
-      constructor() { super(); streams.push(this); }
-    });
-    const api = BatonApiClient.prototype;
-    vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
-    vi.spyOn(api, 'getInbox').mockResolvedValue({ window: 20, items: [] });
-    vi.spyOn(api, 'getBriefing').mockRejectedValue(new Error('No briefing'));
-    const listRuns = vi.spyOn(api, 'listRuns').mockResolvedValue([]);
+    const { window, render, query, streams, listRuns } = runPage();
     await render(createElement(App));
     expect(query('[data-run="run-alpha"]')).toBeTruthy();
     expect(streams).toHaveLength(1);
@@ -1184,7 +1134,7 @@ describe('AssistantRoot integration', () => {
   test.each([
     ['navigate', 'before'], ['boundary', 'before'], ['navigate', 'during'], ['boundary', 'during'],
   ] as const)('keeps an open answer for the %s link when a same-ID switch happens %s activation', async (entry, timing) => {
-    const { render, launcher, click, find, query, window } = setup();
+    const { render, launcher, click, find, query, window, navigate } = setup();
     Object.assign(window, { localStorage: { getItem: (key: string) => key === 'vibebaton.guided.typewriter' ? 'off' : null } });
     const runId = 'run-shared';
     const route = { view: 'run', runId, stage: 'signoff' } as const;
@@ -1237,10 +1187,7 @@ describe('AssistantRoot integration', () => {
       expect(link.getAttribute('href')).toBe(linkedHash);
       await click(link);
       // The test DOM lacks native anchor navigation. Follow the real href as a browser does.
-      await act(async () => {
-        window.location.hash = link.getAttribute('href')!;
-        window.dispatchEvent(new Event('hashchange'));
-      });
+      await navigate(link.getAttribute('href')!);
     };
     await render(createElement(App));
     await click(launcher());
@@ -1294,7 +1241,8 @@ describe('AssistantRoot integration', () => {
           }
           return Response.json({ roles: {}, providers: {}, budget_profile: 'balanced', limits: snapshot });
         }
-        case '/api/workspace/info': return Response.json(FIRST_WORKSPACE);
+        case '/api/workspace/info':
+        case '/api/workspace/info?identity=key': return Response.json(FIRST_WORKSPACE);
         case '/api/assistant/config': return Response.json(CONFIG);
         case '/api/assistant/models': return Response.json({ ...READY_CLI, workspace: FIRST_WORKSPACE });
         case '/api/assistant/chat': return cardReply(cardPreview('assistant-limits', 'set_project_limits'));
@@ -1356,22 +1304,13 @@ describe('AssistantRoot integration', () => {
     ['Win32', { ctrlKey: true }],
     ['MacIntel', { metaKey: true }],
   ])('toggles with the Studio shortcut in the workbench, Lab and Settings on %s', async (platform, modifiers) => {
-    const { document, window, launcher, find, query, mutate, click, press, render } = setup('#/blueprint', platform);
-    const api = BatonApiClient.prototype;
-    vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
-    vi.spyOn(api, 'getInbox').mockResolvedValue({ window: 20, items: [] });
-    vi.spyOn(api, 'listRuns').mockResolvedValue([]);
-    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue(CONFIG);
-    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({ ...READY_CLI, workspace: FIRST_WORKSPACE });
-    vi.spyOn(assistantApi, 'fetchWorkspaceInfo').mockResolvedValue(FIRST_WORKSPACE);
+    const { document, navigate, launcher, find, query, mutate, click, press, render } = setup('#/blueprint', platform);
+    stubLocalApp();
+    stubAssistant(FIRST_WORKSPACE);
     await render(createElement(App));
 
     for (const hash of ['#/blueprint', '#/lab', '#/run/r1/build', '#/run/r1/signoff']) {
-      await act(async () => {
-        window.location.hash = hash;
-        window.dispatchEvent(new Event('hashchange'));
-      });
+      await navigate(hash);
       expect((await press('/', modifiers)).event.defaultPrevented).toBe(true);
       expect(find('[data-assistant-panel]')).toBeTruthy();
       expect(assistantStore.getSnapshot().view.route).toBe(hash);
@@ -1381,22 +1320,13 @@ describe('AssistantRoot integration', () => {
       expect(launcher().getAttribute('aria-expanded')).toBe('false');
     }
 
-    await act(async () => {
-      window.location.hash = '#/run/r1/build';
-      window.dispatchEvent(new Event('hashchange'));
-    });
+    await navigate('#/run/r1/build');
     await click(find('[data-id="live-task-T1"]'));
     expect(assistantStore.getSnapshot().view).toEqual({ route: '#/run/r1/build', run_id: 'r1', task_id: 'T1', locale: 'en' });
     // Visiting Lab and returning to the same run must keep the selected task while GuidedWorkbench stays mounted.
-    await act(async () => {
-      window.location.hash = '#/lab';
-      window.dispatchEvent(new Event('hashchange'));
-    });
+    await navigate('#/lab');
     expect(assistantStore.getSnapshot().view.task_id).toBeNull();
-    await act(async () => {
-      window.location.hash = '#/run/r1/build';
-      window.dispatchEvent(new Event('hashchange'));
-    });
+    await navigate('#/run/r1/build');
     expect(assistantStore.getSnapshot().view.task_id).toBe('T1');
     // A task update tagged with another run must not leak onto the current route's run_id.
     await click(find('[data-id="mismatch-task"]'));
@@ -1405,10 +1335,7 @@ describe('AssistantRoot integration', () => {
     await click(find('[data-id="clear-task"]'));
     expect(assistantStore.getSnapshot().view.task_id).toBeNull();
 
-    await act(async () => {
-      window.location.hash = '#/settings/preferences';
-      window.dispatchEvent(new Event('hashchange'));
-    });
+    await navigate('#/settings/preferences');
     const settings = find('dialog[data-settings-centre]');
     await mutate(settings, () => {});
     const origin = find('[data-settings-nav="preferences"]');
@@ -1425,15 +1352,9 @@ describe('AssistantRoot integration', () => {
   });
 
   test('reparents an open assistant into and out of Settings synchronously without MutationObserver', async () => {
-    const { render, click, launcher, find, query } = setup('#/blueprint');
-    const api = BatonApiClient.prototype;
-    vi.spyOn(api, 'init').mockResolvedValue('local');
-    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
-    vi.spyOn(api, 'getInbox').mockResolvedValue({ window: 20, items: [] });
-    vi.spyOn(api, 'listRuns').mockResolvedValue([]);
-    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue(CONFIG);
-    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({ ...READY_CLI, workspace: FIRST_WORKSPACE });
-    vi.spyOn(assistantApi, 'fetchWorkspaceInfo').mockResolvedValue(FIRST_WORKSPACE);
+    const { render, navigate, click, launcher, find, query } = setup('#/blueprint');
+    stubLocalApp();
+    stubAssistant(FIRST_WORKSPACE);
     await render(createElement(App));
     await click(launcher());
     expect(find('[data-assistant-panel]')).toBeTruthy();
@@ -1443,20 +1364,14 @@ describe('AssistantRoot integration', () => {
     expect(find('.assistant-root__surface').getAttribute('data-entering')).toBeNull();
 
     // Open Settings without triggering MutationObserver: host moves into the modal synchronously.
-    await act(async () => {
-      window.location.hash = '#/settings/preferences';
-      window.dispatchEvent(new Event('hashchange'));
-    });
+    await navigate('#/settings/preferences');
     const settings = find('dialog[data-settings-centre]');
     expect(settings.contains(launcher())).toBe(true);
     expect(launcher().isConnected).toBe(true);
     expect(find('.assistant-root__surface').getAttribute('data-entering')).toBeNull();
 
     // Close Settings without triggering MutationObserver: host returns before dialog detaches.
-    await act(async () => {
-      window.location.hash = '#/blueprint';
-      window.dispatchEvent(new Event('hashchange'));
-    });
+    await navigate('#/blueprint');
     expect(query('dialog[data-settings-centre]')).toBeNull();
     expect(launcher().isConnected).toBe(true);
     expect(find('[data-assistant-panel]')).toBeTruthy();
@@ -1465,7 +1380,7 @@ describe('AssistantRoot integration', () => {
 
 describe('docked panel width', () => {
   test('menus use the probed destination, save choices and consume Escape before the panel', async () => {
-    const { render, click, launcher, find, query, press, document, popup } = setup();
+    const { openAssistant, click, find, query, press, document, popup } = setup();
     const base = 'https://api.example.test';
     const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
     const config: AssistantConfig = { ...CONFIG, mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
@@ -1485,8 +1400,7 @@ describe('docked panel width', () => {
       }),
     };
     const store = createAssistantStore({ startChat: vi.fn() });
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
+    await openAssistant({ store, client });
     const trigger = find('[aria-haspopup="listbox"]');
     await click(trigger);
     const listbox = () => {
@@ -1532,7 +1446,7 @@ describe('docked panel width', () => {
   });
 
   test('the model picker portals as a marked dialog, keeps inside focus, selects, and closes before the panel on outside click and Escape', async () => {
-    const { render, click, launcher, find, query, press, document } = setup();
+    const { openAssistant, click, launcher, find, query, press, document } = setup();
     const base = 'https://api.example.test';
     const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
     const config: AssistantConfig = { ...CONFIG, mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
@@ -1553,8 +1467,7 @@ describe('docked panel width', () => {
       updateConfig,
     };
     const store = createAssistantStore({ startChat: vi.fn() });
-    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
-    await click(launcher());
+    await openAssistant({ store, client });
     const trigger = find('[aria-haspopup="listbox"]');
     const modelPopup = () => document.querySelectorAll('.model-picker__popover[data-assistant-popup="model"]')[0];
     const search = () => {
@@ -1623,7 +1536,7 @@ describe('docked panel width', () => {
     { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'en' as const },
     { model: 'extended', efforts: ['none', 'minimal', 'medium', 'xhigh', 'ultra'], chosen: 'xhigh', locale: 'zh' as const },
   ])('uses every advertised effort for $model in the $locale menu and shortcut', async ({ model, efforts, chosen, locale }) => {
-    const { render, click, launcher, find, press, popup } = setup();
+    const { openAssistant, click, find, press, popup } = setup();
     const base = 'https://api.example.test';
     const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
     const source = 'opencode_http';
@@ -1636,8 +1549,7 @@ describe('docked panel width', () => {
       updateConfig: vi.fn(async (patch: Partial<AssistantConfig>) => ({ ...config, api: { ...config.api, ...patch.api } })),
     };
     const store = createAssistantStore({ startChat: vi.fn() });
-    await render(createElement(AssistantRoot, { locale, store, client }));
-    await click(launcher());
+    await openAssistant({ locale, store, client });
     await click(find('[data-assistant-control="effort"]'));
     const rows = collectElements(popup('effort'), (el) => el.getAttribute('role') === 'menuitemradio');
     expect(rows).toHaveLength(efforts.length + 1);
@@ -1655,11 +1567,10 @@ describe('docked panel width', () => {
   });
 
   test('keyboard resize steps by 16px, pointer capture ends on blur, double click restores 480', async () => {
-    const { render, click, launcher, find, press, document } = setup();
+    const { openAssistant, click, find, press, document } = setup();
     const store = createAssistantStore();
     store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
-    await render(createElement(AssistantRoot, { store, locale: 'en' }));
-    await click(launcher());
+    await openAssistant({ store });
     const view = new EventTarget();
     Object.assign(document.defaultView, { addEventListener: view.addEventListener.bind(view),
       removeEventListener: view.removeEventListener.bind(view), innerWidth: 1440 });
@@ -1686,14 +1597,13 @@ describe('docked panel width', () => {
   });
 
   test('the title bar and the grip move the panel, which stays in the window and remembers its place', async () => {
-    const { render, click, launcher, find, press, document } = setup();
+    const { openAssistant, click, find, press, document } = setup();
     const saved = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (key: string) => saved.get(key) ?? null,
       setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } });
     const store = createAssistantStore();
     store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
-    await render(createElement(AssistantRoot, { store, locale: 'en' }));
-    await click(launcher());
+    await openAssistant({ store });
     const surface = find('.assistant-root__surface');
     let box = { left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 };
     const holdPanel = vi.fn();
@@ -1733,8 +1643,9 @@ describe('docked panel width', () => {
     expect(document.activeElement).toBe(find('.assistant-root__move'));
   });
 
-  test('cleans up an in-progress move when closed mid-drag so reopening accepts a new drag and pointerId', async () => {
-    const { render, click, launcher, find, query, press, document } = setup();
+  async function openMovableAssistant() {
+    const page = setup();
+    const { document, openAssistant } = page;
     const saved = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => saved.get(key) ?? null,
@@ -1749,14 +1660,17 @@ describe('docked panel width', () => {
     });
     const store = createAssistantStore();
     store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
-    await render(createElement(AssistantRoot, { store, locale: 'en' }));
-    await click(launcher());
-
+    await openAssistant({ store });
     const viewport = { left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 };
     const drag = (target: { dispatchEvent(event: Event): boolean }, type: string, pointerId: number, clientX: number, clientY: number) => act(async () => {
       target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId, button: 0, clientX, clientY }));
     });
     const place = () => saved.get('vibebaton.assistant.position');
+    return { ...page, view, viewport, drag, place };
+  }
+
+  test('cleans up an in-progress move when closed mid-drag so reopening accepts a new drag and pointerId', async () => {
+    const { query, find, press, click, launcher, viewport, drag, place } = await openMovableAssistant();
 
     const firstSurface = find('.assistant-root__surface');
     Object.assign(firstSurface, { getBoundingClientRect: () => ({ left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 }) });
@@ -1798,36 +1712,16 @@ describe('docked panel width', () => {
   });
 
   test('cleans up an in-progress move on window blur and releases pointer capture', async () => {
-    const { render, click, launcher, find, document } = setup();
-    const saved = new Map<string, string>();
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => saved.get(key) ?? null,
-      setItem: (key: string, value: string) => { saved.set(key, value); },
-      removeItem: (key: string) => { saved.delete(key); },
-    });
-    const view = new EventTarget();
-    Object.assign(document.defaultView, {
-      addEventListener: view.addEventListener.bind(view),
-      removeEventListener: view.removeEventListener.bind(view),
-      innerWidth: 1440,
-    });
-    const store = createAssistantStore();
-    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
-    await render(createElement(AssistantRoot, { store, locale: 'en' }));
-    await click(launcher());
-
+    const { find, view, viewport, drag: move, place } = await openMovableAssistant();
     const surface = find('.assistant-root__surface');
     let box = { left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 };
     Object.assign(surface, { getBoundingClientRect: () => box });
-    Object.assign(surface.parentNode as object, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }) });
+    Object.assign(surface.parentNode as object, { getBoundingClientRect: () => viewport });
     const header = find('.assistant-panel__header');
     const setPointerCapture = vi.fn();
     const releasePointerCapture = vi.fn();
     Object.assign(header, { setPointerCapture, releasePointerCapture, hasPointerCapture: () => true });
-    const drag = (type: string, pointerId: number, clientX: number, clientY: number) => act(async () => {
-      header.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId, button: 0, clientX, clientY }));
-    });
-    const place = () => saved.get('vibebaton.assistant.position');
+    const drag = (type: string, id: number, x: number, y: number) => move(header, type, id, x, y);
 
     await drag('pointerdown', 5, 1000, 180);
     await drag('pointermove', 5, 920, 220);

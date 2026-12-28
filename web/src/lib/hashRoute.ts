@@ -34,7 +34,6 @@ const LOCATION_BY_ID = new Map(STUDIO_LOCATIONS.map((entry) => [entry.id, entry]
 const TERM_IDS = new Set(LOCATION_TERM_IDS);
 const SETTINGS_SECTION_IDS = new Set<string>(SETTINGS_SECTIONS);
 const PRIMARY_PARAMS = new Set(['panel', 'task', 'milestone', 'section', 'group', 'dialog']);
-const BAD_ESCAPE = /%(?![0-9a-fA-F]{2})/;
 const SETTINGS_PAGE_BY_ID = new Map<string, SettingsSection>(
   SETTINGS_SECTIONS.map((section) => [`settings.${section}`, section] as const),
 );
@@ -45,7 +44,6 @@ const RUN_STAGE_BY_ID = new Map<string, RunRoute['stage']>([
 
 type PageMatch = { entry: StudioLocation; params: Record<string, string> };
 type SubRoute = NonNullable<StudioLocation['route']>;
-type SubMatch = { entry: StudioLocation; params: Record<string, string> };
 
 function preferencesPage(registry: readonly StudioLocation[]): PageMatch | undefined {
   const entry = registry.find((candidate) => candidate.id === 'settings.preferences');
@@ -77,16 +75,12 @@ function findPage(raw: string, path: string, registry: readonly StudioLocation[]
     const suffix = template.slice(runIdIndex + '{runId}'.length);
     const match = new RegExp(`^${escapeRegExp(prefix)}([^/]+)${escapeRegExp(suffix)}$`).exec(lookup);
     if (!match) continue;
-    const encoded = match[1];
-    if (BAD_ESCAPE.test(encoded)) return undefined;
-    let runId: string;
     try {
-      runId = decodeURIComponent(encoded);
+      const runId = decodeURIComponent(match[1]);
+      return runId.trim() ? { entry, params: { runId } } : undefined;
     } catch {
       return undefined;
     }
-    if (!runId.trim()) return undefined;
-    return { entry, params: { runId } };
   }
   return undefined;
 }
@@ -122,7 +116,7 @@ function validParameter(spec: LocationParam, value: string): boolean {
 
 function parseSubs(
   page: StudioLocation, query: Record<string, string>, registry: readonly StudioLocation[],
-): SubMatch[] | null {
+): PageMatch[] | null {
   if ([...PRIMARY_PARAMS].filter((name) => name in query).length > 1) return null;
 
   const pagePath = page.route?.path ?? null;
@@ -141,7 +135,7 @@ function parseSubs(
 
   const matchedParents = new Set(matches.map(({ entry }) => entry.parent));
   const used = new Set<string>();
-  const subs: SubMatch[] = [];
+  const subs: PageMatch[] = [];
   for (const { entry, route } of matches) {
     if (matchedParents.has(entry.id)) continue;
     const fixed = route.query;
@@ -252,15 +246,11 @@ function queryString(route: Destination): string {
   if (!route.invalidParams) {
     const params: Record<string, string> = route.params ?? {};
     const seen = new Set<string>();
-    const subIds = locationOf(route).slice(1);
-    const entries = subIds
-      .map((id) => LOCATION_BY_ID.get(id))
-      .filter((entry): entry is StudioLocation => entry !== undefined);
-    if (entries.length === 0 && route.location) {
-      const entry = LOCATION_BY_ID.get(route.location);
-      if (entry) entries.push(entry);
-    }
-    for (const entry of entries) {
+    const ids = locationOf(route).slice(1);
+    if (!ids.length && route.location) ids.push(route.location);
+    for (const id of ids) {
+      const entry = LOCATION_BY_ID.get(id);
+      if (!entry) continue;
       const fixed: Readonly<Record<string, string>> = entry.route?.query ?? {};
       for (const [name, fallback] of Object.entries(fixed)) {
         pairs.push([name, params[name] ?? fallback]);
@@ -284,31 +274,14 @@ function queryString(route: Destination): string {
     ? encoded.replace(/\+/g, '%20') : encoded);
 }
 
-function pagePath(locationId: string, fallback: string): string {
-  const path = LOCATION_BY_ID.get(locationId)?.route?.path;
-  return path === null || path === undefined || path === 'recipe=' ? fallback : path;
-}
-
 export function formatRoute(route: Destination): string {
-  switch (route.view) {
-    case 'settings': {
-      const path = pagePath(`settings.${route.section}`, `/settings/${route.section}`);
-      return `#${path}${queryString(route)}`;
-    }
-    case 'blueprint':
-      return `#${pagePath('page.blueprint', '/blueprint')}${queryString(route)}`;
-    case 'lab':
-      return route.recipeHash
-        ? '#' + route.recipeHash.replace(/^#/, '')
-        : `#${pagePath('page.lab', '/lab')}${queryString(route)}`;
-    case 'run': {
-      const template = pagePath(
-        route.stage === 'build' ? 'run.build' : 'run.signoff',
-        `/run/{runId}/${route.stage}`,
-      );
-      return `#${template.replace('{runId}', encodeURIComponent(route.runId))}${queryString(route)}`;
-    }
-  }
+  if (route.view === 'lab' && route.recipeHash) return '#' + route.recipeHash.replace(/^#/, '');
+  const registered = LOCATION_BY_ID.get(pageLocationId(route)!)?.route?.path;
+  const fallback = route.view === 'run' ? `/run/{runId}/${route.stage}`
+    : route.view === 'settings' ? `/settings/${route.section}` : `/${route.view}`;
+  const path = registered == null || registered === 'recipe=' ? fallback : registered;
+  const address = route.view === 'run' ? path.replace('{runId}', encodeURIComponent(route.runId)) : path;
+  return `#${address}${queryString(route)}`;
 }
 
 function currentRoute(): Route {
@@ -325,26 +298,29 @@ export function setLeaveGuard(guard: LeaveGuard | null): void {
 
 export function useHashRoute() {
   const [route, setRoute] = useState(currentRoute);
-  const remember = useRef(() => {});
+  const [origins] = useState(() => new WeakMap<RunRoute, RunRoute>());
+  const shown = useRef<{ hash: string; state: unknown }>({ hash: '', state: null });
+  const remember = () => { shown.current = { hash: window.location?.hash, state: window.history?.state }; };
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    let shown = { hash: window.location?.hash, state: window.history?.state as unknown };
-    const sync = () => {
+    remember();
+    const sync = (event?: Event) => {
       const next = currentRoute();
       const asked = window.location.hash;
       // Back, Forward and typed addresses have already changed the URL: put it back while the user decides.
       if (leaveGuard?.(next, () => { window.location.hash = asked; })) {
-        window.history.pushState(shown.state, '', shown.hash);
+        window.history.pushState(shown.current.state, '', shown.current.hash);
         return;
       }
       if (next.view !== 'none' && (next.view === 'settings' || Object.hasOwn(MOVED_ADDRESSES, asked.slice(1)))
         && asked !== formatRoute(next)) {
         window.history.replaceState(window.history.state, '', formatRoute(next));
       }
-      shown = { hash: window.location.hash, state: window.history?.state };
-      setRoute(next);
+      const duplicate = event?.isTrusted && event.type === 'hashchange' && shown.current.hash === asked
+        && next.view === 'run' && (next.workspaceKey || next.workspacePath);
+      remember();
+      if (!duplicate) setRoute(next);
     };
-    remember.current = () => { shown = { hash: window.location?.hash, state: window.history?.state }; };
     sync();
     window.addEventListener?.('hashchange', sync);
     window.addEventListener?.('popstate', sync);
@@ -354,16 +330,21 @@ export function useHashRoute() {
     };
   }, []);
 
-  const navigate = useCallback((next: Destination, opts?: { replace?: boolean; state?: unknown }): void => {
+  const navigate = useCallback((next: Destination, opts?: { replace?: boolean; state?: unknown; from?: RunRoute }): void => {
     if (leaveGuard?.(next, () => navigate(next, opts))) return;
     const nextHash = formatRoute(next);
     if (typeof window !== 'undefined') {
       if (opts?.replace && window.history?.replaceState) window.history.replaceState(opts.state ?? null, '', nextHash);
       else if (opts?.state && window.history?.pushState) window.history.pushState(opts.state, '', nextHash);
       else if (window.location) window.location.hash = nextHash;
-      remember.current();
+      remember();
     }
-    setRoute(parseHash(nextHash));
-  }, []);
-  return { route, navigate };
+    const parsed = parseHash(nextHash);
+    if (opts?.replace && opts.from && parsed.view === 'run' && parsed.runId === opts.from.runId && parsed.workspaceKey
+      && (parsed.workspaceKey === opts.from.workspaceKey || opts.from.workspacePath)) {
+      origins.set(parsed, origins.get(opts.from) ?? opts.from);
+    }
+    setRoute(parsed);
+  }, [origins]);
+  return { route, navigate, origins };
 }

@@ -102,44 +102,36 @@ function AppContent() {
   const { locale, messages, setLocale } = useI18n();
   const { soundEnabled, soundVolume } = useTheme();
   const [client] = useState(() => new BatonApiClient());
-  const initialization = useRef<Promise<ApiMode> | null>(null);
-  const [mode, setMode] = useState<ApiMode | null>(null);
-  const [authRequired, setAuthRequired] = useState(false);
-  const modeRef = useRef<ApiMode | null>(mode);
-  modeRef.current = mode;
-  const authRequiredRef = useRef(authRequired);
-  authRequiredRef.current = authRequired;
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+  const initialization = useRef<Promise<void> | null>(null);
+  const session = useRef<{ mode: ApiMode | null; authRequired: boolean }>({ mode: null, authRequired: false });
+  const [{ mode, authRequired }, setSession] = useState(session.current);
+  const mounted = useRef(false);
   const sessionReloadRef = useRef<Promise<void> | null>(null);
-  const reloadSession = useCallback(async () => {
-    if (sessionReloadRef.current) return sessionReloadRef.current;
-    const run = (async () => {
-      const nextMode = await client.init();
-      if (!mountedRef.current) return;
-      const nextAuthRequired = client.authRequired === true;
-      modeRef.current = nextMode;
-      authRequiredRef.current = nextAuthRequired;
-      setMode(nextMode);
-      setAuthRequired(nextAuthRequired);
-    })().finally(() => {
-      if (sessionReloadRef.current === run) sessionReloadRef.current = null;
-    });
-    sessionReloadRef.current = run;
-    return run;
+  const syncSession = useCallback((mode: ApiMode) => {
+    if (!mounted.current) return;
+    session.current = { mode, authRequired: client.authRequired === true };
+    setSession(session.current);
   }, [client]);
+  const reloadSession = useCallback((fresh = false) => {
+    if (!fresh && sessionReloadRef.current) return sessionReloadRef.current;
+    const pending = client.init().then(mode => {
+      if (sessionReloadRef.current === pending) syncSession(mode);
+    }).finally(() => {
+      if (sessionReloadRef.current === pending) sessionReloadRef.current = null;
+    });
+    sessionReloadRef.current = pending;
+    return pending;
+  }, [client, syncSession]);
   const handleAuthLost = useCallback(() => {
-    if (authRequiredRef.current) return;
+    if (session.current.authRequired) return;
+    if (client.authRequired) return syncSession(client.mode);
     void reloadSession().catch(() => {});
-  }, [reloadSession]);
+  }, [client, reloadSession, syncSession]);
   useEffect(() => client.subscribeAuthLost(handleAuthLost), [client, handleAuthLost]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== REMOTE_AUTH_LOCK_STORAGE_KEY || event.newValue === null) return;
-      if (modeRef.current !== 'local' || authRequiredRef.current) return;
+      if (session.current.mode !== 'local' || session.current.authRequired) return;
       void reloadSession().catch(() => {});
     };
     window.addEventListener?.('storage', onStorage);
@@ -149,7 +141,7 @@ function AppContent() {
   const draftRecovery = useMemo(() => new Map<string, BlueprintDraft>(), [client, mode, authRequired]);
   const [blueprintPending, setBlueprintPending] = useState(false);
   const isMobileViewport = useMobileViewport();
-  const { route, navigate } = useHashRoute();
+  const { route, navigate, origins } = useHashRoute();
   type BaseRoute = Exclude<Route, { view: 'settings' }>;
   const [baseRoute, setBaseRoute] = useState<BaseRoute>(() => {
     if (route.view !== 'settings') return route;
@@ -160,6 +152,8 @@ function AppContent() {
   const baseRouteRef = useRef(baseRoute);
   const requestedView = route.view === 'settings' ? baseRoute : route;
   const linkedRun = requestedView.view === 'run' && (requestedView.workspacePath || requestedView.workspaceKey) ? requestedView : null;
+  // Only the identity check follows internal replacements. Landing still tracks each displayed route.
+  const lookup = linkedRun && (origins.get(linkedRun) ?? linkedRun);
   const [openedRun, setOpenedRun] = useState<OpenedRunLink | null>(null);
   const activeRunLink = linkedRun && openedRun && openedRun.runId === linkedRun.runId
     && (linkedRun.workspaceKey ? openedRun.workspace.workspace_key === linkedRun.workspaceKey : openedRun.workspace.path === linkedRun.workspacePath) ? openedRun : null;
@@ -239,8 +233,9 @@ function AppContent() {
       .replace('{parent}', () => parent), 'err');
   });
 
+  const cleanLanding = useEffectEvent<typeof navigate>((next, opts) => navigate(next, { ...opts, from: linkedRun ?? undefined }));
   useEffect(() => {
-    setLandingNavigator(navigate);
+    setLandingNavigator((next, opts) => cleanLanding(next, opts));
     setLandingNotifier((note) => showLandingNote(note));
     return () => {
       setLandingNotifier();
@@ -262,6 +257,7 @@ function AppContent() {
     push(message, 'err');
   });
 
+  const isCurrentRoute = useEffectEvent((source: RunRoute) => route === source);
   useEffect(() => {
     const sourceId = linkedRun?.workspacePath ?? linkedRun?.workspaceKey;
     if (!linkedRun || !sourceId) {
@@ -280,14 +276,14 @@ function AppContent() {
       if ((linkedRun?.workspaceKey ? workspace.workspace_key : workspace.path) !== sourceId) { rejectRunLink(sourceHint); return; }
       const scopedClient = client.withRunWorkspace(workspace);
       try {
-        const snapshot = await scopedClient.getRun(runId);
+        const snapshot = await (scopedClient.withRecentRunEvents?.() ?? scopedClient).getRun(runId);
         if (!active) return;
         if (!sameWorkspace(workspace, assistantStore.getSnapshot().currentWorkspace)) {
           rejectRunLink(sourceHint);
           return;
         }
-        if (linkedRun?.workspacePath && workspace.workspace_key && route === linkedRun) {
-          navigate({ ...linkedRun, workspacePath: undefined, workspaceKey: workspace.workspace_key }, { replace: true, state: window.history.state });
+        if (linkedRun?.workspacePath && workspace.workspace_key && isCurrentRoute(linkedRun)) {
+          navigate({ ...linkedRun, workspacePath: undefined, workspaceKey: workspace.workspace_key }, { replace: true, state: window.history.state, from: linkedRun });
         }
         setOpenedRun((previous) => previous?.runId === runId && sameWorkspace(previous.workspace, workspace)
           ? previous : { runId, workspace, client: scopedClient, snapshot });
@@ -300,7 +296,7 @@ function AppContent() {
     }
     void openRunLink();
     return () => { active = false; };
-  }, [client, linkedRun, locale, mode, authRequired]);
+  }, [client, lookup, locale, mode, authRequired]);
 
   useEffect(() => {
     if (inLab) setHasOpenedLab(true);
@@ -504,11 +500,13 @@ function AppContent() {
     }
   });
 
+  // Reloading the same list, or one where only the elapsed time moved on, is no reason to read the briefing again.
+  const runListContent = useMemo(() => JSON.stringify(recentRuns, (key, value) => key === 'elapsed_sec' ? undefined : value), [recentRuns]);
   useEffect(() => {
     if (mode === 'local' && !authRequired) {
       void refreshInboxBriefing();
     }
-  }, [mode, authRequired, recentRuns, liveRunStatus, workspaceChangeCount]);
+  }, [mode, authRequired, runListContent, liveRunStatus, workspaceChangeCount]);
 
   function applyScene(updated: SceneModeResponse) {
     const requests = sceneModeRequests.current;
@@ -549,19 +547,14 @@ function AppContent() {
     if (mode !== 'local' || authRequired) return;
     const inboxSequence = inboxRequests.current;
     // A hidden tab does not poll. One request refreshes the inbox and briefing on return.
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void refreshInboxBriefing();
-    }, 5000);
+    const refreshVisible = () => { if (document.visibilityState !== 'hidden') void refreshInboxBriefing(); };
+    const timer = window.setInterval(refreshVisible, 5000);
     const maybeRefreshScene = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      if (Date.now() - lastSceneRefresh.current >= 60_000) refreshSceneMode();
+      if (document.visibilityState !== 'hidden' && Date.now() - lastSceneRefresh.current >= 60_000) refreshSceneMode();
     };
     const onVisibility = () => {
-      if (document.visibilityState !== 'hidden') {
-        void refreshInboxBriefing();
-        maybeRefreshScene();
-      }
+      refreshVisible();
+      maybeRefreshScene();
     };
     document.addEventListener?.('visibilitychange', onVisibility);
     window.addEventListener?.('focus', maybeRefreshScene);
@@ -755,17 +748,12 @@ function AppContent() {
   }, [client, mode, authRequired, hasOpenedGuided]);
 
   useEffect(() => {
-    let active = true;
-    void (initialization.current ??= client.init()).then(
-      (nextMode) => {
-        if (!active) return;
-        setMode(nextMode);
-        setAuthRequired(client.authRequired === true);
-      },
-      (error) => { if (active) push(errorMessage(error), 'err'); },
-    );
-    return () => { active = false; };
-  }, [client, push]);
+    mounted.current = true;
+    void (initialization.current ??= reloadSession()).catch(error => {
+      if (mounted.current) push(errorMessage(error), 'err');
+    });
+    return () => { mounted.current = false; };
+  }, [reloadSession, push]);
 
   // Before a sign-in the server does not say it, so this looks again after one.
   useEffect(() => { if (client.health?.system_animates === true) trustSystemAnimations(); }, [client, mode, authRequired]);
@@ -891,6 +879,9 @@ function AppContent() {
     openBriefing,
     toggleAssistant: assistantStore.toggle,
   }) : [];
+  // Only a run that is on screen, loaded and current offers its tasks.
+  const paletteTasks = mode === 'local' && runReady && runSyncStatus === 'synced' && route.view === 'run'
+    && liveSnapshot?.run?.id === route.runId ? { route, snapshot: liveSnapshot, navigate } : null;
   if (mode === 'local' && authRequired) {
     return (
       <>
@@ -899,7 +890,7 @@ function AppContent() {
             client={client}
             locale={locale}
             onChangeLocale={setLocale}
-            onAuthenticated={reloadSession}
+            onAuthenticated={() => reloadSession(true)}
           />
         </Suspense>
         <ToastHost toasts={toasts} onDismiss={dismiss} />
@@ -1007,14 +998,17 @@ function AppContent() {
             onRunLandingReady={setReadyRunLanding}
             onRouteChange={(next, opts) => {
               if (openingRunLink) return;
+              const correction = opts.replace && linkedRun?.workspaceKey && next.view === 'run'
+                && next.runId === linkedRun.runId && next.workspaceKey === linkedRun.workspaceKey && next.stage !== linkedRun.stage;
               if (route.view === 'settings') {
+                if (correction && lookup) origins.set(next, lookup);
                 baseRouteRef.current = next;
                 setBaseRoute(next);
               } else {
                 // A stage correction carries the same landing deadline to the new address.
                 const deadline = runLandingDeadline.current;
                 if (deadline?.hash === window.location.hash && hasLandingParams(next)) deadline.hash = formatRoute(next);
-                navigate(next, opts);
+                navigate(next, correction ? { ...opts, from: linkedRun } : opts);
               }
             }}
             labLineup={labLineup}
@@ -1091,7 +1085,7 @@ function AppContent() {
             onClose={() => setGlossaryState({ open: false })} locale={locale} />
         </Suspense>
       )}
-      {paletteOpen && <PaletteLauncher commands={commands} locale={locale} exclusive={route.view !== 'settings'}
+      {paletteOpen && <PaletteLauncher commands={commands} tasks={paletteTasks} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />}
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}
         liveSnapshot={openingRunLink ? null : liveSnapshot}

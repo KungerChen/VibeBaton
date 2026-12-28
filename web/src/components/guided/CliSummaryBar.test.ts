@@ -89,25 +89,15 @@ describe('CliSummaryBar', () => {
     expect(html).not.toContain(MESSAGES.en.guided.setup.keysMissing);
   });
 
-  test('renders zero ready CLIs alongside the other statuses', () => {
-    const html = renderBar('en', { scan: scanWith(['missing', 'installed_unauthenticated']) });
-    const copy = MESSAGES.en.guided.m3.cliSummary;
-    expect(html).toContain('data-status="ready" data-count="0"');
-    expect(visibleText(html)).toContain(`${copy.ready} 0`);
-  });
-
-  test('renders one ready CLI', () => {
-    const html = renderBar('en', { scan: scanWith(['ready', 'missing']) });
-    const copy = MESSAGES.en.guided.m3.cliSummary;
-    expect(html).toContain('data-status="ready" data-count="1"');
-    expect(visibleText(html)).toContain(`${copy.ready} 1`);
-  });
-
-  test('renders many ready CLIs', () => {
-    const html = renderBar('zh', { scan: scanWith(['ready', 'ready', 'ready', 'ready']) });
-    const copy = MESSAGES.zh.guided.m3.cliSummary;
-    expect(html).toContain('data-status="ready" data-count="4"');
-    expect(visibleText(html)).toContain(`${copy.ready} 4`);
+  test.each([
+    ['en', ['missing', 'installed_unauthenticated'], 0],
+    ['en', ['ready', 'missing'], 1],
+    ['zh', ['ready', 'ready', 'ready', 'ready'], 4],
+  ] as const)('renders %s ready counts for %j', (locale, statuses, count) => {
+    const html = renderBar(locale, { scan: scanWith([...statuses]) });
+    const copy = MESSAGES[locale].guided.m3.cliSummary;
+    expect(html).toContain(`data-status="ready" data-count="${count}"`);
+    expect(visibleText(html)).toContain(`${copy.ready} ${count}`);
   });
 
   test('shows the localized empty note before any scan', () => {

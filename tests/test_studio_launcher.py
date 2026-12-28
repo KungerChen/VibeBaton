@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -162,6 +162,46 @@ class StudioDisconnectExitTests(unittest.TestCase):
 
 
 class StudioLauncherHelperTests(unittest.TestCase):
+    def test_port_probe(self) -> None:
+        address = ("127.0.0.1", 7860)
+        with patch.object(studio_launcher, "socket") as net, patch.object(sys, "platform", "win32"):
+            probe = net.socket.return_value
+            sock = probe.__enter__.return_value
+            for _ in range(2):
+                self.assertFalse(studio_launcher._is_port_listening(7860))
+            net.create_connection.assert_not_called()
+            self.assertEqual(net.socket.call_count, 2)
+            net.socket.assert_called_with(net.AF_INET6, net.SOCK_STREAM)
+            self.assertEqual(probe.mock_calls, [
+                call.__enter__(),
+                call.__enter__().setsockopt(net.SOL_SOCKET, net.SO_EXCLUSIVEADDRUSE, 1),
+                call.__enter__().setsockopt(net.IPPROTO_IPV6, net.IPV6_V6ONLY, 0),
+                call.__enter__().bind(("::", 7860)),
+                call.__exit__(None, None, None),
+            ] * 2)
+
+            sock.bind.side_effect = OSError()
+            net.create_connection.side_effect = [net.create_connection.return_value, OSError()]
+            self.assertTrue(studio_launcher._is_port_listening(7860))
+            self.assertFalse(studio_launcher._is_port_listening(7860))
+            self.assertEqual(probe.__exit__.call_count, 4)
+            self.assertEqual(net.create_connection.call_args_list, [call(address, timeout=0.4)] * 2)
+
+            net.create_connection.side_effect = None
+            sock.setsockopt.side_effect = OSError()
+            self.assertTrue(studio_launcher._is_port_listening(7860))
+            self.assertEqual(probe.__exit__.call_count, 5)
+            self.assertEqual(sock.bind.call_count, 4)
+            net.socket.reset_mock()
+            for host, port in [("localhost", 7860), (address[0], 0), (address[0], 65536)]:
+                self.assertTrue(studio_launcher._is_port_listening(port, host))
+                net.create_connection.assert_called_with((host, port), timeout=0.4)
+            with patch.object(sys, "platform", "linux"):
+                self.assertTrue(studio_launcher._is_port_listening(7860))
+            del net.SO_EXCLUSIVEADDRUSE
+            self.assertTrue(studio_launcher._is_port_listening(7860))
+            net.socket.assert_not_called()
+
     def test_needs_web_build_detects_missing_and_stale_dist(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.assertTrue(studio_launcher.needs_web_build(root))
@@ -281,48 +321,28 @@ class StudioLauncherHelperTests(unittest.TestCase):
         (scripts / "pythonw.exe").write_bytes(b"")
         (scripts / "python.exe").write_bytes(b"")
 
-        # Absent remote_auth.json -> stays loopback-only (no --host 0.0.0.0).
-        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
-        captured: list[list[str]] = []
-
-        def fake_popen(cmd: list[str], **_kwargs: object) -> None:
-            captured.append(list(cmd))
-            return None
-
-        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
-            studio_launcher._spawn_studio_server(
-                install_root=root,
-                repo_path=repo,
-                port=7860,
-                show_console=False,
-                exit_on_disconnect=True,
-                log_file=log_file,
-                credentials_path=creds,
-            )
-        self.assertEqual(len(captured), 1)
-        self.assertNotIn("--host", captured[0])
-
-        # Disabled remote_auth.json -> still loopback-only.
         mgr = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(creds))
-        mgr.update_config(enabled=False)
-        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
-
-        # Enabled remote_auth.json -> passes --host 0.0.0.0.
-        mgr.update_config(enabled=True)
-        self.assertEqual(studio_launcher._studio_bind_host(creds), "0.0.0.0")
-        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
-            studio_launcher._spawn_studio_server(
-                install_root=root,
-                repo_path=repo,
-                port=7860,
-                show_console=False,
-                exit_on_disconnect=True,
-                log_file=log_file,
-                credentials_path=creds,
-            )
-        self.assertEqual(len(captured), 2)
-        idx = captured[1].index("--host")
-        self.assertEqual(captured[1][idx + 1], "0.0.0.0")
+        for enabled in (None, False, True):
+            if enabled is not None:
+                mgr.update_config(enabled=enabled)
+            expected = "0.0.0.0" if enabled else "127.0.0.1"
+            self.assertEqual(studio_launcher._studio_bind_host(creds), expected)
+            with patch.object(studio_launcher.subprocess, "Popen") as popen:
+                studio_launcher._spawn_studio_server(
+                    install_root=root,
+                    repo_path=repo,
+                    port=7860,
+                    show_console=False,
+                    exit_on_disconnect=True,
+                    log_file=log_file,
+                    credentials_path=creds,
+                )
+            popen.assert_called_once()
+            cmd = popen.call_args.args[0]
+            if enabled:
+                self.assertEqual(cmd[cmd.index("--host") + 1], expected)
+            else:
+                self.assertNotIn("--host", cmd)
 
     def test_wait_for_health_accepts_401_when_remote_auth_enabled(self) -> None:
         url = "http://127.0.0.1:7860/api/health"
@@ -517,32 +537,19 @@ class StudioLauncherHelperTests(unittest.TestCase):
         self.assertEqual(build_call.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(build_call.kwargs["timeout"], 300)
 
-        # TimeoutExpired on npm ci and npm run build raises clean RuntimeError and logs partial output.
-        with (
-            patch.object(studio_launcher, "_which_without_curdir", return_value="npm"),
-            patch.object(
-                studio_launcher.subprocess,
-                "run",
-                side_effect=subprocess.TimeoutExpired(["npm", "ci"], 600, output=b"ci partial\n"),
-            ),
-            self.assertRaisesRegex(RuntimeError, "timed out after 600s"),
-        ):
-            studio_launcher._run_web_build(root, show_console=False, log_file=log_file)
-        self.assertIn("ci partial", log_file.read_text(encoding="utf-8"))
-
-        (web_dir / "node_modules").mkdir()
-        with (
-            patch.object(studio_launcher, "web_packages_match", return_value=True),
-            patch.object(studio_launcher, "_which_without_curdir", return_value="npm"),
-            patch.object(
-                studio_launcher.subprocess,
-                "run",
-                side_effect=subprocess.TimeoutExpired(["npm", "run", "build"], 300, output=b"build partial\n"),
-            ),
-            self.assertRaisesRegex(RuntimeError, "timed out after 300s"),
-        ):
-            studio_launcher._run_web_build(root, show_console=False, log_file=log_file)
-        self.assertIn("build partial", log_file.read_text(encoding="utf-8"))
+        for step, timeout in (("ci", 600), ("build", 300)):
+            if step == "build":
+                (web_dir / "node_modules").mkdir()
+            partial = f"{step} partial"
+            error = subprocess.TimeoutExpired(["npm", step], timeout, output=partial.encode())
+            with (
+                patch.object(studio_launcher, "web_packages_match", return_value=True),
+                patch.object(studio_launcher, "_which_without_curdir", return_value="npm"),
+                patch.object(studio_launcher.subprocess, "run", side_effect=error),
+                self.assertRaisesRegex(RuntimeError, f"timed out after {timeout}s"),
+            ):
+                studio_launcher._run_web_build(root, show_console=False, log_file=log_file)
+            self.assertIn(partial, log_file.read_text(encoding="utf-8"))
 
     def test_stop_existing_studio_on_port_resolves_system32_powershell(self) -> None:
         fake_sysroot = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -550,24 +557,17 @@ class StudioLauncherHelperTests(unittest.TestCase):
         ps_exe.parent.mkdir(parents=True)
         ps_exe.write_bytes(b"")
 
-        with (
-            patch.object(studio_launcher.sys, "platform", "win32"),
-            patch.dict(os.environ, {"SystemRoot": str(fake_sysroot)}),
-            patch.object(studio_launcher, "_is_port_listening", side_effect=[True, False]),
-            patch.object(studio_launcher.subprocess, "run") as run_mock,
-        ):
-            studio_launcher._stop_existing_studio_on_port(7860, timeout_sec=0.1)
-        self.assertEqual(run_mock.call_args.args[0][0], str(ps_exe))
-
-        ps_exe.unlink()
-        with (
-            patch.object(studio_launcher.sys, "platform", "win32"),
-            patch.dict(os.environ, {"SystemRoot": str(fake_sysroot)}),
-            patch.object(studio_launcher, "_is_port_listening", side_effect=[True, False]),
-            patch.object(studio_launcher.subprocess, "run") as run_mock,
-        ):
-            studio_launcher._stop_existing_studio_on_port(7860, timeout_sec=0.1)
-        self.assertEqual(run_mock.call_args.args[0][0], "powershell")
+        for executable in (str(ps_exe), "powershell"):
+            if executable == "powershell":
+                ps_exe.unlink()
+            with (
+                patch.object(studio_launcher.sys, "platform", "win32"),
+                patch.dict(os.environ, {"SystemRoot": str(fake_sysroot)}),
+                patch.object(studio_launcher, "_is_port_listening", side_effect=[True, False]),
+                patch.object(studio_launcher.subprocess, "run") as run_mock,
+            ):
+                studio_launcher._stop_existing_studio_on_port(7860, timeout_sec=0.1)
+            self.assertEqual(run_mock.call_args.args[0][0], executable)
 
     def test_launch_studio_terminates_and_kills_on_base_exception(self) -> None:
         import subprocess

@@ -2,8 +2,8 @@ import { DEMO_ROLES_CONFIG, demoProviderHealth } from '../data/demoConfig';
 import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
-import { registerProviderDisplayNames } from '../i18n/presets';
-import type { WorkspaceIdentity } from '../lib/workspaceEvents';
+import { beginProviderNames, registerProviderDisplayNames } from '../i18n/presets';
+import { isWorkspaceIdentity, type WorkspaceIdentity } from '../lib/workspaceEvents';
 import type { RecoveryPlan } from './recovery';
 import {
   derivePreset, gatesForPreset, normalizeGates,
@@ -121,6 +121,10 @@ export class ApiError extends Error {
 type WireRoleConfig = Omit<RoleConfig, 'fallback'> & {
   fallback: (string | { provider: string; model: string })[];
 };
+
+/** The configured providers, ready or not; older servers answer with the full roles config instead. */
+export type ConfiguredProvidersResponse = Pick<RolesConfigResponse, 'workspace' | 'provider_display_names'>
+  & { providers: Record<string, { display_name?: string }> };
 
 type WireRolesConfigResponse = Omit<RolesConfigResponse, 'roles'> & {
   roles: Record<string, WireRoleConfig>;
@@ -344,6 +348,7 @@ export interface RestartStudioResult {
 }
 
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
+  providers: Record<string, BaseRolesConfigResponse['providers'][string] & { display_name?: string }>;
   unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
   policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean; review_separation?: ReviewSeparationPolicy; review_separation_defaulted?: boolean };
@@ -2235,6 +2240,27 @@ export function runReportPath(id: string, locale?: 'en' | 'zh'): string {
   return `/api/runs/${encodeURIComponent(id)}/report${locale === 'zh' ? '?lang=zh' : ''}`;
 }
 
+async function withDeadline<T>(ms: number, request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Request timed out'));
+    }, ms);
+  });
+  try {
+    return await Promise.race([request(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type HealthProbe =
+  | { kind: 'ok'; health: Record<string, unknown> }
+  | { kind: 'auth_required'; transportAllowed: boolean }
+  | null;
+
 export class BatonApiClient {
   mode: ApiMode = 'demo';
   health: Record<string, unknown> | null = null;
@@ -2242,6 +2268,7 @@ export class BatonApiClient {
   transportAllowed = true;
   remoteAuthInfo: RemoteAuthHealthInfo | null = null;
   private desktopExchangeFailed = false;
+  private runEventsQuery = '';
 
   private readonly baseUrl: string;
   private demoBudgetProfile: BudgetProfile = 'balanced';
@@ -2287,65 +2314,62 @@ export class BatonApiClient {
     return client;
   }
 
-  private parseRemoteAuthInfo(raw: unknown): RemoteAuthHealthInfo | null {
-    if (!isRecord(raw) || typeof raw.enabled !== 'boolean') return null;
-    return {
+  /** This client reading runs with only their recent events; older services still send all of them. */
+  withRecentRunEvents(): BatonApiClient {
+    // The run store is created before init() settles the mode, so share the live state instead of copying it.
+    const client = Object.create(this) as BatonApiClient;
+    client.runEventsQuery = '?events=recent';
+    return client;
+  }
+
+  private notify(listeners: Set<() => void>) {
+    for (const listener of listeners) {
+      try { listener(); } catch { /* ignore listener errors */ }
+    }
+  }
+
+  private publishHealth(probe: HealthProbe) {
+    this.authRequired = probe?.kind === 'auth_required';
+    this.transportAllowed = probe?.kind !== 'auth_required' || probe.transportAllowed;
+    this.health = probe?.kind === 'ok' ? probe.health : null;
+    const raw = this.health?.remote_auth;
+    if (!this.authRequired) this.remoteAuthInfo = isRecord(raw) && typeof raw.enabled === 'boolean' ? {
       enabled: raw.enabled,
       is_remote: raw.is_remote === true,
       allow_remote_finalize: raw.allow_remote_finalize === true,
       allow_remote_launch: raw.allow_remote_launch === true,
-    };
+    } : null;
+    this.notify(this.healthListeners);
+  }
+
+  private initEpoch = 0;
+  private healthEpoch = 0;
+  private appliedHealth = 0;
+  private readonly healthListeners = new Set<() => void>();
+
+  subscribeHealth(listener: () => void) {
+    this.healthListeners.add(listener);
+    return () => { this.healthListeners.delete(listener); };
   }
 
   async init(): Promise<ApiMode> {
-    this.authRequired = false;
+    const round = ++this.initEpoch;
+    const epoch = ++this.healthEpoch;
     this.desktopExchangeFailed = false;
-    this.transportAllowed = true;
-    this.remoteAuthInfo = null;
-    let redeemTimeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const code = takeDesktopCode(this.baseUrl);
-      if (code) {
-        const controller = new AbortController();
-        const deadline = new Promise<never>((_resolve, reject) => {
-          redeemTimeout = setTimeout(() => {
-            controller.abort();
-            reject(new Error('Desktop login timed out'));
-          }, 5000);
-        });
-        await Promise.race([this.desktopLogin(code, controller.signal), deadline]);
-      }
+      if (code) await withDeadline(5000, signal => this.desktopLogin(code, signal));
     } catch (err) {
       // Only a rejected code means it expired; back-off, timeouts and outages leave the plain login page.
-      if (err instanceof ApiError && err.status === 401) this.desktopExchangeFailed = true;
-    } finally {
-      clearTimeout(redeemTimeout);
+      if (round === this.initEpoch && err instanceof ApiError && err.status === 401) this.desktopExchangeFailed = true;
     }
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const controller = new AbortController();
-      const deadline = new Promise<null>((resolve) => {
-        timeout = setTimeout(() => {
-          controller.abort();
-          resolve(null);
-        }, 1500);
-      });
-      const probe = await Promise.race([this.probeHealthOutcome(controller.signal), deadline]);
-      if (probe && probe.kind === 'auth_required') {
-        this.authRequired = true;
-        this.transportAllowed = probe.transportAllowed;
-        this.health = null;
-        this.mode = 'local';
-        return this.mode;
-      }
-      this.health = probe && probe.kind === 'ok' ? probe.health : null;
-      this.remoteAuthInfo = this.health ? this.parseRemoteAuthInfo(this.health.remote_auth) : null;
-    } catch {
-      this.health = null;
-    } finally {
-      clearTimeout(timeout);
-    }
-    this.mode = this.health === null ? 'demo' : 'local';
+    const probe = await withDeadline(1500, signal => this.probeHealthOutcome(signal)).catch(() => null);
+    // Quota probes may supersede health data, but cannot cancel an authentication lock.
+    if (round !== this.initEpoch || (epoch < this.appliedHealth && probe?.kind !== 'auth_required')) return this.mode;
+    if (!probe && this.authRequired) return this.mode;
+    this.appliedHealth = Math.max(this.appliedHealth, epoch);
+    this.mode = probe ? 'local' : 'demo';
+    this.publishHealth(probe);
     return this.mode;
   }
 
@@ -2395,11 +2419,33 @@ export class BatonApiClient {
     return this.requestJson('/api/graph/simulate', { method: 'POST', body: { graph, scenario } });
   }
 
-  async getRoles(): Promise<RolesConfigResponse | null> {
-    return this.mode === 'demo' ? null : this.getRolesConfig();
+  async getRoles(signal?: AbortSignal): Promise<RolesConfigResponse | null> {
+    return this.mode === 'demo' ? null : this.getRolesConfig(undefined, signal);
   }
 
-  async getRolesConfig(): Promise<RolesConfigResponse> {
+  /** Only the configured provider names, without the checks behind the full roles config. */
+  async getConfiguredProviders(signal?: AbortSignal): Promise<ConfiguredProvidersResponse | null> {
+    return this.mode === 'demo' ? null : this.getRolesConfig('providers', signal);
+  }
+
+  /** Registers the provider display names a response carries, on its own field or on each provider. */
+  private async readProviderNames<T extends Partial<ConfiguredProvidersResponse>>(
+    path: string, write?: { method: 'POST'; body: object }, signal?: AbortSignal,
+  ): Promise<T> {
+    const order = beginProviderNames();
+    const result = await this.requestJson<T>(path, write, signal);
+    if (signal?.aborted) return result;
+    registerProviderDisplayNames(result.provider_display_names, order);
+    registerProviderDisplayNames(Object.fromEntries(
+      Object.entries(result.providers ?? {}).map(([name, entry]) => [name, entry.display_name ?? '']),
+    ), order);
+    return result;
+  }
+
+  getRolesConfig(only: 'providers', signal?: AbortSignal): Promise<ConfiguredProvidersResponse>;
+  getRolesConfig(only: 'defaults' | undefined, signal?: AbortSignal): Promise<RolesConfigResponse>;
+  getRolesConfig(): Promise<RolesConfigResponse>;
+  async getRolesConfig(only?: 'providers' | 'defaults', signal?: AbortSignal): Promise<RolesConfigResponse | ConfiguredProvidersResponse> {
     if (this.mode === 'demo') {
       return {
         ...structuredClone(DEMO_ROLES_CONFIG),
@@ -2408,16 +2454,10 @@ export class BatonApiClient {
         policies: { approval_policy: structuredClone(this.demoApprovalPolicy) },
       };
     }
-    const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
+    const path = '/api/config/roles';
+    if (only === 'providers') return this.readProviderNames<ConfiguredProvidersResponse>(path + '?providers=1', undefined, signal);
+    const config = await this.readProviderNames<WireRolesConfigResponse>(only === 'defaults' ? path + '?catalog=0' : path, undefined, signal);
     if (config.workspace) config.unattended ??= { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
-    const providerDisplayNames: Record<string, string> = { ...(config.provider_display_names ?? {}) };
-    for (const [name, entry] of Object.entries(config.providers ?? {})) {
-      const displayName = (entry as { display_name?: unknown }).display_name;
-      if (typeof displayName === 'string' && displayName.trim()) {
-        providerDisplayNames[name] = displayName;
-      }
-    }
-    registerProviderDisplayNames(providerDisplayNames);
     return {
       ...config,
       roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, toRoleConfig(role)])),
@@ -2693,7 +2733,7 @@ export class BatonApiClient {
 
   async getLatestRun(): Promise<RunSnapshot> {
     if (this.mode === 'demo') return { run: null, milestones: [], tasks: [], events: [], quotas: [], telemetry: null };
-    return this.requestJson('/api/runs/latest');
+    return this.requestJson(`/api/runs/latest${this.runEventsQuery}`);
   }
 
   async getMergeTarget(runId: string): Promise<MergeTargetInfo> {
@@ -2709,7 +2749,12 @@ export class BatonApiClient {
   }
 
   getRun(id: string): Promise<RunSnapshot> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(id)}`);
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}${this.runEventsQuery}`);
+  }
+
+  /** Every scope deferral and plan check of the run, in order; older services send the whole snapshot. */
+  getRunOverviewEvents(id: string): Promise<Pick<RunSnapshot, 'events'>> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(id)}?events=overview`);
   }
 
   listLineageRuns(): Promise<LineageRunListItem[]> {
@@ -2864,8 +2909,8 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/approval-policy`, { method: 'POST', body });
   }
 
-  getCliRegistry(): Promise<CliRegistry> {
-    return this.requestJson('/api/cli-registry');
+  getCliRegistry(signal?: AbortSignal): Promise<CliRegistry> {
+    return this.requestJson('/api/cli-registry', undefined, signal);
   }
 
   /** The workspace this device sends with an organization-scoped Anthropic key; empty when unset. */
@@ -2956,13 +3001,10 @@ export class BatonApiClient {
   }
 
   /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
-  async scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
-    const res = await this.requestJson<CliRegistryScanResponse>('/api/cli-registry/scan', {
-      method: 'POST',
-      body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
-    });
-    registerProviderDisplayNames(res.provider_display_names);
-    return res;
+  scanCliRegistry(repoPath?: string, force?: boolean, signal?: AbortSignal, expected?: WorkspaceIdentity): Promise<CliRegistryScanResponse> {
+    const expected_workspace = isWorkspaceIdentity(expected) ? { path: expected.path, generation: expected.generation } : undefined;
+    const body = { repo_path: repoPath, force: force || undefined, expected_workspace };
+    return this.readProviderNames('/api/cli-registry/scan', { method: 'POST', body }, signal);
   }
 
   installCli(request: CliInstallRequest): Promise<CliInstallResult> {
@@ -2975,8 +3017,8 @@ export class BatonApiClient {
     return this.requestJson('/api/cli-registry/login', { method: 'POST', body: { id: cliId } });
   }
 
-  getWorkspaceInfo(): Promise<WorkspaceInfo> {
-    return this.requestJson('/api/workspace/info');
+  getWorkspaceInfo(signal?: AbortSignal): Promise<WorkspaceInfo> {
+    return this.requestJson('/api/workspace/info', undefined, signal);
   }
 
   getLaunchBase(): Promise<LaunchBase> {
@@ -3069,9 +3111,9 @@ export class BatonApiClient {
     });
   }
 
-  getLineupProfiles(): Promise<LineupProfilesResponse> {
+  getLineupProfiles(signal?: AbortSignal): Promise<LineupProfilesResponse> {
     if (this.mode === 'demo') return Promise.resolve({ profiles: [], last_used: null });
-    return this.requestJson('/api/lineup-profiles');
+    return this.requestJson('/api/lineup-profiles', undefined, signal);
   }
 
   saveLineupProfile(payload: {
@@ -3122,9 +3164,9 @@ export class BatonApiClient {
     return this.requestJson('/api/brainstorm/chat', { method: 'POST', body: payload });
   }
 
-  async getGuidedSession(): Promise<GuidedSessionSnapshot> {
+  async getGuidedSession(signal?: AbortSignal): Promise<GuidedSessionSnapshot> {
     const { session, workspace } = await this.requestJson<{ session: GuidedSession; workspace?: WorkspaceIdentity }>(
-      '/api/guided/session',
+      '/api/guided/session', undefined, signal,
     );
     return workspace ? { ...session, workspace } : session;
   }
@@ -3150,8 +3192,8 @@ export class BatonApiClient {
     return session;
   }
 
-  getL0Models(): Promise<L0ModelsResult> {
-    return this.requestJson('/api/guided/l0-models');
+  getL0Models(signal?: AbortSignal): Promise<L0ModelsResult> {
+    return this.requestJson('/api/guided/l0-models', undefined, signal);
   }
 
   /** `keepTeam`: the page shows a team for this blueprint already, which stays while Settings and its tools are the same. */
@@ -3185,10 +3227,8 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  async getModelCatalog(): Promise<ModelCatalogResponse> {
-    const res = await this.requestJson<ModelCatalogResponse>('/api/models/catalog');
-    registerProviderDisplayNames(res.provider_display_names);
-    return res;
+  getModelCatalog(signal?: AbortSignal): Promise<ModelCatalogResponse> {
+    return this.readProviderNames('/api/models/catalog', undefined, signal);
   }
 
   refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {
@@ -3215,11 +3255,12 @@ export class BatonApiClient {
   }
 
   async syncModelCatalog(force = false): Promise<ModelCatalogSyncResponse> {
+    const order = beginProviderNames();
     const res = await this.requestJson<ModelCatalogSyncResponse>('/api/models/catalog/sync', {
       method: 'POST',
       body: { force },
     });
-    registerProviderDisplayNames(res.provider_display_names ?? res.catalog?.provider_display_names);
+    registerProviderDisplayNames(res.provider_display_names ?? res.catalog?.provider_display_names, order);
     return res;
   }
 
@@ -3302,9 +3343,7 @@ export class BatonApiClient {
     if (!expectedWorkspace) {
       return Promise.reject(new ApiError(400, 'Workspace identity is required for node model preview', { code: 'BAD_REQUEST' }));
     }
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models/preview`, {
-      method: 'POST', body: { changes, expected_workspace: expectedWorkspace },
-    });
+    return this.writeRun(runId, 'POST', 'node-models/preview', { changes, expected_workspace: expectedWorkspace });
   }
 
   putConfigReviewSeparation(policy: ReviewSeparationPolicy, expectedWorkspace = this.runWorkspace): Promise<{ review_separation: ReviewSeparationPolicy }> {
@@ -3346,15 +3385,11 @@ export class BatonApiClient {
 
   /** `mode: 'plain'` asks for plain-language explanations instead; an empty string means none is needed. */
   translateRunTexts(runId: string, locale: 'zh' | 'en', texts: string[], mode?: 'plain'): Promise<RunTranslationsResponse> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/translations`, {
-      method: 'POST', body: mode ? { locale, texts, mode } : { locale, texts },
-    });
+    return this.writeRun(runId, 'POST', 'translations', mode ? { locale, texts, mode } : { locale, texts });
   }
 
   resolveRunTask(runId: string, { taskId, choice, note = '' }: ResolveRunTaskRequest): Promise<ResolveRunTaskResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/resolve`, {
-      method: 'POST', body: { task_id: taskId, choice, note },
-    });
+    return this.writeRun(runId, 'POST', 'resolve', { task_id: taskId, choice, note });
   }
 
   finalizeRun(
@@ -3423,34 +3458,27 @@ export class BatonApiClient {
   }
 
   rollbackRun(runId: string, mode: RollbackMode, note = ''): Promise<RollbackResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/rollback`, {
-      method: 'POST', body: { mode, note },
-    });
+    return this.writeRun(runId, 'POST', 'rollback', { mode, note });
   }
 
   stopAndReplan(runId: string, timeoutSec?: number): Promise<StopAndReplanResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/stop-and-replan`, {
-      method: 'POST', body: timeoutSec === undefined ? {} : { timeout_sec: timeoutSec },
-    });
+    return this.writeRun(runId, 'POST', 'stop-and-replan', timeoutSec === undefined ? {} : { timeout_sec: timeoutSec });
   }
 
   archiveRun(runId: string, reason?: string): Promise<ArchiveRunResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/archive`, {
-      method: 'POST', body: reason === undefined ? {} : { reason },
-    });
+    return this.writeRun(runId, 'POST', 'archive', reason === undefined ? {} : { reason });
   }
 
   unarchiveRun(runId: string): Promise<ArchiveRunResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/unarchive`, {
-      method: 'POST', body: {},
-    });
+    return this.writeRun(runId, 'POST', 'unarchive', {});
   }
 
   streamUrl(): string {
     return `${this.baseUrl}${this.workspaceRequestPath('/api/runs/stream')}`;
   }
 
-  private parseQuotaRows(raw: unknown): ProviderQuotaEntry[] {
+  cachedQuotas(): ProviderQuotaEntry[] {
+    const raw = this.health?.quotas;
     if (!Array.isArray(raw)) return [];
     const parsed: ProviderQuotaEntry[] = [];
     for (const item of raw) {
@@ -3469,21 +3497,16 @@ export class BatonApiClient {
     return parsed;
   }
 
-  cachedQuotas(): ProviderQuotaEntry[] {
-    return this.parseQuotaRows(this.health?.quotas);
-  }
-
   async refreshQuotas(signal?: AbortSignal): Promise<ProviderQuotaEntry[]> {
-    if (this.mode === 'demo') return [];
-    const controller = signal ? null : new AbortController();
-    const effectiveSignal = signal ?? controller!.signal;
-    try {
-      const health = await this.probeHealth(effectiveSignal);
-      if (health) this.health = health;
-      return this.parseQuotaRows(health?.quotas);
-    } catch {
-      return [];
-    }
+    if (this.mode === 'demo' || this.authRequired) return [];
+    const epoch = ++this.healthEpoch;
+    const probe = await this.probeHealthOutcome(signal ?? new AbortController().signal).catch(() => null);
+    if (!probe || signal?.aborted || this.authRequired) return [];
+    if (epoch <= this.appliedHealth) return probe.kind === 'ok' ? this.cachedQuotas() : [];
+    this.appliedHealth = epoch;
+    this.publishHealth(probe);
+    if (this.authRequired) this.notify(this.authLostListeners);
+    return this.cachedQuotas();
   }
 
   async getRemoteSession(): Promise<RemoteAuthSessionStatus> {
@@ -3553,27 +3576,14 @@ export class BatonApiClient {
     return `${path}${path.includes('?') ? '&' : '?'}${query}`;
   }
 
-  private async probeHealthOutcome(signal: AbortSignal): Promise<
-    | { kind: 'ok'; health: Record<string, unknown> }
-    | { kind: 'auth_required'; transportAllowed: boolean }
-    | null
-  > {
+  private async probeHealthOutcome(signal: AbortSignal): Promise<HealthProbe> {
     const response = await this.fetchImpl(`${this.baseUrl}/api/health`, { method: 'GET', signal });
-    if (response.status === 401) {
-      const body: unknown = await response.json().catch(() => null);
-      if (isRecord(body) && (body.status === 'auth_required' || body.auth_required === true)) {
-        return { kind: 'auth_required', transportAllowed: body.transport_allowed !== false };
-      }
-      return null;
-    }
-    if (response.status !== 200) return null;
-    const health: unknown = await response.json();
-    return isRecord(health) && health.status === 'ok' ? { kind: 'ok', health } : null;
-  }
-
-  private async probeHealth(signal: AbortSignal): Promise<Record<string, unknown> | null> {
-    const outcome = await this.probeHealthOutcome(signal);
-    return outcome?.kind === 'ok' ? outcome.health : null;
+    if (response.status !== 200 && response.status !== 401) return null;
+    const body: unknown = await response.json();
+    if (!isRecord(body)) return null;
+    if (response.status === 200) return body.status === 'ok' ? { kind: 'ok', health: body } : null;
+    return body.status === 'auth_required' || body.auth_required === true
+      ? { kind: 'auth_required', transportAllowed: body.transport_allowed !== false } : null;
   }
 
   private async requestJson<T>(
@@ -3606,17 +3616,8 @@ export class BatonApiClient {
       const basePath = path.split('?')[0];
       const isAuthLost = (response.status === 401 && apiError.code === 'AUTH_REQUIRED')
         || (response.status === 403 && apiError.code === 'PLAINTEXT_LAN_DISABLED');
-      if (
-        isAuthLost
-        && basePath !== '/api/health'
-        && basePath !== '/api/remote-auth/session'
-        && basePath !== '/api/remote-auth/login'
-        && basePath !== DESKTOP_LOGIN_PATH
-      ) {
-        for (const listener of this.authLostListeners) {
-          try { listener(); } catch { /* ignore listener errors */ }
-        }
-      }
+      const authPaths = ['/api/health', '/api/remote-auth/session', '/api/remote-auth/login', DESKTOP_LOGIN_PATH];
+      if (isAuthLost && !authPaths.includes(basePath)) this.notify(this.authLostListeners);
       throw apiError;
     }
     try {

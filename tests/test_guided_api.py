@@ -237,6 +237,38 @@ class TestCliRegistryApi(GuidedApiTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, load_cli_registry())
 
+    def test_scan_workspace_binding(self) -> None:
+        url = "/api/cli-registry/scan"
+        _, identity = self._get("/api/workspace/info?identity=1")
+        bound = {"expected_workspace": identity}
+        other = self.credentials_path.parent.resolve()
+
+        def switch(prepared):
+            with self.server.config_lock:
+                self.server.repo_path = target
+                self.server.workspace_generation += 1
+            return 200, {"old": True}
+
+        with unittest.mock.patch.object(web_server, "_run_cli_registry_scan", return_value=(200, {})) as scan:
+            self.assertEqual(self._post(url, {**bound, "repo_path": identity["path"]}), (200, {}))
+            self.assertEqual(self._post(url, {"repo_path": str(other)}), (200, {}))
+            self.assertEqual(scan.call_args.args[0].repo_path, other)
+            scan.reset_mock()
+            self.assert_error(self._post(url, {"expected_workspace": None}), 400)
+            current = Path(identity["path"])
+            for active, request in ((current, {**bound, "repo_path": str(other)}), (other, bound)):
+                with unittest.mock.patch.object(self.server, "repo_path", active):
+                    status, body = self._post(url, request)
+                self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"))
+            scan.assert_not_called()
+            scan.side_effect = switch
+            for target in (current, other):
+                _, identity = self._get("/api/workspace/info?identity=1")
+                status, body = self._post(url, {"expected_workspace": identity})
+                scan.assert_called_once()
+                scan.reset_mock()
+                self.assertEqual((status, body.get("code")), (409, "WORKSPACE_CHANGED"))
+
     def test_scan_returns_scan_and_lineup(self) -> None:
         display_names = {"dsh_fixture": "DeepSeek Harness · Fixture provider"}
         with (
@@ -442,9 +474,8 @@ class TestWorkspaceApi(GuidedApiTestCase):
     def test_select_rebinds_workspace_config_for_budget_updates(self) -> None:
         target = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         _init_repo(target)
-        example_cfg = (Path(__file__).resolve().parents[1] / "baton.example.toml").read_text(encoding="utf-8")
-        (target / ".baton").mkdir(parents=True, exist_ok=True)
-        (target / ".baton" / "baton.toml").write_text(example_cfg, encoding="utf-8")
+        (target / ".baton").mkdir()
+        (target / ".baton" / "baton.toml").write_bytes(self.example_path.read_bytes())
 
         status, body = self._post("/api/workspace/select", {"path": str(target)})
         self.assertEqual(status, 200, body)
@@ -501,51 +532,67 @@ class TestWorkspaceApi(GuidedApiTestCase):
         self.assertEqual(self._get("/api/workspace/info"), (200, body2["workspace"]))
 
     def test_launch_base_names_the_start_commit_and_what_it_leaves_out(self) -> None:
-        def git(*args: str) -> str:
-            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                                  check=True, capture_output=True, text=True).stdout.strip()
-
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        git("init", "-q", "-b", "main")
-        git("commit", "-q", "--allow-empty", "-m", "start")
+        _git(repo, "init", "-q", "-b", "main")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "start")
         (repo / "app.py").write_text("print(1)\n", encoding="utf-8")
         (repo / ".baton").mkdir()
         (repo / ".baton" / "00_RFC.md").write_text("# RFC\n", encoding="utf-8")
-        start = git("rev-parse", "HEAD")
+        start = _git(repo, "rev-parse", "HEAD")
         self.assertEqual(self._post("/api/workspace/select", {"path": str(repo)})[0], 200)
 
         # An empty first commit: the user's own file is not part of the run, and Studio's files do not count.
         expected = {"branch": "main", "sha": start, "current_branch": "main", "uncommitted": 1}
         self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
-        self.assertEqual(git("status", "--porcelain", "--untracked-files=normal").splitlines(), ["?? .baton/", "?? app.py"])
+        self.assertEqual(_git(repo, "status", "--porcelain", "--untracked-files=normal").splitlines(), ["?? .baton/", "?? app.py"])
 
-        git("switch", "-q", "-c", "dev")
-        git("add", "app.py")
-        git("commit", "-q", "-m", "app")
+        _git(repo, "switch", "-q", "-c", "dev")
+        _git(repo, "add", "app.py")
+        _git(repo, "commit", "-q", "-m", "app")
         expected.update(current_branch="dev", uncommitted=0)
         self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
 
-        git("branch", "-q", "-D", "main")
+        _git(repo, "branch", "-q", "-D", "main")
         expected["sha"] = None
         self.assertEqual(self._get("/api/workspace/launch-base"), (200, expected))
 
+    def test_workspace_info_reads_a_branch_once_and_keeps_special_head_states(self) -> None:
+        def check(expected: tuple[bool, str | None, bool], calls: int, repo: Path = self.repo, broken: Any = None) -> None:
+            real_git = web_server._git
+            answers = [broken] if broken else []
+            with (self.subTest(expected=expected, repo=repo.name, broken=broken), unittest.mock.patch.object(
+                    web_server, "_git", side_effect=lambda *args: answers.pop() if answers else real_git(*args)) as git):
+                info = web_server._workspace_info(repo)
+                self.assertEqual((info["is_git_repo"], info["branch"], info["has_commits"]), expected)
+                self.assertEqual(git.call_count, calls)
+
+        check((True, "main", True), 1)
+        for stdout, stderr in (("true\n", ""), ("true\nwrong\n", "warning: unreliable\n")):
+            check((True, "main", True), 3, broken=subprocess.CompletedProcess([], 0, stdout, stderr))
+        _git(self.repo, "update-ref", "refs/remotes/main", "HEAD")
+        check((True, "main", True), 1)  # strict abbreviation would say heads/main
+        _git(self.repo, "tag", "main")
+        check((True, "heads/main", True), 1)
+        check((False, None, False), 1, self.repo / ".git")
+        _git(self.repo, "update-ref", "refs/heads/HEAD", "HEAD")
+        check((True, "heads/main", True), 3)  # Git calls HEAD ambiguous
+        _git(self.repo, "update-ref", "-d", "refs/heads/HEAD")
+        _git(self.repo, "checkout", "-q", "--detach", "refs/heads/main")
+        check((True, None, True), 3)
+        _git(self.repo, "symbolic-ref", "HEAD", "refs/heads/功能/新")
+        check((True, "功能/新", False), 3)
+        check((False, None, False), 1, Path(self.enterContext(tempfile.TemporaryDirectory())))
+
     def test_config_is_default_matches_active_config_across_info_select_and_browse(self) -> None:
         self.assertEqual(set(web_server._workspace_info(self.repo)), WORKSPACE_FIELDS)
-        self.assertEqual(
-            web_server._workspace_info(self.repo, config_path=self.example_path)["config_is_default"],
-            True,
-        )
-        self.assertEqual(
-            web_server._workspace_info(self.repo, config_path=self.config_path)["config_is_default"],
-            False,
-        )
+        for config_path, expected in ((self.example_path, True), (self.config_path, False)):
+            info = web_server._workspace_info(self.repo, config_path=config_path)
+            self.assertIs(info["config_is_default"], expected)
 
         default_repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         local_repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         (local_repo / ".baton").mkdir()
-        (local_repo / ".baton" / "baton.toml").write_text(
-            self.example_path.read_text(encoding="utf-8"), encoding="utf-8",
-        )
+        (local_repo / ".baton" / "baton.toml").write_bytes(self.example_path.read_bytes())
 
         for target, expected_default in ((default_repo, True), (local_repo, False)):
             with self.subTest(target=target.name, expected_default=expected_default):
@@ -559,10 +606,7 @@ class TestWorkspaceApi(GuidedApiTestCase):
                 self.assertEqual(browse_status, 200, browsed)
                 self.assertIs(browsed["workspace"]["config_is_default"], expected_default)
                 self.assertEqual(self._get("/api/workspace/info"), (200, browsed["workspace"]))
-                self.assertEqual(
-                    {k: v for k, v in selected.items() if k != "generation"},
-                    {k: v for k, v in browsed["workspace"].items() if k != "generation"},
-                )
+                self.assertEqual({**selected, "generation": None}, {**browsed["workspace"], "generation": None})
 
     def test_open_workspace_root_and_file_and_reject_traversal(self) -> None:
         opened: list[tuple[Path, bool]] = []
@@ -597,11 +641,10 @@ class TestWorkspaceFirstCommit(GuidedApiTestCase):
         (self.target / "notes.txt").write_text("my own file\n", encoding="utf-8")
         self.global_config = Path(self.enterContext(tempfile.TemporaryDirectory())) / "gitconfig"
         self.global_config.write_text("", encoding="utf-8")
-        # No identity anywhere: drop the test identity env and isolate global/system config.
+        # No identity anywhere: drop the test identity env and use an empty global config.
         for key in GIT_IDENTITY:
             os.environ.pop(key, None)
         os.environ["GIT_CONFIG_GLOBAL"] = str(self.global_config)
-        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 
     def _select(self) -> None:
         status, body = self._post("/api/workspace/select", {"path": str(self.target)})

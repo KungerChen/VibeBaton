@@ -7,7 +7,7 @@ import {
   type HumanInterventions, type LineageRunSnapshot, type RollbackMode, type RunEvidenceResponse, type RunTranslationsResponse,
   type UnattendedChecklist,
 } from '../../api/client';
-import { collectElements, deferred, elements, mount as mountDom, propsOf, unmountAll, type MountOptions } from '../../testSupport/reactDom';
+import { collectElements, deferred, elements, memoryStorage, mount as mountDom, propsOf, unmountAll, type MountOptions } from '../../testSupport/reactDom';
 import {
   APPROVE_MAIN as approveMain, createSignOffHarness, defaultSignOffProps, makeSignOffLineage, makeSignOffSummary,
   SIGN_OFF_EN as en, SIGN_OFF_SHAS,
@@ -65,9 +65,7 @@ test('sign-off keeps approval attribution distinct across the full run history',
   ]);
   expect(activity).toEqual({ human_approvals: 2, policy_auto_handled: 3, scope_deferred: 1,
     scope_deferred_resolved: 1, auto_approved: 1, policy_updated: 1 });
-  const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-    lineage: { ...lineage, approvalActivity: activity },
-  })));
+  const markup = pageHtml({ lineage: { ...lineage, approvalActivity: activity } });
   expect(markup).toContain('data-approval-activity="run-42"');
   expect(markup).toContain('Human approval</dt><dd>2');
   expect(markup).toContain('Policy auto-handled</dt><dd>3');
@@ -105,6 +103,11 @@ function defaultProps(overrides: Partial<GuidedSignOffPanelProps> = {}): GuidedS
     },
     overrides,
   );
+}
+
+/** The page's first markup, before any effect runs. */
+function pageHtml(overrides?: Partial<GuidedSignOffPanelProps>) {
+  return renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps(overrides)));
 }
 
 const harness = createSignOffHarness(defaultProps, () => machineElements());
@@ -176,6 +179,11 @@ function matrix() {
   return node;
 }
 
+/** Ask for changes to the criteria ticked in the matrix. */
+function requestChanges(rows: EvidenceCriterion[]) {
+  return act(async () => { (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows); });
+}
+
 /** Answer the evidence request of the matrix with these criteria. */
 async function loadEvidence(criteria: EvidenceCriterion[], more: Partial<RunEvidenceResponse> = {}) {
   await act(async () => {
@@ -245,9 +253,9 @@ describe('unattended sign-off', () => {
     expect(panel.querySelectorAll('.guided-sign-off__error').map(el => el.textContent)).toEqual(
       retry.flags.map(f => [t[f.kind], f.path + ' @ ' + f.sha, ...f.tags?.map(tag => t[tag]) ?? []].join(' · ')));
     expect(panel.querySelectorAll('a')[0].getAttribute('href')).toBe(scoped.runReportUrl('run-parent'));
-    const localized = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
+    const localized = pageHtml({
       summary: { ...summary, reportUrl: '' }, locale: 'zh', lineage: await loadSignOffLineage(client, 'run-42', workspace),
-    })));
+    });
     expect(localized).toContain('href="/api/runs/run-42/report?lang=zh"');
     expect(localized).toContain('/api/runs/run-parent/report?lang=zh&amp;expected_workspace=');
     const [exclude] = panel.querySelectorAll('button');
@@ -322,31 +330,26 @@ describe('sign-off summary', () => {
     expect(loaded.waivedAnnotations).toEqual([
       { node: 'M1-T1', round: 0, model: 'provider/model-a', actor: 'human' },
     ]);
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ lineage: loaded })));
-    expect(markup).toContain(waived.title);
-    expect(markup).toContain(waived.detail);
-    expect(markup).toContain('M1-T1');
-    expect(markup).toContain('Round');
-    expect(markup).toContain('provider/model-a');
-    expect(markup).toContain('human');
+    const markup = pageHtml({ lineage: loaded });
+    for (const text of [waived.title, waived.detail, 'M1-T1', 'Round', 'provider/model-a', 'human']) expect(markup).toContain(text);
     expect(markup.indexOf('guided-sign-off__waivers')).toBeGreaterThan(markup.indexOf('id="signoff-kpis"'));
     expect(markup.indexOf('guided-sign-off__waivers')).toBeLessThan(markup.indexOf('id="signoff-proof-title"'));
     expect(markup).not.toContain('<dialog');
-    const zh = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ lineage: loaded, locale: 'zh' })));
+    const zh = pageHtml({ lineage: loaded, locale: 'zh' });
     expect(zh).toContain(MESSAGES.zh.signoff.reviewSeparation.waived.title);
     expect(zh).toContain('轮次');
     expect(zh).toContain('操作者');
-    const plain = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps()));
+    const plain = pageHtml();
     expect(plain).not.toContain(waived.title);
     expect(plain).not.toContain('guided-sign-off__waivers');
   });
 
   test('open review issues from the run events show on sign-off even without the diff viewer', () => {
     const repair = summarizeRepairFailures(V1_REPAIR_EVENTS as unknown as Record<string, unknown>[]);
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary, repair, locale: 'zh' })));
+    const markup = pageHtml({ summary, repair, locale: 'zh' });
     expect(markup).toContain('data-field="repair-open-items"');
     expect(markup).toContain('未结问题：B001');
-    expect(renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary }))))
+    expect(pageHtml({ summary }))
       .not.toContain('repair-open-items');
   });
 
@@ -354,7 +357,7 @@ describe('sign-off summary', () => {
     // It counts tasks whose status is PASSED; whether any check ran for them is a different fact.
     for (const locale of ['en', 'zh'] as const) {
       const copy = MESSAGES[locale].guided.signOff;
-      const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ locale, summary })));
+      const markup = pageHtml({ locale, summary });
       for (const text of [copy.kpiTests, copy.testsPassed, copy.testsSummary(9, 12)]) {
         expect(text).not.toMatch(/check|verif|检查|验证/i);
       }
@@ -367,18 +370,12 @@ describe('sign-off summary', () => {
   });
 
   test('renders the actual lineage, report link, files, deliverables and cost', () => {
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary: {
+    const markup = pageHtml({ summary: {
       ...summary, totalCostUsd: 0.425, workspacePath: '/repo',
       deliverables: [{ id: 'T1', title: 'Health check', status: 'PASSED', summary: 'Completed' }],
-    }, initialReportMarkdown: '## Battle report' })));
-    expect(markup).toContain('run-parent');
-    expect(markup).toContain(`title="${A}"`);
-    expect(markup).toContain(`title="${B}"`);
-    expect(markup).toContain(`title="${C}"`);
-    expect(markup).toContain('/api/runs/run-42/report');
-    expect(markup).toContain('src/example.ts');
-    expect(markup).toContain('Health check');
-    expect(markup).toContain('$0.425');
+    }, initialReportMarkdown: '## Battle report' });
+    for (const text of ['run-parent', `title="${A}"`, `title="${B}"`, `title="${C}"`, '/api/runs/run-42/report',
+      'src/example.ts', 'Health check', '$0.425']) expect(markup).toContain(text);
     expect(markup).not.toContain('Battle report');
   });
 
@@ -386,10 +383,7 @@ describe('sign-off summary', () => {
     for (const unsafeUrl of ['javascript:alert(1)', '  JavaScript:alert(1) ', 'data:text/html,xss', 'vbscript:msgbox(1)', '//evil.example/report', 'relative/report']) {
       const digest = summarizeSignOff({ ...summary, reportUrl: unsafeUrl }, 'en');
       expect(digest.reportUrl).toBe('');
-      const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-        runId: 'run-42/a',
-        summary: { ...summary, reportUrl: unsafeUrl },
-      })));
+      const markup = pageHtml({ runId: 'run-42/a', summary: { ...summary, reportUrl: unsafeUrl } });
       expect(markup).toContain('href="/api/runs/run-42%2Fa/report"');
       expect(markup).not.toContain('javascript:');
       expect(markup).not.toContain('vbscript:');
@@ -398,23 +392,17 @@ describe('sign-off summary', () => {
 
     for (const safeUrl of ['/api/runs/run-42/report', 'https://studio.example.test/report', 'http://localhost:8765/report']) {
       expect(summarizeSignOff({ ...summary, reportUrl: safeUrl }, 'en').reportUrl).toBe(safeUrl);
-      const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-        summary: { ...summary, reportUrl: safeUrl },
-      })));
+      const markup = pageHtml({ summary: { ...summary, reportUrl: safeUrl } });
       expect(markup).toContain(`href="${safeUrl}"`);
     }
   });
 
   test('a total no call reported reads "Not reported", a real zero stays $0, and both name the coverage', () => {
-    const notReported = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary: {
-      ...summary, totalCostUsd: null, usage: { reported_calls: 0, total_calls: 4 },
-    } })));
+    const notReported = pageHtml({ summary: { ...summary, totalCostUsd: null, usage: { reported_calls: 0, total_calls: 4 } } });
     expect(notReported).toContain(MESSAGES.en.inspector.billingNotReported);
     expect(notReported).toContain('0 of 4 calls reported usage');
     expect(notReported).not.toContain('$0.00');
-    const zero = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ locale: 'zh', summary: {
-      ...summary, totalCostUsd: 0, usage: { reported_calls: 2, total_calls: 2 },
-    } })));
+    const zero = pageHtml({ locale: 'zh', summary: { ...summary, totalCostUsd: 0, usage: { reported_calls: 2, total_calls: 2 } } });
     expect(zero).toContain('$0.0000');
     expect(zero).toContain('2 次调用中 2 次上报了用量');
     expect(zero).not.toContain(MESSAGES.zh.inspector.billingNotReported);
@@ -606,21 +594,15 @@ test('shows completed and pending work first and responds to all three device st
     return markup.slice(start, end);
   }
   const original = card();
-  expect(original).toContain('What was completed and what remains');
-  expect(original).toContain('href="#/settings/personalization"');
-  expect(original).toContain('Add search');
-  expect(original).toContain('Keyboard navigation');
-  expect(original).toContain(en.signOff.bar.criteria(0, 0, 1));
-  expect(original).toContain('An automated check still needs to run');
+  for (const text of ['What was completed and what remains', 'href="#/settings/personalization"', 'Add search',
+    'Keyboard navigation', en.signOff.bar.criteria(0, 0, 1), 'An automated check still needs to run']) expect(original).toContain(text);
   expect(original).not.toContain('M1-T1');
   expect(original).toContain('<ul');
 
   await act(async () => setExpressionStyle({ tone: 'friendly', clarity: 'balanced', structure: 'compact' }));
   const compact = card();
-  expect(compact).toContain('data-outcome-structure="compact"');
-  expect(compact).toContain('key.ts');
-  expect(compact).toContain('guided-sign-off__outcome-groups');
-  expect(compact).toContain('<code>key.ts</code>');
+  for (const text of ['data-outcome-structure="compact"', 'key.ts', 'guided-sign-off__outcome-groups', '<code>key.ts</code>'
+  ]) expect(compact).toContain(text);
   await act(async () => setExpressionStyle({ tone: 'strict', clarity: 'technical', structure: 'detailed' }));
   const details = card();
   expect(details).toContain('data-outcome-structure="detailed"');
@@ -648,6 +630,11 @@ describe('human interventions', () => {
     total: 5, required_signoffs: 1,
     by_category: { decision: 3, failure_action: 0, run_control: 2, outcome: 0, policy: 0, scope_extension: 0 },
   };
+  const none = (required_signoffs: number): HumanInterventions => ({
+    total: 0, required_signoffs, by_category: { ...interventions.by_category, decision: 0, run_control: 0 },
+  });
+  const unused = (['interventionFailureAction', 'interventionOutcome', 'interventionPolicy', 'interventionScopeExtension'] as const)
+    .map((key) => en.signOff[key]);
 
   /** The interventions note's own text, so a category is checked where it would be written. */
   function interventionNote(markup: string): string {
@@ -657,35 +644,21 @@ describe('human interventions', () => {
   }
 
   test('names the non-zero categories in a fixed order, the sign-off count and what the count leaves out', () => {
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-      lineage: { ...lineage, human_interventions: interventions },
-    })));
+    const markup = pageHtml({ lineage: { ...lineage, human_interventions: interventions } });
     expect(markup.match(/class="guided-sign-off__kpi"/g)).toHaveLength(4);
     expect(markup).toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
     expect(interventionNote(markup)).toBe('decisions 3 · run control 2; plus 1 required sign-off. '
       + 'Excludes files edited or Git commands run outside Studio');
-    for (const zero of [MESSAGES.en.guided.signOff.interventionFailureAction,
-      MESSAGES.en.guided.signOff.interventionOutcome, MESSAGES.en.guided.signOff.interventionPolicy,
-      MESSAGES.en.guided.signOff.interventionScopeExtension]) {
-      expect(interventionNote(markup)).not.toContain(zero);
-    }
+    for (const zero of unused) expect(interventionNote(markup)).not.toContain(zero);
   });
 
   test('a zero total keeps the cell, says no intervention was needed and shows the exclusion', () => {
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-      lineage: { ...lineage, human_interventions: {
-        total: 0, required_signoffs: 0,
-        by_category: { decision: 0, failure_action: 0, run_control: 0, outcome: 0, policy: 0, scope_extension: 0 },
-      } },
-    })));
+    const markup = pageHtml({ lineage: { ...lineage, human_interventions: none(0) } });
     expect(markup).toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">0</strong>');
     expect(interventionNote(markup)).toBe('fully unattended. Excludes files edited or Git commands run outside Studio');
-    for (const label of [MESSAGES.en.guided.signOff.interventionDecision,
-      MESSAGES.en.guided.signOff.interventionFailureAction, MESSAGES.en.guided.signOff.interventionRunControl,
-      MESSAGES.en.guided.signOff.interventionOutcome, MESSAGES.en.guided.signOff.interventionPolicy,
-      MESSAGES.en.guided.signOff.interventionScopeExtension]) {
+    for (const label of [...unused, en.signOff.interventionDecision, en.signOff.interventionRunControl]) {
       expect(interventionNote(markup)).not.toContain(label);
     }
   });
@@ -698,23 +671,17 @@ describe('human interventions', () => {
       { kind: 'scope_deferred', actor: 'engine' },
       { kind: 'final_gate_approved', actor: 'human' },
     ]);
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-      lineage: { ...lineage, approvalActivity: activity },
-    })));
+    const markup = pageHtml({ lineage: { ...lineage, approvalActivity: activity } });
     expect(markup.match(/class="guided-sign-off__kpi"/g)).toHaveLength(3);
     expect(markup).not.toContain(MESSAGES.en.guided.signOff.kpiHumanInterventions);
     expect(markup).not.toContain(MESSAGES.en.guided.signOff.interventionExcludesNote);
-    expect(markup).toContain('data-approval-activity="run-42"');
-    expect(markup).toContain('Human approval</dt><dd>2');
-    expect(markup).toContain('Policy auto-handled</dt><dd>2');
-    expect(markup).toContain('guided-sign-off__kpi-value">12/12</strong>');
+    for (const text of ['data-approval-activity="run-42"', 'Human approval</dt><dd>2', 'Policy auto-handled</dt><dd>2',
+      'guided-sign-off__kpi-value">12/12</strong>']) expect(markup).toContain(text);
   });
 
   test('renders the same counts and categories in Chinese', () => {
     const copy = MESSAGES.zh.guided.signOff;
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-      locale: 'zh', lineage: { ...lineage, human_interventions: interventions },
-    })));
+    const markup = pageHtml({ locale: 'zh', lineage: { ...lineage, human_interventions: interventions } });
     expect(markup).toContain(copy.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
     expect(interventionNote(markup))
@@ -723,12 +690,7 @@ describe('human interventions', () => {
   });
 
   test('says a zero-total run needed no intervention in Chinese and keeps the sign-off apart', () => {
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-      locale: 'zh', lineage: { ...lineage, human_interventions: {
-        total: 0, required_signoffs: 1,
-        by_category: { decision: 0, failure_action: 0, run_control: 0, outcome: 0, policy: 0, scope_extension: 0 },
-      } },
-    })));
+    const markup = pageHtml({ locale: 'zh', lineage: { ...lineage, human_interventions: none(1) } });
     expect(interventionNote(markup)).toBe('全程无人值守；另有验收 1 次。不含在 Studio 外手动改文件或操作 Git');
   });
 });
@@ -827,11 +789,8 @@ describe('merge outcomes', () => {
     const finalized = vi.fn();
     await mount({ finalizer, onFinalized: finalized });
     await click(approveMain);
-    expect(html()).toContain('data-outcome="conflict"');
-    expect(html()).toContain('Nothing was merged.');
-    expect(html()).toContain('src/conflict.ts');
-    expect(html()).toContain(LATER);
-    expect(html()).toContain(en.m3.drift.conflict);
+    for (const text of ['data-outcome="conflict"', 'Nothing was merged.', 'src/conflict.ts', LATER, en.m3.drift.conflict
+    ]) expect(html()).toContain(text);
     expect(finalized).not.toHaveBeenCalled();
   });
 
@@ -840,11 +799,8 @@ describe('merge outcomes', () => {
     const finalized = vi.fn();
     await mount({ finalizer, onFinalized: finalized });
     await click(approveMain);
-    expect(html()).toContain('data-outcome="gate_failed"');
-    expect(html()).toContain(en.m3.signOff.gateFailed);
-    expect(html()).toContain('npm test');
-    expect(html()).toContain('assertion failed');
-    expect(html()).toContain(en.m3.drift.gateFailed);
+    for (const text of ['data-outcome="gate_failed"', en.m3.signOff.gateFailed, 'npm test', 'assertion failed',
+      en.m3.drift.gateFailed]) expect(html()).toContain(text);
     expect(finalized).not.toHaveBeenCalled();
     // "Not merged" and "Failed" are two separate results.
     expect(renderToStaticMarkup(outcomeBlock())).not.toContain('npm test');
@@ -922,14 +878,7 @@ describe('the bar at the bottom of the page', () => {
   async function mountWithEvidence(criteria: EvidenceCriterion[], runReceipts: GateReceipt[] = [],
     overrides: Partial<GuidedSignOffPanelProps> = {}) {
     const rerender = await mount({ evidenceLoader: vi.fn(), ...overrides });
-    const matrix = elements(currentView()).find((item) => item.type === EvidenceMatrix);
-    assert(matrix);
-    await act(async () => {
-      (matrix.props.onEvidenceLoaded as (evidence: unknown) => void)({
-        run_id: 'run-42', rfc_available: true, run_level_receipts: runReceipts, criteria,
-        summary: { criteria: criteria.length, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
-      });
-    });
+    await loadEvidence(criteria, { run_level_receipts: runReceipts });
     return rerender;
   }
   const jump = (label: string) => {
@@ -1026,7 +975,7 @@ describe('the bar at the bottom of the page', () => {
   });
 
   test('the run id shows once, inside the technical details', () => {
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps()));
+    const markup = pageHtml();
     expect(markup.match(/>run-42</g)).toHaveLength(1);
     expect(markup.indexOf('>run-42<')).toBeGreaterThan(markup.indexOf('<details class="guided-sign-off__technical"'));
     expect(markup.split(`>${A.slice(0, 7)}<`)).toHaveLength(2);
@@ -1389,9 +1338,7 @@ describe('rework from the evidence matrix', () => {
   test('ticking rows opens the change note prefilled with exactly their numbers and texts', async () => {
     await mount({ evidenceLoader: evidenceLoader() });
     expect(matrix().props.onRequestChanges).toBeTypeOf('function');
-    await act(async () => {
-      (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
-    });
+    await requestChanges(rows);
     expect(reviseBox().props.value).toBe(criteriaChangeNote(rows, en.evidence.changeNoteHeader));
   });
 
@@ -1399,9 +1346,7 @@ describe('rework from the evidence matrix', () => {
     await mount({ evidenceLoader: evidenceLoader() });
     await click(en.signOff.revise);
     await typeNote('Keep the tone.');
-    await act(async () => {
-      (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
-    });
+    await requestChanges(rows);
     expect(reviseBox().props.value)
       .toBe(`Keep the tone.\n\n${criteriaChangeNote(rows, en.evidence.changeNoteHeader)}`);
   });
@@ -1579,37 +1524,26 @@ describe('inline battle report', () => {
     expect(fetcher).toHaveBeenLastCalledWith('run-42', 'zh');
   });
 
-  test('keeps onBusyChange(true) across overlapping run switches until the latest operation finishes, and clears busy + timers on unmount', async () => {
-    const opRun1 = deferred<FinalizeResult>();
-    const opRun2 = deferred<FinalizeResult>();
-    const finalizer = vi.fn<NonNullable<GuidedSignOffPanelProps['finalizer']>>()
-      .mockImplementationOnce(() => opRun1.promise)
-      .mockImplementationOnce(() => opRun2.promise);
+  /** Approves run-1 and, while that is in flight, run-2; `finish` answers one of the two. */
+  async function approveTwoRuns() {
+    const operations = { 'run-1': deferred<FinalizeResult>(), 'run-2': deferred<FinalizeResult>() };
+    const finalizer = vi.fn((id: string) => operations[id as keyof typeof operations].promise);
     const onBusyChange = vi.fn<(busy: boolean) => void>();
-
-    const rerender = await mount({
-      runId: 'run-1',
-      finalizer,
-      onBusyChange,
-      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
-    });
-
+    const rerender = await mount({ runId: 'run-1', finalizer, onBusyChange });
     await click(approveMain);
     expect(onBusyChange).toHaveBeenLastCalledWith(true);
-
-    // Switch to run-2 while run-1's approve is still in flight, then start run-2's approve.
-    await rerender({
-      runId: 'run-2',
-      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
-    });
+    await rerender({ runId: 'run-2' });
     await click(approveMain);
-    expect(finalizer).toHaveBeenCalledTimes(2);
-
-    // Finishing run-1 first must NOT emit a premature onBusyChange(false) while run-2 is still active.
+    expect(finalizer.mock.calls.map(([id]) => id)).toEqual(['run-1', 'run-2']);
     onBusyChange.mockClear();
-    await act(async () => {
-      opRun1.resolve({ ...approval(), run_id: 'run-1' });
-    });
+    return { onBusyChange, finish: (id: keyof typeof operations) =>
+      act(async () => { operations[id].resolve({ ...approval(), run_id: id }); }) };
+  }
+
+  test('keeps onBusyChange(true) across overlapping run switches until the latest operation finishes, and clears busy + timers on unmount', async () => {
+    const { onBusyChange, finish } = await approveTwoRuns();
+    // Finishing run-1 first must NOT emit a premature onBusyChange(false) while run-2 is still active.
+    await finish('run-1');
     expect(onBusyChange).not.toHaveBeenCalledWith(false);
 
     // Unmounting while run-2 is still in flight emits onBusyChange(false) once and clears copy timers.
@@ -1620,49 +1554,16 @@ describe('inline battle report', () => {
 
     // Late completion of run-2 after unmount does not emit a duplicate onBusyChange(false).
     onBusyChange.mockClear();
-    await act(async () => {
-      opRun2.resolve({ ...approval(), run_id: 'run-2' });
-    });
+    await finish('run-2');
     expect(onBusyChange).not.toHaveBeenCalled();
   });
 
   test('keeps onBusyChange(true) until both overlapping operations settle even when the later run finishes first', async () => {
-    const opRunA = deferred<FinalizeResult>();
-    const opRunB = deferred<FinalizeResult>();
-    const finalizer = vi.fn<NonNullable<GuidedSignOffPanelProps['finalizer']>>()
-      .mockImplementationOnce(() => opRunA.promise)
-      .mockImplementationOnce(() => opRunB.promise);
-    const onBusyChange = vi.fn<(busy: boolean) => void>();
-
-    const rerender = await mount({
-      runId: 'run-A',
-      finalizer,
-      onBusyChange,
-      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
-    });
-
-    await click(approveMain);
-    expect(onBusyChange).toHaveBeenLastCalledWith(true);
-
-    // Switch to run-B while run-A's approve is still in flight, then start run-B's approve.
-    await rerender({
-      runId: 'run-B',
-      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE' },
-    });
-    await click(approveMain);
-    expect(finalizer).toHaveBeenCalledTimes(2);
-
-    // Finishing run-B first must NOT emit onBusyChange(false) while run-A is still in flight.
-    onBusyChange.mockClear();
-    await act(async () => {
-      opRunB.resolve({ ...approval(), run_id: 'run-B' });
-    });
+    const { onBusyChange, finish } = await approveTwoRuns();
+    await finish('run-2');
     expect(onBusyChange).not.toHaveBeenCalledWith(false);
-
-    // Once run-A also finishes, onBusyChange(false) is emitted once.
-    await act(async () => {
-      opRunA.resolve({ ...approval(), run_id: 'run-A' });
-    });
+    // Once run-1 also finishes, onBusyChange(false) is emitted once.
+    await finish('run-1');
     expect(onBusyChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 });
@@ -1688,7 +1589,7 @@ test.each([[27, 0], [0, 30], [27, 15], [1, 0], [1, 1], [5, 5]])('previews four p
 
 test.each(['READY_FOR_FINAL_GATE', 'COMPLETED', 'PAUSED', 'SUPERSEDED'])('localizes status %s in both languages', status => {
   for (const locale of ['zh', 'en'] as const) {
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ locale, runStatus: status, lineage: { ...lineage, status } })));
+    const markup = pageHtml({ locale, runStatus: status, lineage: { ...lineage, status } });
     const visible = markup.match(/class="guided-lineage-summary__status"[^>]*>([^<]*)</)?.[1];
     expect(visible).toBe(MESSAGES[locale].inspector.runStatuses[status]);
     expect(visible).not.toBe(status);
@@ -1724,14 +1625,8 @@ test('on 409 DIRTY_WORKTREE shows dirty files, copyable command, and one-click s
   await click(approveMain);
 
   const markup = html();
-  expect(markup).toContain('data-outcome="dirty_worktree"');
-  expect(markup).toContain(dirtyCopy.title);
-  expect(markup).toContain('.baton/baton.toml');
-  expect(markup).toContain('notes.md');
-  expect(markup).toContain(dirtyCopy.modifiedTag);
-  expect(markup).toContain(dirtyCopy.untrackedTag);
-  expect(markup).toContain(dirtyCopy.batonConfigTag);
-  expect(markup).toContain('git stash push -u');
+  for (const text of ['data-outcome="dirty_worktree"', dirtyCopy.title, '.baton/baton.toml', 'notes.md',
+    dirtyCopy.modifiedTag, dirtyCopy.untrackedTag, dirtyCopy.batonConfigTag, 'git stash push -u']) expect(markup).toContain(text);
   vi.stubGlobal('navigator', {});
   await click(dirtyCopy.copyCommand);
   expect(html()).toContain(en.pasteRfc.draftActions.clipboardUnavailable);
@@ -1770,14 +1665,7 @@ describe('route landings', () => {
     return { navigate, note };
   }
 
-  type LandingTarget = {
-    attributes: Map<string, string>;
-    setAttribute(name: string, value: string): void;
-    removeAttribute(name: string): void;
-    scrollIntoView(): void;
-  };
-
-  function landingTargetElement(): LandingTarget {
+  function landingTargetElement() {
     const attributes = new Map<string, string>();
     return {
       attributes,
@@ -1786,6 +1674,7 @@ describe('route landings', () => {
       scrollIntoView: vi.fn(),
     };
   }
+  type LandingTarget = ReturnType<typeof landingTargetElement>;
 
   function landingTestDocument(
     sections: Record<string, LandingTarget>,
@@ -1812,14 +1701,11 @@ describe('route landings', () => {
   });
 
   test('renders the five stable section ids, and only the sections the run actually shows', () => {
-    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({
-      lineage: { ...lineage, approvalActivity: { human_approvals: 1 } },
-      evidenceLoader: vi.fn(),
-    })));
+    const markup = pageHtml({ lineage: { ...lineage, approvalActivity: { human_approvals: 1 } }, evidenceLoader: vi.fn() });
     for (const id of ['signoff-lineage', 'signoff-kpis', 'signoff-approvals', 'signoff-evidence', 'signoff-files']) {
       expect(markup).toContain(`id="${id}"`);
     }
-    const bare = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps()));
+    const bare = pageHtml();
     expect(bare).toContain('id="signoff-lineage"');
     expect(bare).not.toContain('id="signoff-approvals"');
     expect(bare).not.toContain('id="signoff-evidence"');
@@ -1982,14 +1868,7 @@ describe('code changes and line notes', () => {
   ];
 
   function draftStorage(notes: readonly LineAnnotation[] = [], runId = 'run-42') {
-    const data = new Map<string, string>(notes.length
-      ? [[draftKey('', runId), JSON.stringify({ head_sha: HEAD, annotations: notes })]] : []);
-    return {
-      data,
-      getItem: vi.fn((key: string) => data.get(key) ?? null),
-      setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
-      removeItem: vi.fn((key: string) => { data.delete(key); }),
-    };
+    return memoryStorage(notes.length ? { [draftKey('', runId)]: JSON.stringify({ head_sha: HEAD, annotations: notes }) } : {});
   }
 
   /** Whether anything read or wrote a line-note draft; other settings may use the same storage. */
@@ -2468,18 +2347,14 @@ describe('code changes and line notes', () => {
     expect(actionsHtml()).toContain('Unsaved line-note edits exist');
 
     await click(en.m3.rollback.cancel);
-    await act(async () => {
-      (matrix().props.onRequestChanges as (rows: EvidenceCriterion[]) => void)([criterion]);
-    });
+    await requestChanges([criterion]);
     expect(actionsHtml()).not.toContain('Unsaved line-note edits exist');
 
     await click(en.signOff.reviseSubmit);
     expect(actionsHtml()).toContain('Unsaved line-note edits exist');
 
     await rerender({ runId: 'run-other' });
-    await act(async () => {
-      (matrix().props.onRequestChanges as (rows: EvidenceCriterion[]) => void)([criterion]);
-    });
+    await requestChanges([criterion]);
     expect(actionsHtml()).not.toContain('Unsaved line-note edits exist');
   });
 
@@ -2489,32 +2364,13 @@ describe('code changes and line notes', () => {
     const findReviseBox = () => elements(currentView()).find((item) => item.props.className === 'guided-sign-off__revise');
     expect(findReviseBox()).toBeDefined();
 
-    const composingPrevent = vi.fn();
-    await act(async () => {
-      (findReviseBox()!.props.onKeyDown as (event: object) => void)({
-        key: 'Escape', keyCode: 27, nativeEvent: { isComposing: true }, preventDefault: composingPrevent,
+    for (const [keyCode, isComposing, closes] of [[27, true, false], [229, false, false], [27, false, true]] as const) {
+      const preventDefault = vi.fn();
+      await act(async () => {
+        (findReviseBox()!.props.onKeyDown as (event: object) => void)({ key: 'Escape', keyCode, nativeEvent: { isComposing }, preventDefault });
       });
-    });
-    expect(findReviseBox()).toBeDefined();
-    expect(composingPrevent).not.toHaveBeenCalled();
-
-    const key229Prevent = vi.fn();
-    await act(async () => {
-      (findReviseBox()!.props.onKeyDown as (event: object) => void)({
-        key: 'Escape', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault: key229Prevent,
-      });
-    });
-    expect(findReviseBox()).toBeDefined();
-    expect(key229Prevent).not.toHaveBeenCalled();
-
-    const plainPrevent = vi.fn();
-    await act(async () => {
-      (findReviseBox()!.props.onKeyDown as (event: object) => void)({
-        key: 'Escape', keyCode: 27, nativeEvent: { isComposing: false }, preventDefault: plainPrevent,
-      });
-    });
-    expect(findReviseBox()).toBeUndefined();
-    expect(plainPrevent).toHaveBeenCalledOnce();
+      expect([findReviseBox() === undefined, preventDefault.mock.calls.length]).toEqual([closes, closes ? 1 : 0]);
+    }
   });
 
   test('discarding unsaved edits closes the open NoteEditor inside SignoffDiffViewer and clears selection', async () => {
@@ -2528,34 +2384,26 @@ describe('code changes and line notes', () => {
     });
     await act(async () => {});
 
-    const byAction = (name: string) => collectElements(container, (el) => el.attributes['data-action'] === name)[0];
-    const toggle = byAction('toggle');
-    assert(toggle, 'Expected file toggle button');
-    await act(async () => { (propsOf(toggle).onClick as () => void)(); });
-
-    const lineBtn = collectElements(container, (el) =>
-      el.tagName === 'BUTTON' && el.attributes['data-line-side'] === 'new' && el.attributes['data-line-number'] === '1')[0];
-    assert(lineBtn, 'Expected diff line button');
-    await act(async () => { (propsOf(lineBtn).onClick as (event: object) => void)({ shiftKey: false }); });
-
-    const editorField = () => collectElements(container, (el) =>
-      el.tagName === 'TEXTAREA' && (el.attributes.class ?? '').includes('signoff-diff__editor-field'))[0];
+    const byAction = (name: string) => container.querySelectorAll(`[data-action="${name}"]`)[0];
+    const byLabel = (label: string) => container.find('button', (el) => el.textContent === label);
+    const editorField = () => container.querySelectorAll('textarea.signoff-diff__editor-field')[0];
+    const press = async (target: ReturnType<typeof byLabel>) => {
+      assert(target, 'Expected a button to press');
+      await act(async () => { (propsOf(target).onClick as (event: object) => void)({ shiftKey: false }); });
+    };
+    await press(byAction('toggle'));
+    await press(container.querySelectorAll('button[data-line-side="new"][data-line-number="1"]')[0]);
     assert(editorField(), 'Expected NoteEditor textarea to be open');
-    await act(async () => { (propsOf(editorField()!).onChange as (event: object) => void)({ currentTarget: { value: 'unsaved draft' } }); });
-
-    const findBtn = (label: string) => collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
-    await act(async () => { (propsOf(findBtn(en.signOff.revise)!).onClick as () => void)(); });
-    await act(async () => { (propsOf(findBtn(en.signOff.reviseSubmit)!).onClick as () => void)(); });
+    await act(async () => { (propsOf(editorField()).onChange as (event: object) => void)({ currentTarget: { value: 'unsaved draft' } }); });
+    await press(byLabel(en.signOff.revise));
+    await press(byLabel(en.signOff.reviseSubmit));
     expect(transition).not.toHaveBeenCalled();
 
-    const discardBtn = byAction('discard-unsaved-edits');
-    assert(discardBtn, 'Expected discard-unsaved-edits button');
-    await act(async () => { (propsOf(discardBtn).onClick as () => void)(); });
-
+    await press(byAction('discard-unsaved-edits'));
     expect(editorField()).toBeUndefined();
-    expect(collectElements(container, (el) => el.attributes['data-selected'] === 'true')).toHaveLength(0);
+    expect(container.querySelectorAll('[data-selected="true"]')).toHaveLength(0);
     expect(byAction('discard-unsaved-edits')).toBeUndefined();
-    await act(async () => { (propsOf(findBtn(en.signOff.reviseSubmit)!).onClick as () => void)(); });
+    await press(byLabel(en.signOff.reviseSubmit));
     expect(transition).toHaveBeenCalledOnce();
   });
 });

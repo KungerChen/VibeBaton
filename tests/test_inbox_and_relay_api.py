@@ -61,6 +61,11 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
             self.store.update_run_status(run_id, status, summary=summary, human_prompt=human_prompt)
         return run_id
 
+    def _inbox(self) -> dict:
+        status, body = self._get("/api/inbox")
+        self.assertEqual(status, 200, body)
+        return body
+
     def test_inbox_covers_all_five_attention_kinds_and_contract_fields(self) -> None:
         r_human = self._make_run_with_task(
             "run-inbox-human", milestone_id="M1", task_id="T1",
@@ -102,8 +107,7 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
         )
 
         pure = derive_inbox(self.store)
-        status, body = self._get("/api/inbox")
-        self.assertEqual(status, 200, body)
+        body = self._inbox()
         self.assertEqual(body["window"], 20)
         self.assertEqual(pure["window"], 20)
         self.assertEqual(len(body["items"]), 5, body)
@@ -142,9 +146,7 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
             self.store.log_event(rid, "error", message="Should not surface in inbox")
 
         self.assertEqual(derive_inbox(self.store)["items"], [])
-        status, body = self._get("/api/inbox")
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body["items"], [])
+        self.assertEqual(self._inbox()["items"], [])
 
     def test_waiting_human_item_disappears_when_resolved_to_running(self) -> None:
         run_id = self._make_run_with_task(
@@ -153,17 +155,13 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
         )
         self.store.update_task(run_id, "T1", status=TaskStatus.WAITING_HUMAN)
 
-        status, before = self._get("/api/inbox")
-        self.assertEqual(status, 200, before)
-        self.assertEqual([item["kind"] for item in before["items"]], ["waiting_human"])
+        self.assertEqual([item["kind"] for item in self._inbox()["items"]], ["waiting_human"])
 
         self.store.update_task(run_id, "T1", status=TaskStatus.RUNNING)
         self.store.update_run_status(run_id, RunStatus.RUNNING)
 
         self.assertEqual(derive_inbox(self.store)["items"], [])
-        status, after = self._get("/api/inbox")
-        self.assertEqual(status, 200, after)
-        self.assertEqual(after["items"], [])
+        self.assertEqual(self._inbox()["items"], [])
 
     def test_inbox_target_stage_for_signoff_paused_and_build_runs(self) -> None:
         r_gate = self._make_run_with_task(
@@ -204,8 +202,7 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
         self.store.update_task(r_cooldown, "T1", status=TaskStatus.COOLDOWN)
         self.store.log_event(r_cooldown, "quota_cooldown_wait", milestone_id="M1", task_id="T1", payload={"wait_sec": 600})
 
-        status, body = self._get("/api/inbox")
-        self.assertEqual(status, 200, body)
+        body = self._inbox()
         by_run = {item["run_id"]: item for item in body["items"]}
         self.assertEqual(by_run[r_gate]["target"]["stage"], "signoff")
         self.assertEqual(by_run[r_paused_signoff]["target"]["stage"], "signoff")
@@ -232,9 +229,7 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
             conn.execute("UPDATE events SET created_at = ? WHERE run_id = ?", (expired_at, run_id))
 
         self.assertEqual(derive_inbox(self.store)["items"], [])
-        status, body = self._get("/api/inbox")
-        self.assertEqual(status, 200, body)
-        self.assertEqual(body["items"], [])
+        self.assertEqual(self._inbox()["items"], [])
 
     def test_derive_relay_timeline_lanes_paired_and_open_ended_calls(self) -> None:
         events = [
@@ -270,22 +265,12 @@ class InboxAndRelayApiTests(GuidedApiTestCase):
 
     def test_relay_timeline_route_covers_all_events_beyond_200_event_window(self) -> None:
         run_id = self._make_run_with_task("run-relay-260", milestone_id="M1", task_id="T1", status=RunStatus.RUNNING)
-        self.store.log_event(
-            run_id, "role_invoked", actor="codex_sub:gpt-6.2-sol@max",
-            milestone_id="M1", task_id="T1", payload={"artifact_key": "early_call_1"},
-        )
-        self.store.log_event(
-            run_id, "role_completed", actor="codex_sub:gpt-6.2-sol@max",
-            milestone_id="M1", task_id="T1", payload={"status": "ok", "duration_sec": 3.0},
-        )
-        self.store.log_event(
-            run_id, "role_invoked", actor="claude_sub:claude-opus-5-5@medium",
-            milestone_id="M1", task_id="T1", payload={"artifact_key": "early_call_2"},
-        )
-        self.store.log_event(
-            run_id, "role_completed", actor="claude_sub:claude-opus-5-5@medium",
-            milestone_id="M1", task_id="T1", payload={"status": "ok", "duration_sec": 4.0},
-        )
+        for index, (actor, duration) in enumerate(
+            (("codex_sub:gpt-6.2-sol@max", 3.0), ("claude_sub:claude-opus-5-5@medium", 4.0)), 1,
+        ):
+            call = {"actor": actor, "milestone_id": "M1", "task_id": "T1"}
+            self.store.log_event(run_id, "role_invoked", payload={"artifact_key": f"early_call_{index}"}, **call)
+            self.store.log_event(run_id, "role_completed", payload={"status": "ok", "duration_sec": duration}, **call)
         for index in range(260):
             self.store.log_event(run_id, "task_progress", milestone_id="M1", task_id="T1", message=f"Step {index}")
 

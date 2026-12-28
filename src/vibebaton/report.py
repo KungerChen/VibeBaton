@@ -717,68 +717,71 @@ def _parse_role_event_meta(event: dict[str, Any]) -> tuple[str, str, str]:
     return role_name, _infer_provider_from_model(model_name), model_name
 
 
-def _estimate_invocation_timing(
+# Events that end an invocation without a receipt, by kind of work and the field naming its owner.
+_INVOCATION_STOPS = {
+    ("review", "task_id"): {"task_review_passed", "task_review_rejected", "task_escalated", "task_passed",
+                            "review_invalid", "review_unavailable", "review_issues_updated"},
+    ("work", "task_id"): {"task_exec_error", "mechanical_gate_caught", "task_escalated", "task_passed",
+                          "quota_rate_limited", "role_fallback", "role_invoked"},
+    ("review", "milestone_id"): {"milestone_passed", "milestone_rejected"},
+    ("work", "milestone_id"): {"milestone_fix_applied", "milestone_passed", "role_invoked"},
+}
+
+
+def _estimate_invocation_timings(
     events: list[dict[str, Any]],
-    index: int,
-    role: str,
+    unpaired: set[int],
     run_is_active: bool,
     task_map: dict[str, dict[str, Any]],
     now: float,
-) -> tuple[float, float | None]:
-    """Return estimated duration and the start time if the invocation is still in flight."""
-    ev = events[index]
-    t0 = float(ev["created_at"])
-    task_id = ev.get("task_id")
-    milestone_id = ev.get("milestone_id")
-    actor = str(ev.get("actor") or "")
-    purpose = _parse_json_payload(ev.get("payload_json")).get("purpose")
+) -> dict[int, tuple[float, float | None]]:
+    """Map each unpaired invocation to its estimated duration and, if still in flight, its start time.
 
-    for candidate in events[index + 1 :]:
-        kind = candidate.get("kind")
-        t1 = float(candidate["created_at"])
-        c_task = candidate.get("task_id")
-        c_ms = candidate.get("milestone_id")
-        c_actor = str(candidate.get("actor") or "")
-
-        if role == "tactical_planner":
-            if kind in ("plan_generated", "plan_registered"):
-                return max(0.0, t1 - t0), None
-            if kind == "role_invoked" and c_actor == actor:
-                return max(0.0, t1 - t0), None
+    One backward pass keeps the nearest later stop per owner. Log order decides, as the clock may move back.
+    """
+    timings: dict[int, tuple[float, float | None]] = {}
+    plan_stop: float | None = None
+    planner_stops: dict[str, float] = {}
+    stops: dict[tuple[str, str, Any], float] = {}
+    stop_kinds = {"plan_generated", "plan_registered"}.union(*_INVOCATION_STOPS.values())
+    for index in range(len(events) - 1, min(unpaired, default=len(events)) - 1, -1):
+        event = events[index]
+        kind = event.get("kind")
+        if index not in unpaired and kind not in stop_kinds:
             continue
+        at = float(event["created_at"])
+        task_id, milestone_id = event.get("task_id"), event.get("milestone_id")
+        actor = str(event.get("actor") or "")
 
-        if task_id:
-            if c_task != task_id:
-                continue
-            if purpose in _REVIEW_PURPOSES or not purpose and role == "micro_orchestrator":
-                if kind in ("task_review_passed", "task_review_rejected", "task_escalated", "task_passed",
-                            "review_invalid", "review_unavailable", "review_issues_updated"):
-                    return max(0.0, t1 - t0), None
-            elif kind in (
-                "task_exec_error",
-                "mechanical_gate_caught",
-                "task_escalated",
-                "task_passed",
-                "quota_rate_limited",
-                "role_fallback",
-                "role_invoked",
-            ):
-                return max(0.0, t1 - t0), None
-            continue
+        # Look up the stop first: an invocation must not end itself.
+        if index in unpaired:
+            role = _parse_role_event_meta(event)[0]
+            stop = None
+            if role == "tactical_planner":
+                stop = planner_stops.get(actor, plan_stop)
+            elif task_id:
+                purpose = _parse_json_payload(event.get("payload_json")).get("purpose")
+                is_review = purpose in _REVIEW_PURPOSES or not purpose and role == "micro_orchestrator"
+                stop = stops.get(("review" if is_review else "work", "task_id", task_id))
+            elif milestone_id:
+                stop = stops.get(("review" if role == "milestone_reviewer" else "work", "milestone_id", milestone_id))
+            task = task_map.get(task_id) if task_id else None
+            if stop is not None:
+                timings[index] = max(0.0, stop - at), None
+            elif not run_is_active or task and task.get("status") not in _ACTIVE_TASK_STATUSES:
+                timings[index] = 0.0, None
+            else:
+                timings[index] = max(0.0, now - at), at
 
-        if milestone_id and c_ms == milestone_id:
-            if role == "milestone_reviewer" and kind in ("milestone_passed", "milestone_rejected"):
-                return max(0.0, t1 - t0), None
-            if role != "milestone_reviewer" and kind in ("milestone_fix_applied", "milestone_passed", "role_invoked"):
-                return max(0.0, t1 - t0), None
-
-    if run_is_active:
-        if task_id:
-            task = task_map.get(task_id)
-            if task and task.get("status") not in _ACTIVE_TASK_STATUSES:
-                return 0.0, None
-        return max(0.0, now - t0), t0
-    return 0.0, None
+        if kind in ("plan_generated", "plan_registered"):
+            plan_stop = at
+            planner_stops.clear()
+        elif kind == "role_invoked":
+            planner_stops[actor] = at
+        for (work, owner), kinds in _INVOCATION_STOPS.items():
+            if kind in kinds:
+                stops[work, owner, event.get(owner)] = at
+    return timings
 
 
 def _last_run_activity(run: dict[str, Any], events: list[dict[str, Any]]) -> float:
@@ -987,6 +990,9 @@ def compute_run_telemetry(
         else:
             unpaired_completed.add(idx)
 
+    unpaired_invocations = {idx for queue in pending_invocations.values() for idx in queue}
+    estimates = _estimate_invocation_timings(events, unpaired_invocations, run_is_active, task_map, now)
+
     billing: _BillingTelemetry = {
         "total_prompt_tokens": 0,
         "total_completion_tokens": 0,
@@ -1012,7 +1018,7 @@ def compute_run_telemetry(
             matched = matched_completions.get(idx)
             if matched is None:
                 payload = {}
-                duration, active_start = _estimate_invocation_timing(events, idx, role, run_is_active, task_map, now)
+                duration, active_start = estimates[idx]
                 estimated = True
             else:
                 payload = _parse_json_payload(matched.get("payload_json"))
@@ -1259,17 +1265,15 @@ def derive_inbox(
     policies_by_run = batch["policies_by_run"]
     items: list[dict[str, Any]] = []
     for run in batch["runs"]:
-        if run.get("archived_at") is not None:
-            continue
-        if str(run.get("status") or "").upper() in {"SUPERSEDED", "COMPLETED", "PENDING"}:
-            continue
         run_id = str(run["id"])
-        milestones = milestones_by_run.get(run_id, [])
-        tasks = tasks_by_run.get(run_id, [])
-        events = events_by_run.get(run_id, [])
+        if run_id not in milestones_by_run:
+            continue
+        run_status = str(run.get("status") or "PENDING")
+        milestones = milestones_by_run[run_id]
+        tasks = tasks_by_run[run_id]
+        events = events_by_run[run_id]
         if events_out is not None:
             events_out[run_id] = events
-        run_status = str(run.get("status") or "PENDING")
         task_map = {str(task["id"]): task for task in tasks}
         attention = _compute_run_attention(run, run_status, milestones, task_map, events, now_ts)
         if not attention:
@@ -1501,12 +1505,16 @@ def derive_briefing(
 
     ws_event_id = workspace_position["event_id"]
     cursor_runs = cursor.get("runs")
-    raw_runs_map = cursor_runs if isinstance(cursor_runs, dict) else {}
+    run_positions = {
+        rid: pos for rid, raw in (cursor_runs.items() if isinstance(cursor_runs, dict) else ())
+        if (pos := _briefing_position(raw)) is not None and pos["event_id"] > ws_event_id
+    }
 
     prefetched_events = dict(events_by_run) if events_by_run is not None else {}
     batch = store.get_briefing_batch_data(
         limit=limit,
         after_event_id=ws_event_id,
+        run_event_ids={rid: pos["event_id"] for rid, pos in run_positions.items()},
         include_inbox=inbox is None,
         skip_full_event_run_ids=tuple(prefetched_events.keys()) if inbox is not None else (),
     )
@@ -1535,11 +1543,7 @@ def derive_briefing(
         if run.get("archived_at") is not None:
             continue
         run_id = str(run["id"])
-        run_position = _briefing_position(raw_runs_map.get(run_id))
-        since = workspace_position
-        if run_position is not None and run_position["event_id"] > ws_event_id:
-            since = run_position
-
+        since = run_positions.get(run_id, workspace_position)
         events = [event for event in after_events_by_run.get(run_id, []) if int(event["id"]) > since["event_id"]]
         if not events:
             continue

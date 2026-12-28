@@ -120,15 +120,9 @@ describe('ProviderTools login verification badge', () => {
   });
 
   test('renders optional check latest models button without adding a status region', () => {
-    const html = renderToStaticMarkup(createElement(ProviderTools, {
-      locale: 'en', showDrivers: true, readyCount: 1, total: 1, isBusy: false, scanning: false,
-      onScan: () => {}, onSyncModels: () => {}, syncingModels: false, onCollapse: () => {},
-      providersOnly: true, driverFilter: 'all', setDriverFilter: () => {}, envKeys: [], present: null,
-      children: createElement(GuidedDriverRow, {
-        locale: 'en', driver: driver('codex', 'Codex'), entry: entry('codex', 'ready', true),
-        busy: false, login: null, onInstall: () => {}, onLogin: () => {},
-      }),
-    }));
+    const html = render('en', [
+      { driver: driver('codex', 'Codex'), entry: entry('codex', 'ready', true) },
+    ], { onSyncModels: () => {}, syncingModels: false });
     expect(html).toContain(MESSAGES.en.guided.setup.syncModels);
     expect(html).not.toContain('role="status"');
   });

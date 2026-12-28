@@ -9163,6 +9163,83 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 前端全量（`e3252060`，后续提交仅改 Python）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,499/4,499 passed**、`vite build` 9.29s 0 警告。
   - Python 双平台独立全量（`49cf68a6`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows，**5,354 passed / 0 failed / 7 skipped**，回执 `49cf68a6936e-bef73d7e3145`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +12、无超 1,500 行新文件）。
+## 20261226-190607-studio-ux-01
+
+- 2026-12-26 19:06 PST。在独立工作树 `VibeBaton-wt-ux-1226`、分支 `ux/studio-1226` 从 `44ada61a` 开始。用户授权直接探索并持续实施体验和流畅度优化，保留原有能力。主工作区与其他运行独立。
+- 本轮先处理签收变更浏览、批注定位和稀疏分组。范围及验证见 [RFC](docs/RFC_STUDIO_UX_01.md)。本地证据目录 `D:\Projects\VibeBaton-ux-evidence-1226` 的 `base-diff.json` 是合成样本、Chrome 无头浏览器、生产模式 React 的隔离组件实测。2,000 文件加 20,000 行样本开合另一文件中位 170.2 ms，10,000 文件与 10,000 任务一对一分组中位 1,589.4 ms。前者包含布局，后者只计函数。
+- 状态为进行中。已核对启动配置、独立分支、经验库、计划图与 RFC，接下来执行自举、验收门禁和浏览器复测。保留最初基线与本地提交，未合入、推送或重启。
+
+### 20261226-193821-studio-ux-nav
+
+- 2026-12-26 19:38 PST。自举 `run-20261226-190635-815e6a167f454093bfc9724aa656b13f` 由 `136076a7` 生成 `9ac9820e`，候选 `e40fb193` 与结果树一致。宿主用 `ux/studio-combined-1226` 整理本轮各项交付，保持 main、其他会话和全局配置不变。
+- 新增签收变更按路径定位、批注跳行，任务分组按关联索引，保持其他文件表格不重绘。运行、基线和结果变更会重置搜索。涉及 SignoffDiffViewer、GuidedSignOffPanel、signoffAnnotations、SignOffFileActions、文案、样式和回归。最初里程碑评审客户端两次无法读取清单（Windows 沙箱服务不可用），在原候选上改用独立 Sonnet 5.6 重新评审通过。未豁免、未执行用户签收或合入主分支。
+- 六项门禁通过。位置表、类型检查、257 个前端文件 4,490 项、生产构建、生产净减 3 行且含测试持平。WSL2 353 模块和 Windows 20 模块合计运行 5,306 项，跳过 7 项，报告目录 `e40fb193694d-e2c1c5130414405ea094825716ed3d8f`，报告 SHA256 已与回执核对。前端测试存在现有模拟环境的 animateMotion 大小写提示。
+- 同一 Chrome 隔离组件基线与结果见证据目录 `base-diff.json`、`nav1-diff.json`。10,000 个文件一一对应 10,000 个任务，纯分组中位从 1,589.4 ms 到 4.4 ms。已展开 20,000 行时切换其他文件从 170.2 ms 到 18.9 ms。新版本首次打开整个大文件仍需 1,359.9 ms，后续继续处理。
+- 同一提交内容的生产构建、临时工作区与 Chrome 实点见 `nav1-studio-nav.json`。46 文件下验证中英深浅、回车和输入法、特殊路径、40 个命中列 20 项、二进制、延迟读取 1,600 行、任务重复归属、点击批注回到第 310 行、折叠和刷新后恢复未保存文本。375px 实际使用独立移动工作台，已在该页面检查验收信息。关闭临时页有未读完请求导致 Windows 10053，浏览器无脚本错误。自举处于 READY_FOR_FINAL_GATE，已自测，待用户验收。回退可从 `136076a7` 对照该阶段单独提交。
+
+## 20261226-194048-studio-ux-live
+
+- 2026-12-26 19:40 PST。用户授权的持续体验改进。以 `136076a7` 为共同起点，独立工作树及各轮候选规范均与主工作区隔离。
+- `ux/studio-live-1226`，RFC 02 `7f854780`，自举 `run-20261226-191257-82bde49e724a4bc7b17784f3fc36bf1d`。两次执行器受 Windows 沙箱服务故障阻塞。宿主在引擎接手树提交 `58ff11bd`、`ca39812f` 和 `260f3f82`，经项目本地交还和续跑流程验证，初次无桌面会话 HTTP 请求被拒绝且未修改状态。交接改为索引并复用回执，实时事件仅在同一运行且逐字段相等时共享。过期快照、窗口和所有权规则保留。
+- 39 个事件的读取探针从 8,170 次失败至满足 585 上限，WSL2 单例通过。对旧版生成 3,000 组合成历史逐项对比通过。400 任务 HTTP 中位 708.47 ms 至约 64 ms，响应均为 1,356,475 字节。时间线复用用例先失败后通过，旧时间格式化测试要求重复计算 1 次，已收紧为 0 次并验证切换语言。Chrome 同一 200 行窗口追加事件从 15.3 ms 至 2.4 ms，仅改任务从 14.1 ms 至 0.7 ms。双语实测保留翻看位置、展开状态、未读数和键盘返回最新项。证据见 `handoff-equivalence.log`、`base-handoffs.json`、`next-handoffs.json`、`timeline-*.log`、`base-dock.json`、`live2-dock.json` 和 `live2-45-studio-live.json`。状态为自举复核中。
+- `ux/studio-nav-1226`，RFC 03 `1454b7c8`，自举 `run-20261226-193028-42a9e2e115cb415fbe9b7e535756d718`。按当前工作区的施工和验收快照接入任务搜索。原版 Ctrl+K 搜索 T00042 无命中。独立里程碑评审指定本机可用的 Sonnet 5.6，避免已知运行故障。
+- `ux/studio-updates-1226`，RFC 04 `303e615b`，自举 `run-20261226-194047-5ba866ea4b2f413dab0a7d03f6a7fb9a`。生产构建下对 80 任务的已截断窗口追加 3 条纯进度，旧版重复读取 3 次完整历史和 3 次交接，前者由失败恢复摘要触发。证据见 `live2-80-profile.json`。两项均在施工，待门禁、交互和集成复测。各期可从上述独立分支起点回退，未改用户现场或推送。
+
+## 20261226-195536-studio-ux-review
+
+- 2026-12-26 19:55 PST。对照 02 与 03 的独立评审、结果树和里程碑回执后，分别以 `1a6fb525`、`2f4f6a4e` 整合到本地 `ux/studio-combined-1226`。两次运行均停在 READY_FOR_FINAL_GATE，保持用户签收权，主工作区与用户的服务不变。
+- 02 候选 `260f3f82`，结果 `1cd6185d`。门禁通过，前端 4,480 项，Python 5,307 项（跳过 7 项），生产 -53 行、含测试 -1 行。报告 `260f3f82543d-380bebb41cd6449fbaf732228ba1e4f0`。整合后用同组数据复测 20 至 1,250 个任务，五档交接结果 SHA256 逐档与旧版一致。最大档 8,752 个事件生成 3,750 条交接，由约 5,559 ms 至独立版 55.7 ms、整合复测 79.5 ms。400 个任务 HTTP 复测 66.54 ms，见 `combined2-handoffs.json`。
+- 03 候选 `5786272a`，结果 `9301e62c`。门禁通过，前端 4,506 项，Python 5,306 项（跳过 7 项），生产持平、含测试 -7 行。报告 `5786272aed28-b7c2d3886c694f56a8ae769ef073dec2`。两轮均核对位置表、类型、构建和体量，以及 WSL2 353 模块、Windows 20 模块的报告哈希。Chrome 实点两种语言、施工与验收的 Ctrl+K、标题和任务 ID、鼠标及键盘选择、输入法、退出和工作区隔离，见 `jump3-palette-results.json`。选择后详情正常，远端节点没有随之进入视野，深链接也能复现，手动定位有效。
+- 05 在独立树 `ux/studio-canvas-1226` 从 `d49a32b5` 发车，`run-20261226-194641-124056ead35547d5aca3840d1eefe07a`。核验真实 React Flow 尺寸、远端定位及平移保持，并优化交接连线匹配。旧版 400 条边读取 80,200 次记录编号，见 `base-edges.json`、`baseline-camera-link62.json`、`jump3-camera-search62.json`。
+- 06 在独立树 `ux/studio-diff-1226` 从 `67f24c88` 发车，`run-20261226-195036-9b6e244fd81e46d484844bdf618e8daa`。检查两万行变更首屏、读完、跨块批注与长行滚动。隔离原型发现直接限制布局会裁掉屏外长行，已把完整行保留列为验收条件。04 至 06 均在进行。02 与 03 已自测，待用户验收。要单独回退时可对照原合并父提交和各自结果树。
+
+## 20261226-200659-studio-ux-canvas
+
+- 2026-12-26 20:06 PST。本地 `ux/studio-combined-1226` 合入 05 的实际结果树 `e9990ddd`，合并提交 `31a0810a`。等同评审候选 `7dbd25e4` 和 Chrome 试验构建 `e391d2ea`。自举处于 READY_FOR_FINAL_GATE。位置表、类型、4,481 项前端、构建、预算（生产和合计各 -1）、双平台 5,306 项（跳过 7 项）通过。报告 `7dbd25e42c5b-a79376d45b7e4360bd0ced8a8a88f417` 与回执 SHA256 一致。
+- 05 为只读画布保留 React Flow 真实尺寸，仍按原规则定位等待、失败、活动节点；连线索引保留首条编号和严格 true 语义。Chrome 62 个任务，深链接、列表和 Ctrl+K 均将远端 T00042 移至可见范围。手动平移后推送进度，位移保持不变。点击定位回当前任务，显式减弱动效也验证。最初夹具同时写了末任务通过事件和运行中状态，画布依据通过事件定位到评审，已另建活动任务夹具复测。证据 `canvas5-camera-link62.json`、`canvas5-camera-list62.json`、`bundle5-camera-search62.json`。400 条边读取编号 80,200 → 400 次，1 万条边匹配 582.9 → 8.2 ms，见 `canvas5-edges.json`。本项已自测待用户验收，可根据本期合并提交回退。
+- 04 首次里程碑前端失败 26 项，含 App 首项懒加载超时及其后续错误、EvidenceMatrix 对旧调用形式的断言。引擎正在复审修复。Chrome 80 个任务上逐条推送三次进度，额外完整历史和交接从各 3 次减至 0。混合角色、门禁回执、任务变更、单次写入 205 条记录时均重取交接。分开写入会在多次推送间保留窗口，已另用原子批量写入验证缺口。详见 `updates4-80-updates.json`、`live2-80-updates.json`。
+- 06 试验构建含两万行与单个超长行的样本，Chrome 显示首批约 45 ms，全量到齐约 965 ms。已试查找、复制、窄屏和批注。原生查找触发额外排版，预热分块耗时长，关闭优化会使首开产生数十个长任务，暂不采用。见 `pl6-heavy.json`、`pl6-native-find.json`，待验证正式候选。
+- 07 基线和分支 `e9990ddd`、`ux/studio-relay-1226`，规范 `2d418fbf`，自举 `run-20261226-200446-ab1f8f57cb144a749824af07fe99b186`。300 个任务推进纯进度时，同内容重绘中位 34.3 ms，检查传给 React Flow 的最终元素复用与选择、测量、状态和等候标记的更新。见 `canvas5-relay.json` 和 `live2-300-studio-live.json`。04、06、07 在进行中。
+
+## 20261226-202158-studio-ux-updates
+
+- 2026-12-26 20:21 PST。04 施工按需请求的结果 `e6f7965a` 与评审候选 `cba993bf` 同树。通过位置表、类型检查、257 个文件 4,480 项前端、生产构建、预算（生产 -1、含测试 -9）、双平台 5,306 项（跳过 7 项），已核对报告 `cba993bf7968-6d09890e4a644f228a9f279fb481a9ef` 哈希。自举停在 READY_FOR_FINAL_GATE。
+- 宿主逐项核对任务 `a034437e` 的原范围和引擎修复。修复比任务多了两份测试文件。保留 EvidenceMatrix 对新调用方式的检查及 GuidedWorkbench 实际调用的客户端、运行号验证。App.test 的设置页预加载与这次行为无关，合并到本地 `f6739158` 时排除其 3 行，保持原先懒加载。整合分支 App、EvidenceMatrix、GuidedWorkbench 共 245 项通过，详见 `combined4-app.log`。原里程碑回执仅对应候选，最终分支另测。04 已自测，待用户验收，回退参考 `52f5dd62`。
+- 06 初次评审要求修复全角和制表符的宽度，以及逆向跨段选择时取消后的焦点。用 Chrome 复现中部中文行预留 7,174 px、实际 12,147 px，以及先选 5200 后 Shift 选 3300 再重开时取消的焦点丢失。`5cc762cf` 实测中文、制表符、截断行三类离屏前后宽度稳定，焦点回到 3300。两万行校验覆盖整段复制、长行、批注、草稿和两种主题。调整浏览器脚本使用复用组件的 role=radio 仍核对四向键和两种视图。临时项目清理曾有 WinError 32，已等待请求线程退出后再清理并检查子进程退出码。见 `diff62-extremes.json`、`diff62-heavy.json`、`diff62-studio-nav.json`。04 与 06 的正式整合另测。
+- 07 早期候选 `6fc6164a` 在 300 个任务下推进纯进度渲染中位 5.7 ms。另测发现空交接编号会误亮无映射的面板边，旧版未出现。保留 `edgeguard5-edges.json`、`edgeguard7-edges.json` 对比，本项须修复后整合。
+- 08 在 `ux/studio-events-1226` 从 `5eabb8e4` 发车，`run-20261226-201133-5c5ce3076c0346f692b4103b36c8e548`。时间线 200 条在中文常规高度约 39 屏，增加当前列表双向查找。09 在 `ux/studio-snapshot-1226` 从 `87803c64` 发车，`run-20261226-202149-b41d71c12cac45d082a724b087b6d06e`。30,006 条合成事件的默认 GET 和总览两次各 13,697,987 字节。保留默认与完整历史读取，验证只按需减小展示传输。见 `bundle5-zh-find-before.json`、`before9-snapshot.json`。06 至 09 在进行中，未改主工作区或发布。
+
+## 20261226-204005-studio-ux-review
+
+- 2026-12-26 20:40 PST，宿主在 `ux/studio-combined-1226` 本地合入 06 的结果 `760429f3`，与复审候选 `68cd4ac8` 同树，合并提交 `4b2979bf`。复审已还原无关的三处证据面板文案，改为复用变更原因徽标的测试准备。位置表、类型、257 文件 4,499 项前端、构建、预算（生产 -67、总量 0）和双平台 5,306 项（跳过 7 项）通过，已核对 `68cd4ac85fc2-9d2d091d7c1147ccbc61c208c5c375d5` 报告哈希。自举处于 READY_FOR_FINAL_GATE，本地已自测待用户验收，回退参考 `db5e5f91`。
+- Chrome 生产构建、临时 Git 项目，打开 20,000 行的延迟文件。3 轮首次显示中位 2,114 → 294 ms，全部到齐 2,147 → 1,529 ms。修复宽度和反向焦点的构建三轮加载均无 50 ms 以上长任务。中文浅色与英文深色都能在加载中输入、恢复草稿、到达第 19,998 行批注、折叠取消。见 `nav1-20000-speed.json`、`diff62-20000-speed.json`、`diff62-20000-large.json`。复审后仅改无关区文案还原和测试辅助，最终合并构建另验。10 从该结果出发准备文件内定位，独立规范 `68e10a59`。
+- 07 复审发现异步加载厂商显示名后仍复用旧名，停在 WAITING_HUMAN，未批准扩大至三个额外文件。Chrome 对同一自定义渠道注册前后及下一次快照重绘检查，`canvas5-provider.json` 正常，`relay72-provider.json` 仍为旧名，选错类型也会高亮。另有 `relay72-edges.json` 空 id 错误显示。07 候选不合入。11 在独立 `ux/studio-relay-live-1226` 从 07 的原始规范与干净代码重新自举，仅限原六个文件，规范 `69da5c77`，`run-20261226-203848-924c436d2b1443d99d57753097365994`。
+- 08 中英文查找命中、回车前后跳转、组合输入、原文展开、下一个新事件保持位置等通过。底栏缩到 120 px 时，中文原文顶部位于列表第 44 px，列表仅 38 px 高。有待修正。另有接近底部查找后手动回到底部不恢复跟随，正在自举修复。详见 `events8-zh-find.json`、`events8-en-find.json`、`events82-dock-sizes.json`。
+- 09 浏览器三万条历史的两次运行读取约 27.4 MB → 96.7 KB，保留早期未补范围和计划体检失败。连续开页后耗时反升，跟踪出 3 次进入有 13 次简报读取，另有交接、模型面板取全量。见 `early9-snapshot.json`、`snapshot91-history.json`、`snap-trace1-trace.jsonl`。首次前端全量有 5 项 landingRender 使用旧的精确查询地址，正在处理。13 在 `ux/studio-timings-1226` 从规范 `3c5d40d5` 发车，`run-20261226-203350-482d2dd92b464807872bc587001c1a76`，检查人工计数跳过自动载荷与调用估时的后缀扫描。基线 `perf0-profile.json`。用户要求加速，三名子代理分头核对简报、历史查询、助手消息重放，与宿主分开验证。未改主工作区、真实运行、设置或发布。
+
+## 20261226-210130-studio-ux-snapshots
+
+- 2026-12-26 21:01 PST，按持续优化授权在独立工作树自举。09 本地合入 `972e75e8`，结果 `5fad4430` 与候选 `bf77ce40` 同树。默认完整 GET 不变，工作台只传最近 200 条和完整统计，总览只取四类必要事件。四个深链接测试桩适配新增的精确查询参数，保留项目身份检查。前端 4,523 项、Python 5,308 项（跳过 7 项）、类型、构建、位置和体量（生产 0、合计 -3）通过。已核对报告 `bf77ce40c679-a2539504f74c493b8b9f24b8d2ff11fe`。30,006 条事件的两份响应体由 27,395,974 降到 96,747 字节。三次真实 Chrome 打开耗时波动较大，尚不能得出首屏提速结论，转查收件箱与模型面板取数。
+- 13，规范 `3c5d40d5`，`run-20261226-203350-482d2dd92b464807872bc587001c1a76`。本地合入 `c870f115`，结果 `a4179b16` 与候选 `c7c8eca0` 同树。自动事件先按角色过滤，计时估算从后向前合并查找。前端 4,521 项、Python 5,310 项（跳过 7 项）、类型、构建、位置和体量（均 0）通过，报告 `c7c8eca0cd53-78153396cde54653aa80428ece55f2a9`。3,000 组历史计时摘要一致，1,200 个缺回执样本约 2,412 → 50 ms。对照位于相邻证据目录 `VibeBaton-ux-evidence-1226` 的 `base13-timing-replay.json`、`candidate13-timing-replay.json`。09 与 13 均为 READY_FOR_FINAL_GATE，已自测，待用户验收。回退参考各本地合并的第一父提交。
+- 08 门禁曾在 `landingRender.test.ts` 首例超时后连带失败，未放宽时限。原样单例复测通过。宿主接手 `633e32bf` 后复现最小高度下长原文定位偏移，单例 `handoff8-min-red.log` 中期望 scrollTop 343、实得 300。定位改用实际文本位置。进一步用中英、深浅和三种宽度复现回底按钮遮挡、大小写转换后偏移，见 `dock-compact-red84.json`，修复待复验。
+- 10 `run-20261226-204115-e82d46606d5c484f9f23288d2c39e4ce` 从 `68e10a59` 开始，首次里程碑前端测试中应用及大文件用例超时，保留原验收标准排查。14 `run-20261226-204620-305660e873654ab199249313142a933d` 从 `97fed769` 核对收件箱、交接和模型面板取数。15 `run-20261226-205257-340b79676fd04706867d0923697f0320` 从 `eca61de1` 优化旧对话回放和长蓝图编辑。11、14、15 仍在自举，未修改真实设置、发布或签收终审。
+
+## 20261226-213152-studio-ux-interactions
+
+- 2026-12-26 21:31 PST，按持续优化授权在 ux/studio-combined-1226 本地整合。以下五轮自举到 READY_FOR_FINAL_GATE，已复核 6 项里程碑回执与独立报告哈希。每次 Python 均为 WSL2 353 模块和 Windows 20 模块，跳过 7。证据保存在相邻的 VibeBaton-ux-evidence-1226 下。未代签、未推送，回退参考各合并的第一父提交。
+- 08 宿主修复 4dbce13d 后交还引擎复核，结果 e68f281e，合并 8f6adea3。前端 4525，Python 5307。handoff8-min-final.log、dock-compact-rerun85.json 和 dock-compact-edge85.json 跑过 12+36 个中英、深浅、窄宽、高度组合，修复了回底遮挡与 İ 小写后偏移。Chrome 另测 120px 最小高度、原文展开定位、输入法与未读。初版脚本把未读当下一项，改为按具体控件重测。
+- 14 候选 b534f39c，结果 d67004fc，合并 91ec019a。前端 4530，Python 5310。history-kinds-combined14a.json 对照 1500 组混合历史及 15 组损坏行，响应摘要相同，交接与节点模型读取行数分别由 30019 降至 15、60038 降至 4。inbox-compare-combined14a.json 的简报与收件箱 135 组一致，普通历史解码 30001 降至 0。
+- 11 候选 07d7efa4，结果 c09a99a1，合并 3d75589b。前端 4489，Python 5306。沿用 07 文档，未采用其被否决实现。relay11-provider.json 检查模型显示名和类别变化后的选中态。relay11-edges.json 一万边 582.9 → 13.2 ms，relay11-relay.json 三百任务纯进度 34.3 → 9.1 ms。
+- 10 候选 7d7cd4b2，结果 40fae61a。前端 4503，Python 5306。合并 f695b5d1 保留生产改动，剔除维修阶段追加的 App 设置预载和大文件测试超时调整，使用 9654f2a6 的原测试，combined-10-original-tests.log 三模块 150 项通过。studio-code-find-edge10.json 在两万行排版中回车到末行标记 8.4–9.2 ms。375px 桌面窄容器中的两例末行尾部匹配文字横向被裁，批注按钮也需横滚，继续修复。独立移动页能完整展开及收起，尚无同等查找框。
+- 15 候选 e7bcd156，结果 a4ee3f05，合并 1d412433。前端 4536，Python 5307。生产 React 配合测试 DOM，assistant-perf-{baseline,candidate15}.json 中百条历史关闭动画时首挂 340.92 → 21.15 ms，堆增量 26.73 → 1.66 MB，512 组帧输出与正文一致，重开不重复播放。blueprint-input-{baseline,candidate15}.json 的 90 次编辑中约 106670 字节文档同步提交中位数 28.55 → 0.83 ms，预览延后至 52.71 ms，保存约 412 ms。文本、预览、落盘请求与校验摘要一致。计时不含真实浏览器布局或网络。整合相对 44ada61a 生产 -168，含测试 -32。
+
+## 20261226-213539-studio-ux-open
+
+- 2026-12-26 21:35 PST。按用户持续优化与修复打开项目卡顿的指示，在 ux/studio-ready-1226 集成。29ae604e 保留主线 4875b044 的离线降级与 09 客户端隔离，针对 ContextDrawer、landingRender 与 runStore 共 113 项、类型检查通过。a56bd9e3 合入 4c9ed4eb，冲突处保留 d7480249 按调用和旧事件配对的评审显示逻辑，只新增 derive_inbox 跳过普通执行历史。相对 4875b044 生产 -158，含测试 -18。ready14-merge.log 中 WSL2 定向 7 模块 103 项通过，history-kinds-ready14b.json、inbox-compare-ready14b.json 与旧结果一致。
+- 18 用户原 Edge 标签页在 D:\Projects\VibeBaton-wt-ux-ready-1226 顶部已就绪，正文一直检查，前后间隔超过十分钟。setup-flow-original.json 在临时项目和真实 API 复现。独立 PUT 相同路径推进版本 2 → 3，下一次保存蓝图带 2 触发 409。自举 run-20261226-211428-d8323cc35e25437a80f22666148b3c67 从 c78fd931 开始。候选 65ee4478 与临时测试提交 0f965f3f 同树。统一同源保存队列，跳过同值写入，真实冲突保留并显示重读。setup-verify-pre18-br.json 隔离 Chrome 通过 10 组，含初次使用、切换、草稿、真冲突、慢请求和临时失败后手动关闭抽屉重试。前端 4508，Python 双平台 5361 跳过 7，报告 65ee44782929-d0d4853591f443b7b96c4114ee941f25 校验一致，工作流独立评审进行中。
+- 21:25 PST 为恢复用户正在使用的 7860，从实际启动根 D:\Projects\VibeBaton 的忽略目录 web/dist 临时加载经过验证的 18 前端。只增加 24 个带哈希文件并原子切换 index，所有旧资源保留，本机 HTTP 逐项核对。备份和清单位于 D:\Projects\VibeBaton-ux-evidence-1226\local-setup-0f965f3f 下的 index.html.original、deployment.json。回退前比对入口与清单，若仍是该版本可原子恢复原入口。没有改主线跟踪文件、构建校验记录、配置或重启服务，原主线重建可能覆盖这次临时加载。确认原页无输入和进行中操作后，只刷新该标签。21:28 已看到目标需求及 RFC 编辑区，项目路径相符，revision=3、active_stage=blueprint，无草稿、无启动。未替用户编辑、发车或验收。
+- 16 结果 a38c787d 的候选 8cdc0c98 经 4554 前端和 5366 双平台 Python 测试（跳过 7）。fresh16-briefing-refresh.log 复核内容相同或仅计时变化不再重读简报。fresh16-overview-refresh.log 提示独立边界未通过，查询期间本地窗口滚动后离线仍计 2 个旧延期，当前窗口应为 0。暂不单独集成该结果。18 在 PUT 临时失败时自动工具抽屉遮挡重试，按 Esc 后重试会多写一次相同内容。另在工具检查上观察到同键 4 次探测，非默认角色时推荐会造成会话自冲突。均继续处理。
+- 20 自举 run-20261226-213129-7847b18b8c3a447e96271685b414828b 从 98436252 修复工具并发扫描。21 自举 run-20261226-213518-7629fd84e186482b94786f7907ae7107 从 1280fed3 修复推荐来源写入、恢复修订与真正并发的冲突。鉴于 agy_sub 在 18 冷却并回落，后续本轮单次工作流直接取其已配置的 Claude 评审备选，保留独立里程碑评审与所有门禁。无主线提交、发布或代签。
 
 
 ## 20261226-214800-opt-wave48-studio-hotpath-perf-vitest-overlap
@@ -9180,6 +9257,15 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`6d50c57f`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（358 模块，354 WSL2 + 22 Windows 单批，**5,357 passed / 0 failed / 7 skipped**，回执 `6d50c57fef78-7324e04da6bf`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +19、`engine.py` +0、`test_stdlib_only` 通过）。
 
+## 20261226-220501-studio-ux-sync
+
+- 2026-12-26 22:05 PST。按用户持续提升体验与流畅度、优先解决新项目卡在检查页的要求，在独立分支 ux/studio-ready-1226 整合，不改变主工作区、工作流签收或全局模型配置。下列独立复测资料保存在 D:\Projects\VibeBaton-ux-evidence-1226，工作流记录在各阶段独立 .baton。上条日志曾写 18 评审中，现已通过。18 合并 6b24f8f8，候选 65ee4478、结果 1fb09b76。保留工作台原测试和真正写冲突的新增断言。合并首次体量多 10 行，复用安装与加载准备时漏改 onReady 引用，ready18-integration.log、ready18-types.log 留有失败记录，修正后 ready18-green.log 312 项通过、ready18-types-green.log 类型通过，当时累计净减 1 行。
+- 16 的离线回退由 23（run-20261226-213747-37a49f278ec745f296e89dee2eeaa21e，09d74216 → 10a621b1 → ad27edb6）补齐。16 与 23 分别合并 a44d699a、4bec3c27。23 的前端 4554 项，双平台 Python 5366 项通过、跳过 7，回执与参审树核对通过。fresh23-overview-refresh.log、fresh23-briefing-refresh.log 包含真实浏览器回放，查询中滚过旧事件再离线按当前窗口计 0，等值刷新和纯计时没有额外请求。
+- 主工作区 21:49 另行构建替换了 18 的临时资源，原 7860 进程随后已不在，未从其他目录代为启动。原项目进入蓝图的已存状态保留。主线此时为 9674a72b。独立工作树 ux/studio-sync48-1226 合流时解决 interventions、report 与收件箱测试冲突，保留人工候选先筛后排、主线同一事务内批读、活跃无冷却不取历史。运行阅读位置沿用原验证，同一运行已追平时不补整段历史。WSL2 定向 11 模块 189 项通过，sync48-target.log，报告 9356b8f136af-820dc673a9ea。相对 9674a72b 生产净减 198，测试净增 149，合计净减 49。合流 68b45f5c，ready 快进到同一提交。
+- SQL 复测 inbox-sql-base.json、inbox-sql-sync48a.json，3 万进度下，主线首次或已读会取 30001 行，合流后 0。零游标 60002 降到 30001，单运行已追平且工作区还有一条时 30002 降到 1。真正有未读时保留完整上下文。合流前后 412 项响应完全一致。旧 inbox-compare.py 在内存方法模拟的两个待办不再经过批量读取，在 waiting/first 失败。另用 inbox-compare-batch.py 对齐同一组模拟输入，135 组与原基线一致，真实决策表由前述 SQL 脚本另验。history-kinds-sync48old.json 包含 1500 组历史，timing-replay 3000 组计时结果一致，sync48run-snapshot.log 区分完整、近期和总览。
+- ready48-web.log 为独立启动包构建，Node 依赖与锁一致。按真实输入登记 .studio-build 并校验。launch-probe.py 首次只识别 /assets/，漏掉 ./assets/，扩充路径匹配后 launch-probe-ready48b.json 通过。临时用户目录、全新中文 Git 工作区、独立回环端口，调用实际 launch_studio 及子进程，核对启动证明、首页和 11 个资源，仅关闭自己启动的子进程。未测试真实账号、可见启动窗或业务发车。setup-verify-ready48.json 隔离 Chrome 10 组通过。folder-entry-ready48.json 三次到可编辑 466/482/444 ms，同路径浏览成功只写一次。新包入口 D:\Projects\VibeBaton-wt-ux-ready-1226\VibeBaton-Studio.bat。启动程序根由启动入口决定，打开项目路径本身不会替换前端或服务。
+- 20 结果 2569fa00f，候选 ec0d04b4，4499 项前端、5365 项双平台 Python 通过，跳过 7。setup-cache-race-cold20a.json 的 14 项通过。cli20-audit-formal20.json 另验 19 种并发和 6856 个输入，8 处无效配置或报错差异。模拟探测路径改变时见 3 组旧扫描误写暖缓存，暂缓整合直到补验。21 的 70aea2f6 候选通过 11 组页面交互和 48 项来源校验，recommend-order-early21.json 中旧请求先完成的一例会阻碍更新来源，需跟进。24（run-20261226-214524-95ee65bb5010457eafee4bf8228be549）的 1d51ef44 候选通过 11 组 Git 实测，folder-entry-early24.json 三次 300/316/309 ms。以上候选数据不代表现包。
+- 19（run-20261226-214246-b7c7630fc8fa43cc9508c4bed3e8414e）继续处理失败重试与工具抽屉重复写。25（run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6）处理可选预置的等待和手填配置保护。两期正等待订阅恢复，备用执行者报告沙箱无法启动、没有写入。21 和 24 的独立评审首选失败，备用缺少有效证据。21 仅对原候选换到已有订阅角色重新请求评审，仍遇调用失败，保留完整门禁、原候选和审查材料，未把命令退出成功当作通过。26 预检通过，未发车。后续按各期结果复验并核对整体回归。回退参考合流前 4bec3c27、18 合并前 ea2bb5d8，未改主线。已自测，待用户验收。
 
 ## 20261226-220100-opt-wave49-remote-auth-lock-pair-toctou-77s
 
@@ -9221,6 +9307,20 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`85141bd1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,381 passed / 0 failed / 7 skipped**，耗时 **78.0s**，回执 `85141bd10e8f-cc53e55d72f8`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、无超 1,500 行新文件）。
 
+## 20261226-223301-studio-entry-release
+
+- 2026-12-26 22:33 PST。用户要求持续优化并行处理，优先消除打开新项目的等待。ux/studio-ready-1226 依次合入主线 95e9007e、30f79f84 和文档 2582b077，对应 17745b82、8594283a、33144c59。保持跨窗口工作区切换、防止旧会话覆盖及 Windows 启动器与 Git 检查。未向 main 合并或推送。需要回退本轮合流可在独立工作树从 effacb42 重建。此处和下文未注明路径的观察、截图、临时实验均在 D:\Projects\VibeBaton-ux-evidence-1226。
+- sync49-front.log 前端 579 项、sync49-types.log 类型检查、sync49-py.log WSL2 定向 105 项通过。ready49-web.log 构建登记，setup-verify-ready49.json 真实 Chrome 与隔离项目 10 组通过。launch-probe-ready49.json、launch-probe-ready50.json 两次从独立版调用实际启动器，临时本机 Git 项目、独立端口和配置，启动身份、首页、11 项资源及同一构建摘要 8bfc8e53 均核对。launch-profile-ready50native.json 记录后一次静默服务启动的另一份实测，7.32 秒，到服务就绪为止，未计可见窗口。工作区中选择其他文件夹不会切换运行程序根。保留用户服务与全局设置。
+- 8594283a 为合流后的代码版本，sync50-fe.log 前端 257 文件 4589 项通过。统一独立全量入口 --standalone 见 sync50-alone.log，WSL2 与 Windows 合计 5396 项，5389 通过、7 跳过，耗时 77.249 秒。跳过为真实运行库、4 项 effort 条件及 2 项 Docker。报告 .git/vibebaton-regression/wsl-runs/8594283a26f8-61110c613534/report.json，SHA256 ef407dde6b70937992ba1d5dbc7f21e6afa4916434e74973ef567abc11ebec6f。最初本地核对误以为所有 not_executed 都为空，按工具结果区分 skipped 后核对报告与 11 个附属文件，未改回执或重跑替代。仅用于整合验证，不替代里程碑签收。位置生成检查通过。33144c59 只合并经验与日志，经验索引核对 132 条，相对 2582b077 生产 −198、测试 +149、合计 −49。
+- 19 号首次执行器中断，保留 hold19-initial.patch 仅用于临时独立检查。临时构建的 322 项定向、setup-interactions-held19.json 13 组和 setup-verify-held19.json 10 组通过。首次类型检查因取档未含 tests/fixtures 失败，补齐同版本输入后的 hold19-types-all-inputs.log 通过。净增 5 行、晚到保存可关闭手开面板，以及首次资料失败的恢复均需再核对，未并入正式版。19、25 由运行器按额度等待。21 的备用评审未产出可用结论，已在该节点选原独立评审提供方，21 与 24 待重试原评审，不变更验收要求。
+- 子代理隔离实测确认初始工作区资料失败后两种重试失效、手输路径会被迟到的响应覆盖、模型目录乱序会倒退及“检查最新模型”未发请求。wait-lab-note19、wait-lab-note31 为临时对照，合计 57 组含同名 A→B→A 和两版重复场景。scan-lineup-guided-run1.json 保留原版失败证据。31 号等独立树已备好规范。早写需求、缩小首屏读取等试验仅在临时目录推进，未代替自举、评审或用户验收。
+
+## 20261226-225155-studio-entry-races
+
+- 2026-12-26 22:51 PST。沿用用户持续优化并派子代理的授权，当前交付工作树 D:\Projects\VibeBaton-wt-ux-ready-1226 为 16ff69d0，正式代码仍是 8594283a。以下实验与对照仅在 D:\Projects\VibeBaton-ux-evidence-1226，实际浏览器与回环测试服务，临时 Git 项目、隔离配置，工具与模型均为替身。未发业务消息、未碰主工作区和全局运行设置。回退仅需停用临时副本，不向现包发布。
+- 子代理依据 8594283a 复现从已有 A 选、浏览或新建 B，A 旧面板在 B 已加载后直接写目标路径，没有版本号。若 B 会话版本 0 的回包被暂扣，B 首写 409。若 B 已推进到版本 2，初次输入 409。已有蓝图也会遇到同值路径推进。path-entry-red3.json 的 19 组有 11 组冲突。path-entry-flight1.json 让按路径与代次重挂的 B 工作台自己确认路径，19 组零冲突，各一次扫描。首次推荐与工具未就绪继续操作的旧版异常见 path-entry-red5.json、red6.json。初版 503 重试按钮被面板挡住，后续 path-entry-check6.json 共 12 组，含 7 组保存失败再点重试。保留旧宿主和独立表单能力。正式修复已登记在独立规范 32 的 aa0c8736，待施工。
+- 宿主 early-goal.mjs 将项目资料或扫描响应暂扣。初版焦点判断混淆主动点击重试与被动失焦，切换脚本也误把检查中禁用的 Enter 当成已成功选中。复测时保留检查中的禁用断言，待操作可用后明确确认。试验版还发现手填未确认目录显示可进入、进入阶段失败被面板遮挡、点进入后晚到冲突丢失本地恢复入口，分别见 early-goal-p2、dc1ext 报告。draftfinal.py 组合路径归属、检查失败可恢复、待确认路径提示与慢检查先写草稿的隔离样例。early-goal-df1.json 36 组通过，含 33 组慢检查可编辑，测到可输入中位 1161 ms，覆盖中英、640 宽、中文输入事件、草稿立即与提交冲突、明确恢复、首次同意、旧方案保护、回包暂扣、离开再返回同名项目和拒绝自动发送。df1-types.log 和 df1-build.log 通过。强制重载时临时服务器记录客户端已断开连接，页面没有脚本异常。试验版增加代码，不能按现行体量直接交付。后续要对正式自举结果复测。
+- 模型目录 33 号规范 9093a8a4、Windows 本地端口 34 号 95a24281、工具扫描单请求资料 36 号 c74bdfab 已分别登记。launch-options-ports-v50old.json 与 v50new 同机临时端口，双次空端口中位从约 809 ms 减到 0.60 ms，健康检查不采用绑定探测。scan-snapshot-t3.json 与 scan-snapshot-proof22.json 证明共用一次读取可让 32 份模拟 DSH 配置的文件状态查询由 2208 降到 32，且中途配置或注册表改变时能保持同一响应一致。没有更改跨请求缓存或时间戳识别。19 和 25 由引擎等待额度恢复，21 和 24 保持待复核。独立试验、已备规范和已整合交付三者分开记录。
 
 ## 20261226-223700-opt-wave52-nosniff-flakes-git-template-77s
 
@@ -9247,6 +9347,14 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - Python 双平台独立全量（`a7aabaf1`，本波无前端改动）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时再刷新低至 **75.0s（1 分 15 秒）**，累计较第 18 波 351.8s 提速 **276.8s / -78.7% / 4.69x**；回执 `a7aabaf17066-3e3998861be1`）。
   - 体量检查：单文件红线全部通过（`web_server.py` +0、`engine.py` +0、`engine_repair.py` +0）。
 
+## 20261226-231004-studio-entry-trace
+
+- 2026-12-26 23:10 PST。按用户的持续优化授权，在 ux/studio-ready-1226 合流 0df81682 至 820a77c1。上游对 test_inbox_briefing_api 的 7 处改动均为缩短 serve_forever 轮询，核对原文后在共用 _serving 保留一次。主工作区、运行实例、远端和最终签收均未改动。整合前 86c9d64f 可供对照。
+- 实际代码与测试。WSL2 定向 test_inbox_briefing_api、test_repair_git、test_web_server、test_studio_launcher、test_guided_session_api 共 208 通过，回执 3f02370443e4-6f17e7bbf99a。位置索引和体量通过，相对 0df81682 生产 -198 行、测试 +149 行、合计 -49 行。沿用上轮无改动的前端构建。独立全量最近一次覆盖 8594283a。
+- 证据保存在 D:/Projects/VibeBaton-ux-evidence-1226。launch-probe-ready53.json 使用临时 Git、用户目录和空闲端口启动 ready 程序，到服务就绪 5609 ms，首页和 11 个资源全部匹配，只结束本轮子进程。folder-entry-ready53a.json 用 Chrome 在就绪服务打开临时项目 572 ms 出现编辑区，5 次切换小仓库中位 500 ms。未计真实账号、真实长期仓库和用户桌面窗口启动。
+- 对照实验。folder-entry-ready53b.json、folder-entry-merge24a.json 以同一构建和 3000 模型、8 个模拟服务商各 25 ms 进行 5 次切换，编辑区中位 921→659 ms，5 次均进入一次且草稿相同。后者只归档合并树 b67d2267（820a77c1 与待审 1d51ef44），未写入 ready。单键仍触发 3004 次查找和 4576566 次匹配。37 在独立工作树准备按需读取默认值并预热工具，参见 guided-defaults-warm-reviewed.json。
+- 隔离样例。目标目录只由新会话带版本保存，按路径保存单独控制抽屉，解决重试被遮挡。path-entry-dftog-v2、df2rep、df2round 共 34 例通过。early-goal-df2full.json 等待检查时可先写目标，36 例通过，33 个慢检查样本首次可输入中位 1142 ms。recommend-lineup-stale-r2-*.json 的 21 例 89 项验证中，21 早期候选仍有 17 项偏差，仅比较开始和保存时的阵容仍有 4 项，加入实际计算阵容后为 0 项。样例未替代正式施工或评审。
+- 后续继续验证首次读取失败、强制复查失败后重扫、检查慢时的真实可操作性。19 和 25 等待引擎记录的额度恢复，21 和 24 等待按原候选重试评审。未替用户签收。
 
 ## 20261226-230900-opt-wave54-sealed-candidate-review-perf-74s
 
@@ -9270,3 +9378,185 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 契约与体量：`gen_studio_locations.py --check`、`search_lessons.py --check`（134 条）、`size_budget.py` 全部通过。
   - 前端全量（`c24d07f8`）：`tsc --noEmit` 0 错误、`vitest run` 257/257 文件 **4,504/4,504 passed**（零警告）、`vite build` 0 警告。
   - Python 双平台独立全量（`c24d07f8`）：`python -I -B -X utf8 scripts/run_wsl_regression.py --standalone` 通过（359 模块，355 WSL2 + 22 Windows，**5,382 passed / 0 failed / 7 skipped**，耗时 **75.3s**，回执 `c24d07f89740-de62d0940a3a`）。
+
+## 20261226-234135-studio-entry-waits
+
+- 2026-12-26 23:41 PST，按持续优化授权在 ux/studio-ready-1226 合入主线第 54 和 55 波至 dcb7b8bc。仅在独立工作树与 D:\Projects\VibeBaton-ux-evidence-1226 验证，不写用户活动项目或替换其服务。回退参考上一整合点 8f6da2a9。
+- WSL2 定向回归通过 296 项（sync55-py.log），位置与 134 条经验索引检查通过。相对 daddda1c 生产 −198 行、测试 +149 行，合计 −49 行。统一入口 --standalone 执行 359 模块，WSL2 355、Windows 22（有重叠），5390 项通过、7 项因环境跳过（真实数据库 1、effort 4、Docker 2）。sync55-full.log 与 dcb7b8bc3629-f74030cc1441 报告核对 11 份附件，报告 SHA256 783d4d647658ee07703e2ea7311eab2876c0daabdfa8a5dd2320b1a8f5a19429。启动器隔离启动 6153 ms，核对 11 个资源（launch-probe-ready55.json）。
+- 以下均为隔离实验，未进入 dcb7b8bc。重查时替换挂起的请求、只采纳最后一轮返回，slow-states-contract1.json 原样例通过 3 项、失败 6 项，调整后 slow-states-refresh-v1-check.json 9 项通过，前端定向通过 312 项。将重试按钮放在原状态栏避免推移输入区。第一次 22 例有一项预期和 RFC_STUDIO_WORKBENCH_P31 第 78 行不符，保留 wait-access-proof1.json 记录。可选阵容请求失败保持不覆盖、不冒出首用提示，必要会话、目录、注册表和扫描各加故障覆盖。wait-access-header1.json 共 25 项通过，可量草稿的 15 项位移 0 px，定向 347+28 项、类型、构建、early-goal-header55.json 36 项和 wait-refresh55.log 9 项通过。
+- 真实 HTTP 持有多个响应后，单次可恢复，6 条会话请求不返回时后续读取被占满，连续扫描也会阻塞。见 wait-http-loop1.json、loop6 与 loop7scan 同组记录。下一步仅替换失效的读取，保留用户输入和在途写入。另试过提前启动引导页，首次可见 930→485 ms，但总计 5329→5344 ms 且 4 种导入异常表现倒退，不采纳（first-window 系列）。为刷新目录和场景读取各准备独立自举规范 cd3ed178、c07eac82，尚未发车。当前独立评审及执行因额度等待，未跳过审查或签收。
+
+## 20261226-235536-studio-entry-recovery
+
+- 2026-12-26 23:55 PST，继续用户授权的项目打开与蓝图体验优化。ux/studio-ready-1226 的 92f8c935 保持干净，实际 web 构建无须更新。只在 D:\Projects\VibeBaton-ux-evidence-1226 下搭临时项目、浏览器和回环服务，未替换 7860 主线实例。以下样例不当作正式产品门禁。
+- 在上组样例上引入每次检查独立的 AbortSignal。第一版原 568 项中 567 项通过，发车检查多了一个参数。专测证实发车前等 4 秒也会误出普通重试入口。第二版单独处理发车检查与用户检查，仅替换过期读取，前端原 568 项、专测 2 项、类型和打包均通过（abort-v2-*.log、launch-ab-v1.log、launch-ab-v2.log）。
+- entry-safety-cancel2.json 按同一 index.html 哈希汇总 109 个浏览器场景。切换项目 19+12+3、提前写目标 36、等待与重试 25、旧检查返回时序 9、本机 HTTP 5。普通切换仅一次扫描，用户确实要求补查工具的两例还各有一次 force=true。会话、阵容、注册表、目录和扫描分别挂住 6 或 7 个响应，31 次旧读均释放，5 例均在放行旧响应前恢复，最后按重查到可编辑为 250 至 285 ms，每组仅一次成功进入蓝图。阻塞的是发送阶段，不代表所有磁盘和配置等待都可以中断。脚本 wait-aborted.py、entry-safety.py 与各自 JSON 可复核。
+- slow-lock-full-original.json 和 slow-lock-full-narrow.json 含 17 种阻滞与写保护，包括两个服务、6 个相同修订并发保存恰为 1 成 5 冲突，旧代均不能写。同一 320 ms 注入下，将路径解析移出锁表、在写锁内生成 409 快照再出锁发送，B 会话读从 331 降至 12 ms，3750591 字节真实 TCP 慢响应不再拖住五类请求。准备 RFC 44，工作树 ux/studio-session-response-1226 提交 b18f518d，已检查 seed 和 doctor。暂不增加多读锁或改变配置串行保护。34 组额外真实 Git 读分支对照均匹配候选 1d51ef44（folder-git-special-early24.json）。
+- 小窗深色键盘焦点与目录错误分别复现。Edge 150% 时路径报错原本远在首屏之外，实验版改在目录旁，纵向 390 CSS px 或长消息用最小滚动补齐，7 组正确保持焦点和输入。见 slow-view-*。助手子页分包减少首屏 27005 B，但 145 个样本未表现出可靠的输入提速，整块延后会使首次助手打开变慢，不作为优先改动（first-paint-combined.json）。下一步恢复额度等待中的自举，按回执验证。
+
+## 20261227-001700-studio-entry-git
+
+- 2026-12-27 00:17 PST。继续处理用户反馈的打开项目长等。只在独立工作树自举和本地 ux/studio-ready-1226 集成。主工作区、在用 7860、用户草稿、本机模型和加速设置保持原样。证据根目录 D:\Projects\VibeBaton-ux-evidence-1226。
+- 对前 17 份已完成流程的候选、门禁和报告重新校对，entry-gate-receipts-to55.json 共 219 项哈希。20 仅用作工具缓存回归对照。午夜模型可用后，21 和 24 仅重试原树评审，候选内容与先前 318aa9da、1d51ef44 分别相同。21 的 de3f2e22（70aea2f6）前端 4,500 项、Python 5,357 项通过另跳过 7 项，回执 70aea2f61640-23251a538a1944328306fdabcef8ff5a。更严格的陈旧响应检验仍有 17/89 不符，留待 29 与其一并验收，暂未并入。
+- 24 的 run-20261226-214524-95ee65bb5010457eafee4bf8228be549 完成独立评审。封存 ea5ec749，结果 cdf41271，前端 4,499 项、Python 5,355 项通过，另跳过 7 项，回执 ea5ec74914c6-35d7318a07fe46e7ae882c264d8dc53f。合至 46d63c0e，常见项目根、子目录及关联工作树减少读取 Git 状态的子进程，保留特殊状态的回退。相对 daddda1c，生产 −198、测试 +148、合计 −50。合入点反向参考为 34a8812c。
+- 真实临时仓库和分支覆盖 11 组与 34 组，均通过。合入后在 WSL2 定向运行 test_runtime_exclude、test_guided_api、test_assistant_workspace_switch、test_commit_identity，130 项通过。见 git-r24-receipt.log、git-special-release24.log、git-r24-selected.log。
+- 同一前端、临时 Git 仓库、旧新新旧交替，目录规模依次 tiny、tiny、wide、presets、tiny。34a8812c 和 46d63c0e 各十次，选目录到编辑器可用中位 588 → 310.5 ms，最慢 759 → 391 ms，选择请求 290.5 → 101 ms，工作区读取 167 → 61.5 ms。每次蓝图 PUT 一次、无额外写入。首次各两次中位 671 → 599 ms，仅供观察。见 folder-entry-r24{pre,after,after2,pre2}.json。隔离正常切换快照不代表在用端口或用户机器各类目录。
+- 19 与 25 在自动换路无有效产出后保留原 FAILED 交接。分别在引擎指定 milestone/e8414e-m1 与 milestone/da2bc6-m1 修复，未改门禁和评审条件。19 继续使用原有四个文件，未使用额外获准的会话钩子文件。repair19-red.log 复现阶段保存失败时设置抽屉遮挡重试，repair19-first.log 中 10 项通过，另六项定向、类型与构建通过，合计净减 3 行。25 已复现慢预置阻塞扫描，并验证候选检测移出配置锁的单例。
+- 新自举按原分工并行进行。32 run-20261227-000234-e789abb519d048a4abe372114b89d234，31 run-20261227-000417-9a06a0554981419284845765ad247591，26 run-20261227-000446-dd9a0ce16e8e47de895854b46a1d93be，29 run-20261227-001435-f8cea98056f54bca8668145f156c6583。29 以 de3f2e22 为基线（5f6e11b2）。44、46 分别在 b18f518d、acb25c26 核对种子，待执行。未替用户签收。
+- 慢加载、小屏、键盘、缩放的隔离 Edge 证据见 slow-view-report.json。自动审批拒绝清理 30 个本轮临时浏览器配置目录，保留在外置证据目录，约 209 MB。浏览器进程已结束。严禁据此清理用户浏览器资料。
+- 状态为 24 已自测，待用户验收。入口恢复、预置、阵容来源等仍在验证中。后续逐项核对完整门禁，集成后再测同一批临时仓库。
+
+## 20261227-003800-studio-entry-scans
+
+- 2026-12-27 00:38 PST，继续用户授权的入口体验和流畅度优化。本地 ux/studio-ready-1226 从 df933abb 到 26a5ccbd、8d768da5。主工作区在 daddda1c，未替换端口 7860 的主线服务。下列外置证据均在 D:\Projects\VibeBaton-ux-evidence-1226。
+- 26 的 run-20261227-000446-dd9a0ce16e8e47de895854b46a1d93be 经六道门禁和独立评审，1b4e5182 与 4b9f9287 同树。前端 4,588 项、Python 5,363 项通过另跳过 7 项，报告 1b4e5182d91d-d05928f0bf8349b295cb64d055acf53e。26a5ccbd 中仅向导读取服务商名称时用 providers=1，旧宿主返回全量仍可解析，设置和真实探测保留。合入后前端定向 248 项及 WSL2 定向 66 项、类型与构建通过，见 ready26-{select,api,ts,web}.log。
+- 在相同的 120 ms 模拟慢探测下，原角色查询多做 8 次服务商检查。setup-perf-early26.log 一次测得扫描 255.887 ms，分段和新进程交叉复测没有稳定复现。p26-open-{base,candidate,ready-check}.json 中候选 8 次冷读真实处理函数，先读角色后扫描的中位总时间 246.88 → 125.14 ms，两路实际扫描都执行 6 个版本和 3 个登录检查。目录读取慢时收益会被抵消，后续完整查询仍有相应探测成本，未计页面绘制。
+- 工具同键共享 20（2569fa00）和路径修复 30（run-20261227-002012-57ae7ff9f0cf416ead0456953e446607，4e161bc6 → aa3f45fe）作为一组核实。30 前端 4,499 项、Python 5,356 项通过另跳过 7 项；报告 4e161bc65ba0-681ae43ab04b406999f59915e5524cf6。cli20-audit-release30.json 三种扫描期间安装后再移除程序的情形均恢复真实状态，旧版的 8 处异常顺序与失效行为差异仍在。整合时保留 ready 的注册表校验、探测调用、安装和登录路径，含 Windows 缺少安装器时禁止启动的保护。
+- 比较 26a5ccbd 和整合暂存树，cli20-audit-staged30.json 在离线 6,856 项输入中无差异，19 项并发检查、3 种路径错位检查通过。5 个定向模块 WSL2 170 项通过，见 staged30-target.log。合入 8d768da5，相对主线生产 −205、测试 +156、合计 −49。setup-cache-race-integrated30.json 的 14 组通过。三页同时冷读时总探测次数从 18 个版本、9 个登录降到 6 个版本、3 个登录，外置脚本 p26-open-probe.py 的 ready30 结果与先前扫描内容指纹相同。没有执行真实安装、登录或调用供应商来模拟用户操作。
+- 19（run-20261226-214246-b7c7630fc8fa43cc9508c4bed3e8414e）交还 45123525，resume_event_id 62。工具面板在蓝图回执到来时强制关闭的附加单例先红后绿。setup-{interactions,verify}-return19v2.json 共 13+10 组通过。独立评审又指出路径回执早于蓝图写入的窗口，setup-path-receipt-after451.json 四种次序中三种过早推进，自动续修 2ad0d186 的 setup-path-receipt-guard2ad.json 4/4 通过。仍待正式门禁。
+- 25（run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6）交还 91e48686，resume_event_id 45。预置后台读取保持锁内设置快照，表单增删以编辑起点为准，保留其他入口已保存的补充。定向 13 项与锁快照单例通过，见 b6d5aab29b13-3c7e5b9a01ba。450 ms 延迟下各切换只取 1 次预置，编辑器先可用且无额外写入。try25a 缺少测试辅助文件、try25b 非 Git 散包作废，后续均用完整交接树。原预置脚本在旧工作台的 A→B→A 上切换标题先于目标编辑器，提示框有概率刚开即关，take25final 和 take25supplement 各 1 项失败。另加目标归属、阶段回执和编辑可用性前置检查，setup-presets-after-entry-take25confirmed.json 10 组通过。仍须原脚本在 19、32 整合后联测。
+- 32 的 0c658f89 预检，临时 Git 和 Chrome 19 组打开及 3 组往返通过，早期 12 组强化检查中 6 组路径保存错误被工具面板遮挡，见 path-entry-early32{round,replay,verify}.json。后续需结合 19 处理首次同意和缺工具，保留手动打开的意图。另有跨窗口旧元数据与当前会话不符会暂时锁住输入，见 entry-duo-tab-base.json。维持严格的草稿归属检查。
+- 44 run-20261227-002942-2f88041df9de47778d1bc7ad5bd4aedb，36 已从 8d768da5 重新登记和导出干净种子，fa52aa6d 启动 run-20261227-003740-2fab6de35602488a9858126b649b1044。47 已在 bd707d00 准备。26、20+30 已自测，待用户验收。其余为独立工作树验证或流程在途。回退参考为各自集成之前的本地提交，未提交到主线、未推送。
+
+## 20261227-005300-studio-entry-locks
+
+- 2026-12-27 00:53 PST。继续用户授权的项目打开与体验优化。D:\Projects\VibeBaton-wt-ux-ready-1226 的 ux/studio-ready-1226 本地合入 b30a2508，回退参照 45f3c157。主工作区、现有服务和目录选择均未改。下列外置证据位于 D:\Projects\VibeBaton-ux-evidence-1226。
+- 44 run-20261227-002942-2f88041df9de47778d1bc7ad5bd4aedb 的 c0117dc1 与 df360ab4 同树，里程碑前端 4,589 项、Python 5,392 项通过，另跳过 7 项。路径解析先于锁表访问，冲突快照仍在持锁时确定，409 在解锁后发送。合入后用 WSL2 覆盖会话、工作区与卡片 5 个模块共 128 项，报告 b30a25088760-08d42e755bec，见 entry44-target.log。相对 daddda1c 生产 −205、测试 +151、合计 −54。
+- 候选 lock-proof44.log 17 项通过。整合后旧版模拟 Git 拒绝新版合并查询，见 lock-ready44.log。独立副本 slow-lock-modern.py 仅允许新增的确切命令并保持无 Git 输入。两轮并发时部分请求未能在 320 ms 窗口内完成，保留 lock-ready44git.log、lock-ready44settled.log。低负荷按相同标准复测 lock-ready44steady3.log 17 项均通过。跨目录解析、慢冲突回复情况下会话读取分别为 347.73 → 11.91 ms 和 344.57 → 13.03 ms。真实本地 TCP 3,750,591 字节 409 未挡住读取；并发 6 写 1 成功 5 冲突，A→B→A 拒绝旧代次。结果仅适用于注入的延迟与本轮负载。
+- 32 run-20261227-000234-e789abb519d048a4abe372114b89d234 经任务路径补充，额外仅允许 GuidedWorkbench.phase31.mobile.test.tsx。aee9faf5 与 01bd539e 同树，前端 4,598 项、Python 5,389 项通过另跳过 7 项。保留服务商精简读取、安装流程和目标工作台单次补写。已合入独立验收树 D:\Projects\VibeBaton-wt-ux-check-entry-1226 的 85e5a360，类型和 346 项组合检查通过，见 check-stage32-cases.log。尚未用于 ready 启动器。
+- 31 run-20261227-000417-9a06a0554981419284845765ad247591 首次读取失败后重新获取完整检查，bb129fe5 与 ad79d42f 同树，前端 4,605 项、Python 5,368 项通过另跳过 7 项，报告 bb129fe56319-c3220263bfff42b3b7641d47299bab09。与 15 项浏览器验证的 275fa079 无树差异。仍需入口联测。
+- 隔离样例将打开工具面板推迟到路径写入结算，主动操作时取消推迟，保留中英文保存状态和直接重试。path-entry-proof32-direct2、direct3、direct4 三批共 14 项及 path-entry-proof32-manual1verify.json 的 7 项直接重试通过。脚本增加等待在途回环拦截收尾，未改产品条件和时限。另两窗口 entry-duo-live2-{base,guard,control-fail}.json 复现旧身份挂载时读到其他目录导致草稿输入暂时禁用，样例拒绝外来响应后 409 保护及手动恢复通过。均待正式施工。
+- 25 审查发现设置卸载与并发成功读取冲突，按任务范围最多补充 App.tsx 和 GuidedWorkbench.tsx，仅用于预置交接，续修中。29 的 371abe51 将 landingRender.test.ts 的时限放宽，审核拒绝，补充路径仅可完整还原，6544068d 已核对还原无差异。随后原时限下有 2 份文件共 19 项失败，门禁见事件 96，已进入人工交接。19 的 9783dd38 同样改动该时限，需要原样还原并重验。主机曾仅剩 1.26 GB 可用内存，多项无关操作同时超时。保留失败，错开后续重测，不放宽任何门槛。
+- 启动器 launch-probe-real30.json 实测隔离启动 7,276 ms 和 11 个资源；entry30-verify-provider.log 及 folder-entry-ready30standard.json 核查普通打开。46 run-20261227-004731-50c42d85d70e4ee2aebf3dd7acbfa7c0 继续助手身份核对优化。44 已自测，待用户验收。其余分支独立留存，后续核对候选和整合测试，不推送。
+
+## 20261227-013000-studio-entry-collaboration
+
+- 2026-12-27 01:30 PST。按用户要求持续改进打开项目，保留原工具检查和工作流能力。D:\Projects\VibeBaton-wt-ux-ready-1226 的 ux/studio-ready-1226 从 a0c7acfd 本地合入 1b44d082。外部证据在 D:\Projects\VibeBaton-ux-evidence-1226，主工作区、运行中的 7860 与已有项目数据未改。
+- 21 de3f2e22 与 29 run-20261227-001435-f8cea98056f54bca8668145f156c6583 一起复核。29 里程碑经正式交接，从 6544068d 保留原 landingRender 测试。coedit29-red 与 coedit29-green 记录编辑项目规模后误报冲突的 4 个样本，修正后仍保护并发草稿、当前阵容和模型来源。事件 112 后以 cb612d78 重新验收，4409d5f3 同树。前端 4,500 项、Python 5,359 项通过另跳过 7 项，WSL2 报告 cb612d783898-7755e4b3d3f44eb4bf0f992203f4e61e。没有改时限。
+- 已保留 44 的条件检查与写入互斥。合并后类型、前端 294 项、WSL2 六模块 150 项通过（pair29-ts.log、pair29-cases.log、pair29-target.log，报告 e6d7f1a7e770-60c95c445ed1）。ready29-web.log 构建通过。相对 daddda1c 生产 −206、测试 +199、合计 −7。原本只允许裸 Git 命令的隔离脚本误拒了带空格的完整 Git 路径，见 recommend-sources-staged29mix.log 与 rev-flow-integrated29.log。外置脚本只认解析后的本机 Git 及既有替身，未开放外连。
+- 推荐来源 48 项、返回顺序 8 项、21 个阵容场景的 89 项检查通过，先前 17 个不符项未再出现。见 recommend-sources-staged29git、recommend-order-staged29mix 和 recommend-lineup-staged29mixorigins。revision-flow-integrated29git.json 的 11 组浏览器与 API 检查包含粘贴、聊天、快速入口和修订恢复，异常为零。lock-ready29stable.log 的 17 组竞争样本通过，同一版本 6 写仅 1 成功，另外 5 次按预期冲突，慢冲突回复未阻塞读取。
+- open-real26-results.md 在 b30a2508 的隔离浏览器给出 116 次实际切换和 18 份并发响应。用合成程序代替外部工具，每次均检查稿件和项目归属。低负载冷读的角色和工具各延迟 120 ms 时，首次输入中位 349 → 329 ms，角色延迟 500 ms 的注册配置为 730 → 325 ms，热缓存差约 2 ms。高负载结果单列。工作树预设仍可能阻塞输入。
+- 在 D:\Projects\VibeBaton-wt-ux-check-entry-1226 整合 31 到 54113817。首轮合并漏掉 cancelCatalogRefetch，修正后类型及 374 项通过。19 run-20261226-214246-b7c7630fc8fa43cc9508c4bed3e8414e 已恢复原时限，b071f5f4 与 fa57214f 同树，前端 4,525 项、Python 5,354 项通过另跳过 7 项，报告 b071f5f4ebeb-b6b2ea442282436d8970714ba82d6a9f。合流时发现测试把 A 的阶段当作 B 的返回，改用独立服务器数据，分别检查空路径和已存路径。在 4f87419c 复用重叠的挂载和设置准备，entry90-dedup-b 中保留 335 条用例、断言和计时对照。stage19combined 类型及 391 项通过，体量合计 −8。stage19trial 浏览器覆盖路径保存和重试、首次加载失败恢复。combined31recheck 在完整重查的 9 条路径仍有 6 条复现误报或迟到更新，留给 39。
+- 25 run-20261226-215002-a74dab11edcc494987cca88f0fda2bc6 的越界声明尝试单独保存在 25-declaration-rejected-attempt.patch。正式交接 91e48686 → 408ed7e9 修复旧预设读取与新保存竞争，恢复事件 83。5b9239c2 同树，前端 4,598 项、Python 5,363 项通过另跳过 7 项，报告 408ed7e92ff1-0841642d18ee43b78e741bfa63b0bd5b。open-preset25-p25after 的 10 组读写屏障通过。57 run-20261227-010416-445719e2cfac427599f07af03de5cbf7 的 28c9aac8 与 78d13513 同树，前端 4,624 项、Python 5,394 项通过另跳过 7 项。entry-duo-p57-cert.json 复测两个窗口，旧代次写入遭拒，手动恢复不丢草稿。25、57 尚未进 ready。
+- 36 run-20261227-003740-2fab6de35602488a9858126b649b1044 的两个评审问题分别为本机环境变量泄入测试、无关页面测试被改动。a8e27047 已处理第一项，Windows 占位值单例通过并还原；正式交接 06b5fb97 将 landingRender.test.ts 精确恢复至 fa52aa6d，交回报 handoff_unattributed，该里程碑未通过，未改变其权限和记录。在 1b44d082 上另立 58 run-20261227-012849-30a450c420504b6285ecc21a47000c10，仅允许 6 个相关 Python 文件，必须保留新版服务器逻辑并重跑原门禁。首次执行中断的工作树中服务器差异异常，必须核对新执行的完整差异。
+- 46 run-20261227-004731-50c42d85d70e4ee2aebf3dd7acbfa7c0 的 3ed45aec 与 0b959269 同树，前端 4,589 项、Python 5,391 项通过另跳过 7 项。assist46-p46a-summary.json 实测助手核对身份中位 146.5 → 9 ms，重连 212 → 10 ms，另发现混入空参数以及同一次导航重复请求，先单独处理。27、28、56、58 仍在独立自举，56 和 58 的执行者受限后按现有回退继续。21、29 已自测待用户验收，后续需完成打开入口整合和实机复核。未推送，未将工作流的待终审标为用户签收。
+
+## 20261227-021228-entry-preset-ready
+
+- 2026-12-27 02:12 PST。按用户要求优化工作区检查。从 bf4b2b4a 的会话分支与 19e4c997 的项目入口分支在 D:\Projects\VibeBaton-wt-ux-check-entry-1226 做三方整合。主工作区、7860、其他项目和工作流保留原样。工作分支 ux/studio-ready-1226 已快进至 4b163b8a。外部复现材料在 D:\Projects\VibeBaton-ux-evidence-1226。
+- 57 的签收来源 78d13513 与 28c9aac8 同树，在 4f87419c 后整合为 5ebc1048。stage57combined 通过 397 项，integrate57-a/merged/verification.json 记录测试调用与等待差分，原断言保留。两个窗口的版本冲突以服务器当前会话为准，原稿留待用户主动恢复。
+- 25 的签收来源 5b9239c2，合入为 19e4c997。merge25compound-cases 初次 422 过、1 失败，merge25-delayed-revalidate 未解决。延迟回调沿用了前一轮已返回的请求，未真正覆盖在途读取。改成同一项目卸载后重新挂载并明确校验第二次读取，再做交错；merge25-reopen-revalidate 6 项通过。merge25reopen-cases 423 项和类型通过，merge25server 预设专项 12 项 WSL2 通过，报告 e4768e994008-89fa5da4d4f1。
+- 20ab5c80 同产品树在 setup-presets-stage25a 和 setup-presets-after-entry-stage25a 各通过 10 场景，preset-flow-stage25a 三次切换正常；后者关闭页面出现 WinError 10053，拆到 47 追踪。open-preset25-results.md 的 16 次打开和 10 次锁检查通过。热态 450 ms 人工预设延时的两次样本中位从 818 降至 308 ms，从选目录到首字保存确认从 1280 降至 780 ms。记录只说明这批样本，未折算为全局倍数。
+- 两个分支均复用过相同准备逻辑，合并树 a0144eff 相对 daddda1c 合计增 33 行。保留各项断言与操作，复用会话并发、父运行和浏览目录等测试准备，combine-entry-sessions/clean 与 setup/compact 的差异合计减 33。未使用的 setup/candidate1 出现 TS2353，未进工作树。结果树 fb6d573e 生产 -213、测试 +213、合计 0。mixfinal25-py 五模块 WSL2 237 项通过（1b3f20c54698-45a740b73dba）。
+- 在合并产品包 entry25combo 上，setup-interactions 13 个、setup-verify 10 个、setup-path-receipt 4 个、recover-load 15 个场景通过。覆盖首次配置和已配置项目、409/503、慢返回、重试、读写交错与目录切换。
+- 运行环境检查发现 CodexSandboxService.OpenAI.Codex 已停止，启动原自动服务后默认提供程序仍返回 provisioning 不可用。仅本轮独立工作树 .baton/runs/ux-local/studio.toml 的本地 Codex CLI 加 -c features.prefer_mxc=true，实测只读和工作树写入模式可启动，评审仍只读。未修改全局配置或既有 Studio 任务。独立评审配额需等 05:00 PST，未以门禁结果代签。
+- 4b163b8a 的 mixfinal25-types、mixfinal25-cases 八文件 490 项、readyEntry25-web 生产构建与记录回读、rev-flow-entry25final、lock-combo25 的 17 组慢响应和 entry-duo-combo25.json 两窗口浏览器检查通过。未将这些结果作为里程碑或用户验收。
+- open-more-report-4b.json 覆盖真实路径 D:\Projects\VibeBaton-wt-ux-ready-1226，工作区数据与写入重定向到临时目录。采用 Windows 工具目录和文件元数据，认证与可用性为替身，未执行模型。readyA/readyB 用回车确认目录到可输入测得热 327 ms、冷 348 ms、旧蓝图 168 ms；新会话工具特意阻塞 4.5 s 时耗时 4835 ms。readyC 从直接导航重新计时为 624 ms、旧蓝图 321 ms、慢工具 4956 ms。样本很少，不能当成固定承诺。
+- 仍在解决慢工具时无法及时输入的问题。35 run-20261227-015138-8286c62ee0394512aebf22f7dd4d7b42 的 198b01ae 被独立任务审核退回，四个失败用例证明关闭页面、冲突及等待确认有缺口；正式接手后同一组已 6 过（draft35-conflict-red、draft35-conflict-green1），窄屏和后续审核仍在进行。47 run-20261227-014948-71c88f3586414e1a843cbd4f1227997d 的 d62d4d8a 在六路重试保留提示，dc-p47six-test1 的 18 个错误响应仍有异常输出，且后续修复有范围外测试，未进 ready。
+- 已自测，待用户验收。回退参照 bf4b2b4a，入口组合 4b163b8a 仅在独立工作树和本地分支，未推送。
+
+## 20261227-024827-draft-interleave
+
+- 2026-12-27 02:48 PST。继续处理用户指出的“正在检查项目文件夹和编程工具…”等待。主窗口维持原服务与用户配置。可运行整合树仍为 `ux/studio-ready-1226` 的 4b163b8a，以下候选只在各自独立自举树或证据副本中验证。证据公共目录 `D:\Projects\VibeBaton-ux-evidence-1226`。
+- 自举 35 第一次修复接管返回 62ba8ef1。对用户指定的 ready 目录当时 0504b398 只读访问 Git、PATH，服务端使用隔离副本与合成工具可用性，浏览器真实打开、编辑和回读。`open-more-p35-compare.json` 共 25 个有效样本。4b163b8a 与 62ba8ef1 是两份归档版本，基线还相差 21、29、44。模拟额外 4.5 秒慢探测，新空项目按 Enter 到键入中位 4826.5 → 935.6 ms，保存 5259 → 1381.5 ms（各 2 次），正式蓝图 4804.9 → 4833.7 ms。只看不输入仍自动进入，首次使用仍需同意，已有蓝图约 185 ms 可写。冷、暖常规键入各 3 次中位 475.6 → 515.9、347.3 → 387.2 ms。差异集中于切目录和扫描，见 `open-more-p35-split.json`。满载中断 p35c 单列，不能把单场景收益外推到全部操作。
+- 62ba8ef1 在首次返回前通过 11 项冲突和离页、11 项视窗、36 项入口交错。登记任务验证 370 项通过。新评审指出 B001 历史查看时冲突、B002 恢复后的保存、B003 确认与设置重查交错仍有缺口，布局需拆开交付。第二次正式接管在原提交复现三项单测失败和 9 项浏览器反例。按会话保留冲突稿、等待队列离页保护与独立确认锁通过 9 项回归，随后 51 项定向、类型与打包通过。`draft35-plus-red2.log`、`draft35-plus2-*.log`、`handoff35plus-*`。单独恢复长目录名小窗口改善，待独立验证。
+- 自举 39 处理重查回包越序。接管 f58769b3 通过 78 项定向、类型、打包、9 组慢检查、28 项身份与切换、4 项初始兼容复测，登记任务 376 项通过。前四条复审问题已关闭。B005 凭据保存触发检查覆盖首次同意的操作，已按精确路径续修。GET 之后、POST 期间另一窗口未通知即切换的两组反例保留在 `recheck39-probe-view1.json`。实际启动独立校验工作区，扫描结果仍需补归属检查。临时联合树 `ux/studio-check-draft-1226` 64254823 与 f58769b3 的冲突演练发现重复扣减，合计仍超 40 行，暂不交付。
+- 40 的 f6cb09f0 在 45 个正常/异常合成样本中响应摘要与 4b163b8a 一致，另 45 个探测异常样本已执行。三个各 75 ms 的本地探测，强刷整体 235.3 → 85.2 ms，见 `force-catalog-force40c1-*.json`。63 在 239 个断连与业务错误场景消除 36 个多余报错并保留 6 次必要重试。40、63 等候原独立评审，保留原回执。61 的链接测试类型问题仅接受测试参数收窄，核对编译配置不变。未改主工作区、未重启服务、未合入未签收候选。
+- 状态为进行中。下一步重新交回 35，复核 39 的交接与重试，在隔离树联测，确认正式门禁与独立签收后才纳入本地交付。保存未通过的快照供定位。回退参照上次集成 4b163b8a。
+
+## 20261227-033015-draft-retry-checks
+
+- 2026-12-27 03:30 PST。主工作区 D:\Projects\VibeBaton 的用户改动及原服务维持不动。集成树仍为 ux/studio-ready-1226 的 4b163b8a，文档另有 751c8715。以下是用户要求持续优化新目录体验的自举候选和接管修复，不代表已上线或通过终审。证据目录 `D:\Projects\VibeBaton-ux-evidence-1226`。
+- 同一实际目标目录 751c8715，`open-more-timing-compare4b8e.json` 记录 12 次隔离 Chrome 对照。真实 Git 和 PATH，工具只取静态元数据，会话和写入都隔离。4b163b8a 与 8e4306c2 普通冷启动按 Enter 到输入 387.7 → 386.1 ms。将 1.9 秒额外等待分别放在目录详情、注册表读取和工具探测，可点击分别 2239.9 → 929.7、2247 → 929.9、2220.7 → 933 ms。若阻塞在项目切换目标的确认锁内，则为 2246.2 → 2294.9 ms，未加速。各版本各场景 1 次。检查返回有先后，项目归属未确认前不开放写入。
+- 35 在 8e4306c2 修复此前 9 个场景后，评审又追出恢复保存 503、重试 409 和明确重载期间没有关窗保护。接管树 `VibeBaton-wt-ux-draft-while-checking-1226\.baton\worktrees\4d7b42\takeover-m1` 承接自举 5d6dfc5e。`early35-close-baseline-index.json` 记录 Chrome 原生关窗对照。`draft35-recover-red.log` 5 例失败，`draft35-loading-red.log` 补证重读未返回。当前改动将冲突和卸载共用的未确认编辑保存到原项目、延续关窗保护、阵容确认等候复查。`draft35-loading-smoke.log` 109 项及类型通过，预算与完整复测尚未结束。
+- 39 第二次正式接管从 f58769b3 承接 341ca0a8。旧候选重查、凭据、首次同意并发时 32 例有 16 个失败。659966e1 初修后仍会在失败再试时替换用户已同意的阵容，b2cc9956 再修后还有只输入别的路径又取消的 8 个失败。10006394 将同意绑定到原路径和代次，等待检查完成。`check39-path2-smoke.log` 161 项、类型与生产构建通过，生产代码 −12、测试 +12。`slow-states-p39-10006394-check.json` 9 项、`recheck39-entry-reset-10006394-compare.json` 12 项、`recheck39-entry-switch-10006394.json` 10 项，另 32 项交错与 6 项阵容对照通过。45 在此提交独立处理失效只读请求占满连接，保留发车和保存。
+- 38 在 2de7a4e9 基础上 36 项浏览器检查通过 29，旧流重连误删最近路径 3 例，同客户端健康资格下降显示旧路径 4 例。见 `recent-path-38-index.json`。67 候选 7994a1ac 初审要求补并发健康读取、首次加载失败及目标保存 409。已由正式接管工作树继续。66 候选 89925622 在 11 项桌面视窗中输入完整 6 → 11，首屏检查状态及就绪按钮完整各 0 → 11，375 CSS px 单独走移动版，`goal-view-66-a/check-1.json`。另见 561 px 临界高度的问题，暂未纳入交付。
+- 43 的 e2fb00c9 在 29 组对照保持摘要一致，`scene-read-p43final.json`。61 的 64ff4b66 避免生命周期内一次对旧工作区的链接加载，18 → 17 次，其余调用源一致，少 7140 字节，`link-events-61-p61t3-compare.json`。首次遇其他门禁占用，使用同一已校验的包重测。两个候选仍等待独立评审。
+- 状态为进行中。所有验证未调用实际发车或替用户发送内容。接下来把正式接管结果交回引擎，按原门禁复核，独立联测通过的候选才合入。上次可用代码回退参照 4b163b8a。
+
+## 20261227-042500-open-under-load
+
+- 2026-12-27 04:25 PST。继续优化新目录首次打开、输入时延和草稿恢复。主目录及用户运行实例未切换。ux/studio-ready-1226 仍使用 4b163b8a 代码和 a28d6d09 之前的记录。以下候选由各自的 VibeBaton 引擎运行，宿主在引擎准备的接管工作树修复，当前通过测试的候选也尚未交付。隔离浏览器和测试文件位于 `D:\Projects\VibeBaton-ux-evidence-1226`，未主动调用线上模型完成业务或发车。
+- 41 与 45 分别负责 4 秒后给出实用的状态和重试、替换过时读取。41 首版 be1b8bc8 配 85268abb 的请求取消后，实机 Chrome 对隔离服务分五次挂住会话、阵容、清单、目录和扫描 6 / 6 / 6 / 6 / 7 次。浏览器与服务端分别记录 31 次中断，旧回包放行前均能进入，每组仅一个阶段写入，另一项目 revision 为 0。最后一次点击到脚本发现可编辑为 220 / 190 / 198 / 193 / 196 ms，点击后有 180 ms 观测间隔。`wait-aborted-be1-idle.json` 只覆盖未开始输入，联合草稿版仍需复测。窄窗发生 1.5px 位移，双击可能误开抽屉，旧宿主选择目录后复用已取消信号。41 接管工作区继承本轮未提交的五文件差异，`p41-uncommitted-engine-be1b8bc8.patch` 摘要 493bcdb0。
+- 45 的 85268abb 先解决延迟名单覆盖与切换，a187bb4b 将真实手动同步 this 绑定修复退回后续 33 专项，保留本期只涉及读取的约束。首载与 catalogVersion 交错又有两例先红，7fec1b19 改按发起次序接受成功结果，失败保留可用列表。修正测试缓存对象缺字段后，20 项、类型和生产/合计 -1 通过，已交还引擎复审。证据 `t45-a187-version-pre.log`、`t45-a187-finaltests-2.log`。`t45-sync-pre1.log` 中真实客户端方法调用上下文仍待 33 单独解决。
+- 35 早稿由 fd11a88c 经 1b9094cf 至接管 690fd1c4。`early35-nofocus-1b90-unfocused2.json` 与 `early35-nofocus-690f-unfocused2.json` 表明 390px 未点击第二个项目时，原项目 409 之后真实关窗从直接关闭变为离页提醒，取消后返回原目录恢复并保存 200 才放行。`early35-card-boundaries.json` 记录单次重查直接点进入的 8 例由 1/8 至 8/8，另 3 例先复查成功再放草稿回执同样通过。`handoff35-p35round4a.json` 11 例，`early-goal-p35round4a.json` 36 例及引擎 383 项已通过。连续关闭两次设置、检查重叠，若页面已显示工具不可用或无提交，仍可能在旧保存后自动进入，见 `early35-replace-690fa.json`。窄屏中重置失败和远端资格也待复核。对照偶发的 10053 来自关闭浏览器时的响应，相关会话写入单独核对。
+- 39 在 02cc3bcc 基础上接管安装完成与重查、手写路径未确认与阶段写入两组交错。58312545 保留未确认路径与部分工具可用的正常行为。浏览器 9+24+15 项通过，`recheck39-entry-stage-58312545-comparison.json` 与 `recheck39-b012-58312545-comparison.json`。后者的正常及部分可用场景有 12 项原先提前进入，现恢复原路径后再进入，未向暂填目录发请求。类型、构建与生产 -14 / 合计 0 通过。已交回引擎。
+- 65 的服务端 028920ea 在本机隔离 HTTP 下 38 项通过。7 个检查中途过期的带身份回执全部拒绝，3 个旧协议兼容，探测挂起时切换目录仍可完成，`scan-owner-65-028920ea-comparison.json`。配套前端 68 的 e7a5a57b 首个 594 项门禁通过，仍处置旧密钥回调、切换信号及焦点冲突。67 最近目录接管 3c8b6488 的 36 项浏览器、6 组探测交错及 12 项 API 通过，`recent-path-38-p67real2/P67-36-index.json`，原有口径 35/36，首次目录资料失败后按本期要求清空历史。其后 7f0c3550 解决健康信息与远程权限更新次序，仍要修复配额刷新失权时的登录保护。
+- 联合演练 bb6f796d 的 549 项中，547 过，两项旧测试把未发切换事件的另一目录误作正常切换。69 重新区分拒绝和实际切换。fee0e8ae 在 `p69-fee0e8ae/comparison-51.json` 中省去 33 次重置期间重复会话读取。661e6201 同一提交内解锁与复查以及组件客户端更替 17/17，`p69-661e6201/edge-comparison-17.json`，缺代次与旧失败遗留另行处置。70 对比 fee0e8ae 与 46c8aea0 的 `goal-render-p69-ctrl.json`、`goal-render-p70-a.json`，生产 React 合成 DOM 中四组各 16 次输入的隐藏设置页重绘 64→0，工具行 256→0，仍为 2 次扫描和 5 次写入。此项没有测浏览器帧率。
+- 状态为继续施工。以上候选均在各自分支，已列提交供定位和对照。尚待修复交错问题，复核独立审核及整合体量，联合验证后才能纳入可用工作区。现阶段未切换主服务，未推送。
+
+## 20261227-050700-open-coordination
+
+- 2026-12-27 05:07 PST。用户指定的新项目长等待仍是首要目标，当前可用代码在 ux/studio-ready-1226 的 4b163b8a，本次只记录进度。自举工作流分别在独立目录中运行，宿主接管修复与联合验证。隔离证据保存在 `D:\Projects\VibeBaton-ux-evidence-1226`。未替换现有 Studio 服务或修改主工作区。
+- 41 接管 f5e1ae46，短时间内重复点重试曾 4/18 次触发选择目录。`p41-results-stable3.json` 复验 8/8，单独选择目录仍然可用。`p41-results-stable1.json` 25 例主流程、4 组连点与 3 个坐标检查，4 秒超时提示实测 4013–4071 ms。中英、键鼠、深浅与大字体单独核实。第二次接管保留引擎差异 `p41-uncommitted-engine-f5e1ae46.patch` 以 fd671d00 开头。fit1 对照中原 6 个遮挡均消失，3 个旧配额覆盖均消失。`p41-quota-fit1-geo.json` 仍见 3 条配额改变编辑框纵坐标 77px，`p41-quota-fit1-cache.json` 在模拟忽略取消且重新挂载后仍会读取缓存旧值，需联合 67 验证。
+- 35 接管 936f4084 在临时仓库的真实 Chrome 中通过 7 个场景及 2 个释放保护的对照，前一版本 75e939ee 在首组失败 5 个。`early35-fifth-index-verified.json`、`early35-fifth-release-proof.json`。在挂起的阶段写入期间切换目录或同路径换代，原文受保护，显式重置成功后才清除。独立评审识别恢复 503 与自动进入阶段再遇 409 两种情况，f00359d1 修复前者。后者继续接管。
+- 39 的 d20e325d 将安装或登录完成后待返回的旧扫描与主动重查分开，`recheck39-b013-comparison-d20e325d.json` 主场景 8/14→14/14。独立补充 GET 503 时仍有 2 个被锁。6efbbd95 的评审还要求旧协议首次使用可重新读取及保持原按钮样式。69 的 38d232bf 经 68 项重放有 3 项观察器误判，另 6 个对照查实。13/17 个失败场景全部恢复，重置多读 33→0。70635387 补测 3 代→省略代次→4 代及真实切换，57 项加类型和构建通过，生产 -2，含测试 0，已交还。
+- 67 在 ae89c90b 基础上接管至 24e8a0d2，已经失权时保留远程限制，明确重新认证后再确认目录。4 项先红，31+33 项及类型通过。68 接管 85f9ca53 修复信号重建及切换中密钥变动后的强制刷新，39 项、类型与构建通过。多组交叉复审已恢复。`mix94-39-check1.log` 中仅拼合早期 35、69 与 39 后 501/503 通过，冲突恢复 2 例待联合核验。
+- 70 的 `goal70-summary-five.json` 实测 Chrome 1.6 万字，每版 5 轮各 80 次输入。同步编辑中位数 2.3→2.1 ms，下一帧中位数均为 5.4 ms，P95 7.3→9.2 ms。共享机器有负载波动，无法认定长帧减少。71 的 ec6e1bac 在 12 个角色与 6 个评审、4000 型号的独立查询中，读服务商 72000→18 次，单次测量 29.73→0.47 ms，已对照结果，仍待签收。
+- 状态为分支接管和复审中，尚未合入可用工作树。回退按以上分支提交和归档差异定位。后续先处理重试、原文保护、配额位置与重复检查，再验收合并后的实际打开体验和体量。
+## 20261227-035104-m1-lineup-response
+
+- 03:51 PST，baton/c5ce6e/ms-m1 门禁修复。4c6015fb 上 tests/test_panel_auto_team_switch.py 的两个保存分支均因 MagicMock 拦截 _send_lineup_update，读取响应时报 AttributeError。测试改为绑定真实方法，增加单次响应和清除对应缓存的断言。生产代码未改，回退可对照该提交的测试文件。
+- WSL2 预检拒绝访问，模块执行器无法写公共 Git 回执目录。Windows 定向 unittest 的 test_lineup_post_handlers_save_normalized_specialists 修复前两处报错，修复后两分支通过。相对 4b163b8a 生产和合计均净增 0。已自测，待引擎全量门禁及用户验收。
+## 20261227-053034-ux35-recovery
+
+- 2026-12-27 05:30 PST，baton/4d7b42/ms-m1，按 docs/RFC_STUDIO_UX_35.md 修复 M1 前端门禁。修复前 c9f8fdbc 定向复现移动端 8 项、生命周期 1 项、重置 4 项失败。
+- GuidedWorkbench 将离页提醒和移动端保留桌面编辑器分开，普通蓝图切回桌面时提供手动恢复。重置成功只清除确认过且未修改的字段。useGuidedSession 将重置期间冲突的写入留在重置队列，失败时才交给手动恢复。新增普通编辑器卸载、重置回执前恢复缓存状态断言。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.mobile GuidedWorkbench.phase31.lifecycle GuidedWorkbench.test guidedLoop.test useGuidedSession.test 通过 373/373。相对 19e4c997 生产 -28、合计 0。已自测，待引擎门禁、宿主 Chrome 复测和用户验收。回退参考为本轮修改前 c9f8fdbc。
+
+## 20261227-053406-ux35-dock
+
+- 2026-12-27 05:34 PST，baton/4d7b42/ms-m1，修复 M1 前端门禁。BottomDock.test.ts 单跑 66 项通过，显式等待高亮模块后 2 项失败。旧断言遗漏了包裹 JSON 冒号的普通 span。
+- 保留高亮加载步骤，按 pre 的完整文本比对两空格缩进 JSON，保留原始视图、结构和转义检查。未改生产代码。npm.cmd --prefix web test -- src/components/guided/BottomDock.test.ts 通过 66/66，体量相对 19e4c997 生产 -28、合计 0。已自测，待引擎全量门禁和用户验收。回退参考为修改前 0a856ae6。
+## 20261228-042956-ux39-legacy-refresh
+
+- 2026-12-28 04:29 PST，baton/77fff7/ms-m1，RFC_STUDIO_UX_39 的 M1 门禁修复。ff978bc2 上按 cooldown expiry 和 Cooldown keyboard 筛选复现两处失败，目录停在 repo，状态为 blocked。
+- GuidedSetupStep 在无会话身份且前后工作区均无代次时允许完整重查更新目录，保留手填路径。Phase 31 生命周期用例通过 testSupport 明确模拟旧宿主，保留目录、状态和计数断言。GuidedSetupStep.test.ts 增加绑定会话拒绝异路径无代次响应的检查。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.lifecycle.test.tsx launchShell.integration.test.tsx GuidedSetupStep.test.ts GuidedWorkbench.test.ts 通过 450 项。相对 19e4c997 按 Git 行数统计生产 −47、合计 0。已定向自测，待引擎门禁、宿主浏览器复测和用户验收。回退参考 ff978bc2。
+## 20261227-043048-ux45-readiness
+
+- 2026-12-27 04:30 PST，M1 门禁修复。单跑 GuidedWorkbench.phase31.lifecycle.test.tsx 的胶囊与底栏用例复现 blocked 与 partial 不符。会话属于 /repo，模拟重查返回 /other，已有归属检查会在扫描前拒绝。
+- 保留生产逻辑。测试在等待时检查 checking，跨目录时检查两处阻塞且扫描次数不变，回到 /repo 后验证部分就绪、扫描失败及恢复。复用 flush 和两组蓝图恢复的共同准备。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.lifecycle.test.tsx 通过 22/22。相对 10006394 生产和合计各减 1 行。已自测，待引擎门禁及用户验收，未跑浏览器联测。回退参考为 7fec1b19 的同名测试文件。
+## 20261227-053442-ux68-ascii
+
+2026-12-27 05:34 PST，baton/839756/ms-m1。按 UX 68 门禁反馈修复 web/src/i18n/messages.ts 三个等待提示的英文省略号，中文及扫描行为不变。web/src/i18n/i18n.test.ts 增加三项文案比对，用 flatMap 遍历预置以保留原检查和零净增。
+原 ASCII 用例在 session 复现，新断言同时复现 settings、folder。修复后 npm.cmd --prefix web test -- src/i18n/i18n.test.ts 通过 26/26，git diff --check 通过。已自测待用户验收，完整门禁由引擎执行。回退可对照当前 HEAD 撤销这两个文件的本轮差异。
+
+## 20261227-054200-legacy-folder-retry
+
+- 2026-12-27 05:42 PST。继续处理打开新项目停在「正在检查项目文件夹和编程工具…」。保留 ready 代码 4b163b8a 和运行中的 Studio。以下是隔离自举及宿主联合检查，证据目录 `D:\Projects\VibeBaton-ux-evidence-1226`，未切换实际服务。
+- 39 的旧服务切换路径后不再读取工具配置，且安装后读取工作区失败可能锁定探测。隔离 Chrome 对照 `recheck39-legacy-summary-6efbbd95.json` 与 `recheck39-legacy-summary-fix-ed3c631a.json`，应用 2/6→6/6、视图 2/10→10/10、安装 2/4→4/4。修复按切换代次重读会话、清除旧报告并释放本轮探测，继续复核演示入口。
+- 41 接管 43a9ef74 返回事件 88。将多条配额放进可回焦的详情，慢态保留另选路径和重新检查。`p41-quota-take4-index.json` 7/7，最终包 `p41-quota-take5-index.json` 5/5，含 663px、761px、18/20px 英文和 6 条配额。4.005–4.007 秒可重试，10 次详情回焦，输入框与重试按钮无位移。定向 88/88、类型、构建与体量通过。忽略取消时的缓存仍待与 67 联合复验。
+- 94 集成树合并到 6e644136。重载期间旧向导报告就绪会抢开设置抽屉，按向导代次接收报告，4 组草稿恢复转绿，`mix94-35-guard-2.log` 定向 42 例通过。35 同时修复普通聊天在移动布局来回切换时错误保留粘贴界面。继续整合 69 与 39。
+- 95 集成树 3dc0f7db 定向 26 个 WSL2 模块加 1 个 Windows 补验共 780 例通过，`mix95-timing-3dc-py.log` 报告 70c1881f；`mix95-timing-3dc-ui.log` 11 文件 477 例通过。27 与 62 合并 2167dbbc 的浏览器报告 `joined2762-2167dbbc-a/report.json` 和 `joined2762-2167dbbc-c/report.json` 共 18 项通过。2 万字配 3000 个模型连输 8 次只保存一次，两类选择控件均未重绘。目录挂起时切换语言会让提示重新计时，另行跟进。
+- 状态为自举复审及联合验证中。体量和组合回归还未签收。按以上独立分支与归档提交对照回退，主工作区和已有服务保持原状。
+
+## 20261228-043000-ux-finish
+
+- 2026-12-28 04:30 PST。用户将范围收束为完成已有优化后停止。只恢复已启动的自举、修复门禁问题并联合验收，不开新一期。主工作区 daddda1c 和本地未提交内容未动，交付在独立的 ux/studio-ready-1226，当前代码 4b163b8a。证据仍在 `D:\Projects\VibeBaton-ux-evidence-1226`。
+- 恢复了因额度而未完成的原候选评审。22 在原进程消失后由引擎恢复到 PAUSED，再经 Studio 正式 resume，结果 6530a5c2。38 结果 8d6faca1。已核对两者评审通过、候选与结果树相等、6 个门禁回执及全量报告哈希。两次 Python 均为 5402 通过、7 跳过，前端分别 4657 和 4660 通过。
+- 39 在接管 ed3c631a 基础保留 3c303c98 的演示入口修正。`finish39-first-red.log` 记录重置后旧错误未清、Git 和选建目录三类错误被重查吞掉。保留当前目录最后主动操作的失败，并把检查失败归到对应会话。`finish39-val5.log` 定向 17 通过，类型和体量通过，ff978bc2 交回事件 377。全量前端随后报两条旧预期，涉及刷新返回另一目录，仍在处理。
+- 35 接管修复 B002。原 away-input 在其他项目已进入蓝图时向 App 报告 false，缩为窄屏后会失去离页保护。区分外部未确认文字和当前普通聊天，14 项单例通过，类型与体量通过，4e23e3d8 交回事件 422。33 接管后新增 3 项重扫与手动同步重叠用例先失败，修复后相关 22 项通过。同步提示与重扫读取分别校验，7853eac5 交回事件 116。
+- 37 已复现并修复读取角色默认值的 TS2322。c4996cda 由于已解决的 B001 的模拟文件临时授权到期无法通过交回校验。用 ux/backup-37-defaults-c4996cda 保留完整修复，仅在自己的接管分支反做这一次提交、验证树等于原 7b277ae2，然后在同一运行用正式 retry 仅扩展 formatFlow.test.ts 的归属。保留原评审和原门禁。
+- 95 合并 fe1b1135 含目录缓存、助手工作区、路由、最近项目、长行与角色查询。消除合并重复导入，类型检查和 927 项联测通过，见 `finish95-fe1-ui.log`。93 在 f3447cd3 通过 23 项生命周期验证。94 以 37917ffb 区分旧服务和版本暂缺，初测 4 项失败后定向 64 项通过。各组合仍在独立树验证，尚未发布或切换用户服务。回退按列出的分支、提交及既有证据定位。
+
+## 20261228-045800-ux-combined
+
+- 2026-12-28 04:58 PST。继续完成已发车项目。独立交付树仍在 5801ec2d，整合树 `D:\Projects\VibeBaton-wt-ux-finish-all-1226` 的第一份联合生产包对应 9f029253，未改主工作区或运行中的服务。证据相对路径均在 `D:\Projects\VibeBaton-ux-evidence-1226`。
+- 已核对 33、35、37、41、68 的工作流结果 2a12171b、9b8d8568、d1cd6227、c43a6b1d、7228ee96，评审和回执通过，候选与结果树一致。其中 37 同一运行恢复后产物 b7d5d6a8 与先前接管 c4996cda 代码一致，单测 test_limits_api 首次因合并未暂存不能确认索引，合并后 WSL2 12/12。39 的 c78874c1 机械门禁通过，独立评审停滞，原运行在 443 事件后只重试评审，未豁免或换模型。
+- 三个组合分支最终汇入 67afd19f。保留输入和路径写回的顺序、受信本机的最近目录、同步和凭据刷新、按代次检查和旧服务无代次路径、初次读取失败完整恢复及第 4 秒重试。更新测试对 AbortSignal 和预期工作区的检查，保留所有原始目录与版本断言。`finish96-combo-join.log` 808 通过 9 失败，定位到旧 DOM 类名、扫描新参数、安装时焦点抢扫和环境依赖安装后重复探测。将安装中已启用的完整检查绑定到原身份，单独的焦点检查须让位给安装后的检查。`finish96-scan-after.log` 295 通过，`finish96-capsule-verify.log` 7 通过。
+- 分支各自复用相同的旧代码，叠加后超过净增预算。去重测试准备的 5704b03b、cf1b9a5f、f65f35c7 净减 445 行。WSL2 84 通过，前端两组 34 和 128 通过。`finish96-first-web.log` 全部 257 文件 4910 通过，`finish96-first-ts.log`、`finish96-first-prod.log` 类型和构建通过。9f029253 的生产净减 311，生产加测试仍净增 272，继续合并重叠准备并整体验证。不改预算和验收条件。
+- 模型列表独立分支 72f756a9 的生产包 Chrome 隔离检查 17/17 通过，见 `finish33-check72f756a9.json`。整体生产包与临时宿主还在联测。回退可使用交付树 5801ec2d，组合分支按提交追踪。
+
+## 20261228-052030-ux-ready
+
+- 2026-12-28 05:20 PST。按用户最后要求收完已启动的优化后停止。交付工作树 `D:\Projects\VibeBaton-wt-ux-ready-1226` 的 `ux/studio-ready-1226` 从 8303e15c 快进到 2a64d5ef。主工作区 daddda1c、用户原有改动及服务入口保持原状。没有推送、代签、另开工作流或发布到 main。下文相对证据路径均在 `D:\Projects\VibeBaton-ux-evidence-1226`。
+- 最后一条自举 39 的原评审重跑通过，结果 d346910c 与 c78874c1 同树。33、35、37、39、41、68 均到 `READY_FOR_FINAL_GATE`，评审、候选树、每条运行的 6 份里程碑回执及全量报告已核对。宿主建议验收当前交付分支。其余已通过项目和各次接管见前两条记录。
+- 这一轮完成慢检查时的提前输入、草稿恢复、目录切换与重查、模型列表和角色读取、旧宿主兼容。`GuidedWorkbench.tsx` 在可确定归属的慢检查中展示草稿，等待超过阈值后提供重查。`GuidedSetupStep.tsx` 和 `web_server.py` 在检查两端校验工作区，切走又切回仍隔离旧结果。保留首次选择、登录、安装以及正式发送前的检查。已将验证方法合入 UI-003，重建并核对 134 条经验索引。
+- 整合时继续复用测试准备。93a8be7e 的 WSL2 定向 129 项、495f5446 相关前端测试、71e9471a 的 99 项及 1be751b9 的 138 项通过。合并版 f05782d8 的前端 4910 项、Python 5415 项通过，7 项跳过。类型检查单独发现 `guidedLoop.test.ts` 的确认回执不符合记录类型，见 `finish96-final-f05782d8-types.log`。2a64d5ef 仅将该模拟回执按普通对象传入，未改接口或原断言，交互用例 67 项及类型检查通过，见 `finish96-mock-loop.log`、`finish96-mock-types.log`。
+- 干净的 2a64d5ef 经 `scripts/run_wsl_regression.py --standalone` 验证，359 个模块，WSL2 355 个、Windows 含补验 22 个。5415 通过，7 跳过，零失败。跳过涉及隔离树无历史运行、真实工具数据和 Docker 环境。报告 `D:\Projects\VibeBaton\.git\vibebaton-regression\wsl-runs\2a64d5ef4cdc-14fecf40b2fc\report.json`，已核验 SHA256 `1787d003ef495892cd3d60cc973a8538a1babcb012859b1f21cdbcdcf981ad71`。`finish96-2a64d5ef-web.log` 前端 257 个文件、4910 项全通过，生产构建、位置索引、差异检查和两种体量检查通过。相对 daddda1c 生产净减 311 行，测试净增 309 行，总计净减 2 行。
+- 对用户所举目录的只读对照见 `finish96-paired-open.json`。隔离 Chrome、真实 Studio、本地离线工具模拟，4b163b8a 与 9f029253 各打开 10 次。工具额外延迟 4.5 秒时各 3 次，中位首次输入从 4809 降到 931.9 毫秒，草稿保存从 5241 降到 1364 毫秒。扫描完成从 4758.2 到 4761 毫秒，发送可用从 4883.7 到 4935.6 毫秒。普通冷打开各 2 次，首次输入 352.45 到 351.3 毫秒。收益集中在等待期间可先写，样本不支持整体百倍提速。
+- 实测生产包 9f029253 与交付版生产源码一致，前端 138 个产物逐文件摘要一致，见 `finish96-verified-2a64d5ef-dist.json`。Chrome 联测中，`wait-http-ix-9f029253-*` 的 14 次挂起请求均在重查后被取消，旧回复释放前恢复输入。`wait-http-fin-9f029253-68-*-manual.json` 四种跨目录和同路径新代情况均返回 409，点击重新检查后恢复，未向旧会话写入。旧宿主 20 项、模型列表 17 项、草稿与兼容 10 项通过。重置用例原先等候重置期间的额外探测，实际已暂停探测。改为核对确认前零额外读取和扫描、确认后不恢复旧稿，见 `early35-sixth-fin-9f029253-resetack.json`。
+- 从交付树重新构建并用启动器记录构建指纹，`needs_web_build` 返回 False。`finish96-ship-2a64d5ef.log` 核对 138 份产物。直接加载交付树源码和本地构建复测，普通打开 464 毫秒进入编辑，挂起工具响应时 1027 毫秒可输入，点击重查后原稿保留，旧请求取消，蓝图阶段只写一次。证据 `wait-http-fin-2a64d5ef-ready-standard.json` 和 `wait-http-fin-2a64d5ef-ready-slow.json`。交付前后 `.baton` 下 6 个持久文件指纹一致，测试临时服务已退出。没有用用户现场会话发车或调用真实模型验证该路径。
+- 状态为已自测，待用户验收。用交付树的 `VibeBaton-Studio.bat` 打开项目，在慢检查期间试写文字并重查，预期草稿保留且不会自动发送。交付前提交 8303e15c 可作回退参照，回退时须按对应源码重建前端并保留本地项目状态。按要求停止。

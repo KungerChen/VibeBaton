@@ -44,7 +44,7 @@ export function upgrades(): UpgradeReply {
   ] };
 }
 
-export function server(options: { draft?: boolean; restored?: boolean; replan?: boolean; replay?: boolean; customized?: boolean; fail?: 'project' | 'scene'; quotas?: ProviderQuotaEntry[] } = {}) {
+export function server(options: { legacy?: boolean; draft?: boolean; restored?: boolean; replan?: boolean; replay?: boolean; customized?: boolean; fail?: 'project' | 'scene'; quotas?: ProviderQuotaEntry[] } = {}) {
   const driver: CliDriver = {
     id: 'codex', name: 'Codex', tier: 'official', binary: 'codex', summary_en: '', summary_zh: '', prereq: [],
     install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [], provider_ids: ['codex_sub'], env_keys: [],
@@ -110,7 +110,7 @@ export function server(options: { draft?: boolean; restored?: boolean; replan?: 
       state: 'on', customized: options.customized ?? true, table: scenes, eligible: true, usable_models: 4,
       families: 2, min_models: 4, min_families: 2, recommended: { table: scenes, sources: {}, ranking_as_of: null },
       adjustments: [], options: [],
-    })), getGuidedSession: vi.fn(async () => structuredClone({ ...saved, workspace })),
+    })), getGuidedSession: vi.fn(async () => structuredClone(options.legacy ? saved : { ...saved, workspace })),
     saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
       saved = structuredClone({ ...saved, ...patch, brainstorm: { ...saved.brainstorm, ...patch.brainstorm },
         workflow: { ...saved.workflow, ...patch.workflow, lineup: { ...saved.workflow.lineup, ...patch.workflow?.lineup } },

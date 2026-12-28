@@ -78,14 +78,6 @@ def _extract_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def _is_human_event(event: Mapping[str, Any], payload: Mapping[str, Any]) -> bool:
-    """Return True when the event came from a non-automated human/operator channel."""
-    return (
-        event.get("actor") in _HUMAN_ACTORS
-        and payload.get("source") not in _AUTO_SOURCES
-    )
-
-
 def _applied_scope_extension_id(payload: Mapping[str, Any]) -> int | None:
     """Extract ``payload.applied.scope_extension_event_id`` when present as an int."""
     applied = payload.get("applied")
@@ -141,7 +133,7 @@ def count_human_interventions(
     human_entries: list[tuple[Mapping[str, Any], dict[str, Any]]] = []
     for event in human_candidates:
         payload = _extract_payload(event)
-        if _is_human_event(event, payload):
+        if payload.get("source") not in _AUTO_SOURCES:
             human_entries.append((event, payload))
 
     # Rule 2 must run before Rule 1 so retry-owned scope extensions are never
