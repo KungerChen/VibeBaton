@@ -3,13 +3,15 @@ import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vites
 import { BatonApiClient, type UpdateWorktreePresetsInput, type WorktreePresetsResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, flush, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG, GuidedSetupStep, type GuidedSetupApi } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { clearProjectCache } from './projectCache';
 import { parsePresetPathList, WorktreePresetsSettings, type WorktreePresetsSettingsProps } from './WorktreePresetsSettings';
 
 const CONFIG_PATH = '/project/.baton/baton.toml';
+const EXPECTED_WORKSPACE = { path: '/project', generation: 2 };
+const EXPECTED_PATHS = { shared_dirs: ['.venv', 'web/node_modules'], copy_files: ['.env.test'] };
 
 afterEach(() => {
   unmountAll();
@@ -64,8 +66,8 @@ const form = (client: WorktreePresetsSettingsProps['client'], onToast = vi.fn())
   I18nProvider, null, createElement(WorktreePresetsSettings, { locale: 'en', client, onToast }),
 );
 const byAttr = (view: TestElement, name: string) => view.find('*', el => el.getAttribute(name) === 'true');
-function required(element?: TestElement) {
-  assert(element, 'Missing worktree preset control');
+function required(element?: TestElement, label = 'worktree preset control') {
+  assert(element, `Missing ${label}`);
   return element;
 }
 const click = (target?: TestElement) => act(async () => { required(target).dispatchEvent(new Event('click', { bubbles: true })); });
@@ -117,6 +119,11 @@ async function mountSettings(locale: Locale = 'en') {
   return { container, panel, onToast, writes };
 }
 
+function expectRecommendations(panel: TestElement, locale: Locale) {
+  const warning = MESSAGES[locale].projectDefaults.worktreePresets.copyFilesSecurityNote;
+  for (const label of ['.venv', '.env.test', warning]) expect(panel.textContent).toContain(label);
+}
+
 describe('WorktreePresetsSettings', () => {
   test('parsePresetPathList splits newlines and commas and deduplicates entries', () => {
     expect(parsePresetPathList(' .venv \nweb/node_modules, .venv\r\n .env.test , ')).toEqual([
@@ -132,9 +139,7 @@ describe('WorktreePresetsSettings', () => {
       const { panel } = await mountSettings(locale);
       const copy = MESSAGES[locale].projectDefaults.worktreePresets;
       expect(panel.textContent).toContain(copy.title);
-      expect(panel.textContent).toContain('.venv');
-      expect(panel.textContent).toContain('.env.test');
-      expect(panel.textContent).toContain(copy.copyFilesSecurityNote);
+      expectRecommendations(panel, locale);
       expect(panel.textContent).toContain(copy.editableVenvWarning('.venv'));
       expect(collectElements(panel, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
     },
@@ -143,13 +148,7 @@ describe('WorktreePresetsSettings', () => {
   test('applies recommended candidates in one click and saves manual edits with workspace check', async () => {
     const { container, panel, writes, onToast } = await mountSettings();
     await click(byAttr(panel, 'data-worktree-apply-detected'));
-    expect(writes).toEqual([
-      {
-        shared_dirs: ['.venv', 'web/node_modules'],
-        copy_files: ['.env.test'],
-        expected_workspace: { path: '/project', generation: 2 },
-      },
-    ]);
+    expect(writes).toEqual([{ ...EXPECTED_PATHS, expected_workspace: EXPECTED_WORKSPACE }]);
     expect(onToast).toHaveBeenCalledWith(MESSAGES.en.projectDefaults.worktreePresets.applySuccess, 'ok');
     expect(byAttr(panel, 'data-worktree-apply-detected')).toBeUndefined();
 
@@ -158,58 +157,55 @@ describe('WorktreePresetsSettings', () => {
     expect(writes[1]).toEqual({
       shared_dirs: ['node_modules', '.venv'],
       copy_files: ['.env.test', 'config/local.test.json'],
-      expected_workspace: { path: '/project', generation: 2 },
+      expected_workspace: EXPECTED_WORKSPACE,
     });
     expect(onToast).toHaveBeenLastCalledWith(MESSAGES.en.projectDefaults.worktreePresets.saved, 'ok');
   });
 
   test.each(['clear true', 'clear false', 'preflight'])('switching client resets seeded drafts to Workspace B and ignores stale in-flight save from Workspace A (%s)', async phase => {
-    const saveA = deferred<WorktreePresetsResponse>();
-    const project = (name: string, generation: number) => ({
-      ...savedPresets({ shared_dirs: [`.venv-${name}`], copy_files: [`.env.${name}`] }),
-      workspace: { path: `/ws-${name}`, generation },
-    });
-    const payloadA = project('a', 1);
-    const payloadB = project('b', 2);
-    const clientA = presetClient(payloadA, saveA.promise);
-    const saveB = deferred<WorktreePresetsResponse>();
-    const clientB = presetClient(payloadB, saveB.promise);
+    const project = (name: string, generation: number) => {
+      const save = deferred<WorktreePresetsResponse>();
+      const payload = savedPresets({ shared_dirs: [`.venv-${name}`], copy_files: [`.env.${name}`] });
+      payload.workspace = { path: `/ws-${name}`, generation };
+      return { payload, save, client: presetClient(payload, save.promise) };
+    };
+    const a = project('a', 1);
+    const b = project('b', 2);
     const onToast = vi.fn();
-    const { container, render } = await mount(form(clientA, onToast), { locale: 'en' });
+    const { container, render } = await mount(form(a.client, onToast), { locale: 'en' });
+    const field = (name: string) => propsOf(required(byAttr(container, name)));
+    const expectProject = (name: string) => {
+      expect(field('data-worktree-shared-dirs').value).toBe(`.venv-${name}`);
+      expect(field('data-worktree-copy-files').value).toBe(`.env.${name}`);
+    };
     await act(async () => { await Promise.resolve(); });
-
-    const sharedBox = () => byAttr(container, 'data-worktree-shared-dirs')!;
-    const copyBox = () => byAttr(container, 'data-worktree-copy-files')!;
-    expect(propsOf(sharedBox()).value).toBe('.venv-a');
-    expect(propsOf(copyBox()).value).toBe('.env.a');
+    expectProject('a');
 
     // Edit Workspace A drafts and start an in-flight save.
     await editPaths(container, '.venv-a-dirty', '.env.a-dirty');
     const preflight = phase === 'preflight';
-    if (preflight) clientA.getWorktreePresets.mockReturnValueOnce(saveA.promise);
+    if (preflight) a.client.getWorktreePresets.mockReturnValueOnce(a.save.promise);
     await click(byAttr(container, preflight ? 'data-worktree-apply-detected' : 'data-worktree-save'));
-    expect(clientA.getWorktreePresets).toHaveBeenCalledTimes(preflight ? 2 : 1);
+    expect(a.client.getWorktreePresets).toHaveBeenCalledTimes(preflight ? 2 : 1);
 
     // Switch to Workspace B before Workspace A's save resolves.
-    if (phase === 'clear true') clearProjectCache(clientA);
-    await render(form(clientB, onToast));
+    if (phase === 'clear true') clearProjectCache(a.client);
+    await render(form(b.client, onToast));
     await act(async () => { await Promise.resolve(); });
 
-    expect(propsOf(sharedBox()).value).toBe('.venv-b');
-    expect(propsOf(copyBox()).value).toBe('.env.b');
+    expectProject('b');
     await click(byAttr(container, 'data-worktree-save'));
 
     // Resolving Workspace A's stale save must not overwrite Workspace B.
     await act(async () => {
-      saveA.resolve({ ...payloadA, shared_dirs: ['.venv-a-dirty'], copy_files: ['.env.a-dirty'] });
+      a.save.resolve({ ...a.payload, shared_dirs: ['.venv-a-dirty'], copy_files: ['.env.a-dirty'] });
       await Promise.resolve();
     });
-    expect(propsOf(sharedBox()).value).toBe('.venv-b');
-    expect(propsOf(copyBox()).value).toBe('.env.b');
-    if (preflight) expect(clientA.updateWorktreePresets).not.toHaveBeenCalled();
-    expect(propsOf(sharedBox()).disabled).toBe(true);
-    await act(async () => saveB.resolve(payloadB));
-    expect(propsOf(sharedBox()).disabled).toBe(false);
+    expectProject('b');
+    if (preflight) expect(a.client.updateWorktreePresets).not.toHaveBeenCalled();
+    expect(field('data-worktree-shared-dirs').disabled).toBe(true);
+    await act(async () => b.save.resolve(b.payload));
+    expect(field('data-worktree-shared-dirs').disabled).toBe(false);
   });
 });
 
@@ -323,23 +319,14 @@ describe('GuidedSetupStep worktree preset readiness card', () => {
 
   test('shows detected workspace presets and applies them in one click without changing primary button flow', async () => {
     const { container } = await mountWizard(api);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-
-    const card = byAttr(container, 'data-guided-worktree-presets');
-    assert(card, 'Missing guided worktree presets card');
-    expect(card.textContent).toContain('.venv');
-    expect(card.textContent).toContain('.env.test');
-    expect(card.textContent).toContain(MESSAGES.en.projectDefaults.worktreePresets.copyFilesSecurityNote);
-
-    const applyBtn = applyButton(card);
-    assert(applyBtn, 'Missing guided apply worktree presets button');
+    await flush();
+    const card = required(byAttr(container, 'data-guided-worktree-presets'), 'guided worktree presets card');
+    expectRecommendations(card, 'en');
+    const applyBtn = required(applyButton(card), 'guided apply worktree presets button');
     expect(applyBtn.hasAttribute('data-primary')).toBe(false);
 
     await click(applyBtn);
-    expect(api.updateWorktreePresets).toHaveBeenCalledWith(
-      { shared_dirs: ['.venv', 'web/node_modules'], copy_files: ['.env.test'] },
-      { path: '/project', generation: 2 },
-    );
+    expect(api.updateWorktreePresets).toHaveBeenCalledWith(EXPECTED_PATHS, EXPECTED_WORKSPACE);
     expect(container.textContent).toContain(MESSAGES.en.projectDefaults.worktreePresets.applySuccess);
   });
 });
