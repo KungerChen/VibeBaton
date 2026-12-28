@@ -3293,6 +3293,31 @@ describe('the workbench opened by a project switch owns its session', () => {
     return { api, client, container, stored, save, select, field, type, write };
   }
 
+  test('only a trusted local window remembers confirmed folders across switches', async () => {
+    const { client, container, select } = await projects('setup');
+    Object.assign(window, { location: { hostname: 'localhost' } });
+    const recent = () => container.find('*', el => el.className === 'recent-path');
+    expect(recent()).toBeUndefined();
+    client.health = { trusted_local: true, remote_auth: { is_remote: true } };
+    await renderWorkbench(client, 'en');
+    expect(recent()).toBeUndefined();
+    client.health = { trusted_local: true };
+    Object.assign(window, { location: { hostname: 'localhost.example.com' } });
+    await renderWorkbench(client, 'en');
+    expect(recent()).toBeUndefined();
+    Object.assign(window, { location: { hostname: 'localhost.' } });
+    await renderWorkbench(client, 'en');
+    for (const next of [beta, { path: '/repo', generation: 5 }, { ...beta, generation: 6 }]) {
+      select(next);
+      await act(async () => dispatchWorkspaceChanged(next));
+    }
+    expect(collectElements(recent()!, el => el.tagName === 'BUTTON').map(el => propsOf(el).title)).toEqual(['/repo']);
+    await renderWorkbench(client, 'en', undefined, undefined, { reconnecting: true });
+    expect(recent()).toBeUndefined();
+    await renderWorkbench(client, 'en');
+    expect(recent()?.textContent).not.toContain('/repo');
+  });
+
   test.each([
     ['browse', 'answer', 'blueprint', true], ['select', 'refresh', 'blueprint', true], ['create', 'answer', 'blueprint', true],
     ['browse', 'refresh', 'setup', true], ['select', 'answer', 'setup', true], ['browse', 'answer', 'setup', false],

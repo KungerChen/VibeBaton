@@ -1,12 +1,30 @@
-.guided-setup {
+.guided-setup,
+.guided-setup__card,
+.guided-setup__meta,
+.guided-setup__first-use,
+.guided-setup__presets,
+.guided-setup__drivers,
+.guided-setup__driver {
   display: flex;
   flex-direction: column;
+}
+
+.guided-setup__driver-head,
+.guided-setup__row,
+.guided-setup__title-group,
+.guided-setup__team-actions,
+.guided-setup__actions,
+.guided-setup__api-hint {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.guided-setup {
   gap: 1rem;
 }
 
 .guided-setup__card {
-  display: flex;
-  flex-direction: column;
   gap: 0.5rem;
   padding: 1rem;
   border: 1px solid var(--border);
@@ -25,12 +43,6 @@
   font-weight: var(--fw-strong);
 }
 
-.guided-setup__row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
 .guided-setup__row--spread {
   justify-content: space-between;
 }
@@ -39,31 +51,15 @@
   margin-inline-end: auto;
 }
 
+.guided-setup__title-group,
+.guided-setup__team-actions,
+.guided-setup__driver-head,
+.guided-setup__actions,
 .guided-setup__row--wrap {
   flex-wrap: wrap;
 }
 
-.guided-setup__title-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.guided-setup__count {
-  font-family: var(--font-mono);
-  font-size: var(--fs-meta);
-  font-variant-numeric: tabular-nums;
-  color: var(--muted-foreground);
-}
-
-.guided-setup__team-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
+.guided-setup__count,
 .guided-setup__version {
   color: var(--muted-foreground);
   font-family: var(--font-mono);
@@ -72,8 +68,6 @@
 }
 
 .guided-setup__meta {
-  display: flex;
-  flex-direction: column;
   gap: 0.25rem;
 }
 
@@ -86,8 +80,6 @@
 }
 
 .guided-setup__first-use {
-  display: flex;
-  flex-direction: column;
   gap: 0.5rem;
   min-width: 0;
   container-type: inline-size;
@@ -120,13 +112,6 @@
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
   font-weight: var(--fw-strong);
-}
-
-.guided-setup__role-grid thead th:first-child {
-  width: 22%;
-}
-
-.guided-setup__role-grid thead th:nth-child(2) {
   width: 22%;
 }
 
@@ -134,10 +119,8 @@
   width: 34%;
 }
 
-.guided-setup__role-grid thead th:nth-child(4) {
-  width: 22%;
-}
-
+.guided-setup__done-note,
+.guided-setup__role-label,
 .guided-setup__role-grid tbody th {
   color: var(--text-strong);
   font-weight: var(--fw-medium);
@@ -152,11 +135,6 @@
   .guided-setup__role-grid td {
     padding: 0.25rem;
   }
-}
-
-.guided-setup__role-label {
-  font-weight: var(--fw-medium);
-  color: var(--text-strong);
 }
 
 .guided-setup__input {
@@ -205,6 +183,7 @@
   cursor: not-allowed;
 }
 
+.guided-setup__done-note,
 .guided-setup__path,
 .guided-setup__git,
 .guided-setup__reason,
@@ -214,23 +193,40 @@
 .guided-setup__error {
   margin: 0;
   font-size: var(--fs-body);
-}
-
-.guided-setup__git[data-git='false'] {
-  color: var(--status-waiting);
+  overflow-wrap: anywhere;
 }
 
 .guided-setup__presets {
-  display: flex;
-  flex-direction: column;
   gap: 0.375rem;
   margin-top: 0.25rem;
   padding-top: 0.625rem;
   border-top: 1px solid var(--border);
 }
 
+.guided-setup__reason,
 .guided-setup__next {
   color: var(--muted-foreground);
+}
+
+.recent-path {
+  min-width: 0;
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+.recent-path summary {
+  direction: rtl;
+  list-style-position: inside;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.recent-path button {
+  display: block;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .guided-setup__error {
@@ -238,8 +234,6 @@
 }
 
 .guided-setup__drivers {
-  display: flex;
-  flex-direction: column;
   gap: 0;
   border-top: 1px solid var(--border);
   margin: 0;
@@ -248,19 +242,9 @@
 }
 
 .guided-setup__driver {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
   padding: 12px 0;
   border-bottom: 1px solid var(--border);
-}
-
-.guided-setup__driver-head,
-.guided-setup__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
 }
 
 .guided-setup__driver-name {
@@ -289,15 +273,12 @@
   color: var(--text-strong);
 }
 
+.guided-setup__git[data-git='false'],
 .guided-setup__driver .guided-setup__pill[data-status='installed_unauthenticated'],
 .guided-setup__driver .guided-setup__pill[data-status='missing'],
 .guided-setup__driver .guided-setup__pill[data-status='prereq_missing'],
 .guided-setup__driver .guided-setup__pill[data-status='keys_missing'] {
   color: var(--status-waiting);
-}
-
-.guided-setup__reason {
-  color: var(--muted-foreground);
 }
 
 .guided-setup__path code {
@@ -334,13 +315,6 @@
   font-size: var(--fs-meta);
 }
 
-.guided-setup__done-note {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
-}
-
 @keyframes guided-indeterminate {
   0% {
     transform: translateX(-100%);
@@ -351,11 +325,8 @@
 }
 
 .guided-setup__api-hint {
-  display: flex;
   flex-wrap: wrap;
-  align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.5rem;

@@ -30,7 +30,7 @@ import {
   carryRfcDraft, CrossReviewLaunchContext, crossReviewLaunchReducer, initialCrossReviewLaunch,
   needsCrossReviewConfirmation, useRfcCheckHints,
 } from '../inspector/launchWizard';
-import { dispatchWorkspaceChanged, sameWorkspace, subscribeWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
+import { dispatchWorkspaceChanged, isWorkspaceIdentity, sameWorkspace, subscribeWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { cn } from '../../lib/utils';
 import { TermHost } from '../term/TermHost';
 import { BottomDock, type DockAction } from './BottomDock';
@@ -855,7 +855,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   onPaletteTargetsChange, onWorkspaceLoaded, onBlueprintPending, onSelectedTaskChange }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>,
   upgradeSession?: ModelUpgradeSession,
   /** Only from the keyed host: the workspace this mount was opened for, null before any switch. */
-  selectedWorkspace?: WorkspaceIdentity | null) {
+  selectedWorkspace?: WorkspaceIdentity | null, recent?: RecentFolders) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
   const [firstUse, setFirstUse] = useState<FirstUseState>('loading');
@@ -1211,6 +1211,16 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const team = session && Object.keys(session.workflow.lineup.roles).length ? session.workflow.lineup.roles : lineup?.roles ?? null;
   // A ready tool without an auth check still counts as ready, but its sign-in is unverified.
   const setupInput = setupReport?.input;
+  const folder = setupInput?.workspace;
+  const matched = session && !guidedSession.loading && isWorkspaceIdentity(folder) && sameWorkspace(folder, loadedWorkspace ?? null)
+    && (!selectedWorkspace || sameWorkspace(folder, selectedWorkspace))
+    && (session.workspace_path === folder.path || (!selectedWorkspace && session.workspace_path === null));
+  useEffect(() => {
+    if (matched && folder.path && recent && recent.paths[0] !== folder.path
+      && guidedSession.canSave && !guidedSession.saving && !guidedSession.error) {
+      recent.update([folder.path, ...recent.paths.filter(path => path !== folder.path)].slice(0, 3));
+    }
+  }, [matched, folder, recent, guidedSession.canSave, guidedSession.saving, guidedSession.error]);
   const authUnverified = useMemo(() => unverifiedProviderIds(setupInput), [setupInput]);
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
   const checkFailed = recheckFailed || (setupReport !== null && readiness === null && !setupReport.checking);
@@ -2701,6 +2711,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 apiMode={apiMode}
                 onToast={onToast}
                 guidedSession={session && !resetBusy ? guidedSession : undefined}
+                recentPaths={matched && recent?.paths[0] === folder.path ? recent.paths : undefined}
                 workspaceHandoff={selectedWorkspace !== undefined}
                 onWorkspaceChanged={({ path, generation }, saveError) => {
                   if (saveError) onToast?.(saveError, 'err');
@@ -3142,16 +3153,32 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   );
 }
 
-function WorkspaceWorkbench({ draftRecovery, upgradeSession, selectedWorkspace, ...props }: GuidedWorkbenchProps & {
+const recentFolderHosts = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+type RecentFolders = { paths: string[]; update(paths: string[]): void };
+
+function WorkspaceWorkbench({ recent, draftRecovery, upgradeSession, selectedWorkspace, ...props }: GuidedWorkbenchProps & {
   draftRecovery: Map<string, BlueprintDraft>;
   upgradeSession: ModelUpgradeSession;
   selectedWorkspace: WorkspaceIdentity | null;
+  recent?: RecentFolders;
 }) {
-  return useGuidedWorkbenchView(props, draftRecovery, upgradeSession, selectedWorkspace);
+  return useGuidedWorkbenchView(props, draftRecovery, upgradeSession, selectedWorkspace, recent);
 }
 
 export function GuidedWorkbench(props: GuidedWorkbenchProps) {
+  const { client, apiMode, reconnecting, syncStatus } = props;
+  const local = client.mode === 'local' && (apiMode === undefined || apiMode === 'local')
+    && client.health?.trusted_local === true && !client.authRequired && !client.remoteAuthInfo?.is_remote
+    && !client.health.auth_required && !client.health.is_remote && !client.health.remote_auth && !reconnecting && syncStatus !== 'error'
+    && typeof window !== 'undefined' && recentFolderHosts.has((window.location?.hostname ?? '').replace(/\.+$/, ''));
+  const [source, setSource] = useState({ client, id: 0 });
+  const [paths, update] = useState<string[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceIdentity | null>(null);
+  if (source.client !== client) {
+    setSource({ client, id: source.id + 1 });
+    setWorkspace(null);
+  }
+  if (paths.length && (!local || source.client !== client)) update([]);
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
   const [failedDismissals, setFailedDismissals] = useState<ReadonlySet<string>>(() => new Set());
   const localUpgradeSession: ModelUpgradeSession = {
@@ -3164,6 +3191,7 @@ export function GuidedWorkbench(props: GuidedWorkbenchProps) {
     [props.client, props.apiMode, props.draftRecovery]);
   useEffect(() => subscribeWorkspaceChanged(setWorkspace), []);
   // A new workspace starts with its own session, readiness and run selection.
-  return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : undefined}
-    {...props} selectedWorkspace={workspace} draftRecovery={draftRecovery} upgradeSession={props.upgradeSession ?? localUpgradeSession} />;
+  return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : source.id}
+    {...props} recent={local ? { paths, update } : undefined} selectedWorkspace={workspace}
+    draftRecovery={draftRecovery} upgradeSession={props.upgradeSession ?? localUpgradeSession} />;
 }

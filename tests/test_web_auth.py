@@ -331,6 +331,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         st_reb, _, body_reb = self._raw_http("GET", "/api/health", headers={"Host": "evil.example"})
         self.assertEqual(st_reb, 401, body_reb)
         self.assertEqual(body_reb["status"], "auth_required")
+        self.assertNotIn("trusted_local", body_reb)
 
         # Proxy headers from loopback simulate Cloudflare Tunnel HTTPS remote access.
         tunnel_headers = {
@@ -379,6 +380,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         # Authenticated remote health reports is_remote=True & allow_remote_finalize=False.
         st_health, _, body_health = self._raw_http("GET", "/api/health", headers=authed_tunnel)
         self.assertEqual(st_health, 200, body_health)
+        self.assertIs(body_health["trusted_local"], False)
         self.assertTrue(body_health["remote_auth"]["is_remote"])
         self.assertFalse(body_health["remote_auth"]["allow_remote_finalize"])
 
