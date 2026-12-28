@@ -3605,6 +3605,8 @@ describe('entering Blueprint from a ready project', () => {
       const direct = action.startsWith('card-');
       const { api, client, container, onBlueprintPending, receipt, step, writes, recovery, toggle, profiles, workspace, save, scan } = await enter('slow', accept || action === 'focus', '', action === 'remote');
       const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+      const expectGuard = (pending = true) =>
+        expect.soft([canLeave(), onBlueprintPending.mock.lastCall]).toStrictEqual([!pending, [pending]]);
       const field = () => container.find('textarea', el => !!propsOf(el)['data-warm-draft']);
       expect(field()).toBeUndefined();
       await act(async () => { await vi.advanceTimersByTimeAsync(700); });
@@ -3726,20 +3728,20 @@ describe('entering Blueprint from a ready project', () => {
           expect(writes()).toEqual([input, stage]);
         }
         if (action.startsWith('switch-') || action.startsWith('away-') || action === 'remount-input') {
+          recovery.set('/model-only', { selected_l0_model: null });
           if (!entering && action !== 'remount-input') {
             await renderWorkbench(client, 'en', undefined, undefined, { active: false, draftRecovery: recovery, onBlueprintPending });
             const beta = deferred<Awaited<ReturnType<typeof api.getGuidedSession>>>();
             api.getGuidedSession.mockImplementationOnce(() => {
-              expect.soft(canLeave()).toBe(false);
-              expect.soft(onBlueprintPending).toHaveBeenLastCalledWith(true);
+              expectGuard();
               return beta.promise;
             });
             await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { path: '/beta', generation: 4 })));
-            expect.soft(canLeave()).toBe(false);
-            expect.soft(onBlueprintPending).toHaveBeenLastCalledWith(true);
+            expectGuard();
             await act(async () => beta.resolve({ ...await api.getGuidedSession(), active_stage: 'blueprint', workspace_path: '/beta' }));
-            expect(canLeave()).toBe(false);
+            expectGuard();
             await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, onBlueprintPending });
+            expectGuard();
           }
           await save({ active_stage: 'blueprint', revision: 4, brainstorm: { guided_input: 'Other window' } });
           await act(async () => dispatchWorkspaceChanged({ ...Object.assign(workspace, { path: '/repo', generation: 5 }) }));
@@ -3749,7 +3751,7 @@ describe('entering Blueprint from a ready project', () => {
           expect((await api.getGuidedSession()).brainstorm.guided_input).toBe('Other window');
           await click(container, session.restoreDraft);
           expect(api.saveGuidedSession).toHaveBeenLastCalledWith(input, workspace, 4);
-          return expect(canLeave()).toBe(true);
+          return expectGuard(false);
         }
         const again = action === 'restore-retry' || action === 'auto-conflict';
         const checked = deferred<void>();
