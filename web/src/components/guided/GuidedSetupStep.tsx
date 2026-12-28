@@ -1557,7 +1557,7 @@ function GuidedSetupBody({
     const active = activeRun.current;
     if (saved) {
       if (active && ['workspace', 'browse', 'create'].includes(active.key)) {
-        active.refresh = () => void rescanOrShowError(true);
+        active.refresh = () => void (readinessInputRef.current.workspace ? rescanOrShowError(true) : scan());
         return;
       }
       credentialVersion.current += 1;

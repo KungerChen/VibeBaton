@@ -634,7 +634,7 @@ function setupApi(statuses: Parameters<typeof scanResponse>[0], workspace: Works
 type SetupClient = ReturnType<typeof setupApi>;
 
 /** Lets the server keep these keys, so their rows can be edited; a save or clear updates their status. */
-function withKeys(api: SetupClient, stored: CredentialStatus[]) {
+function withKeys(api = setupApi(['missing', 'ready']), stored: CredentialStatus[] = [unsetKey('DEEPSEEK_API_KEY')]) {
   return {
     ...api,
     listCredentials: vi.fn(async () => stored),
@@ -831,6 +831,10 @@ function sessionFor(path: string, draft: string): GuidedSession {
   };
 }
 
+const parentSession = (draft = '') => ({
+  session: sessionFor('/repo', draft), loading: false, saving: false, error: null,
+  save: vi.fn(), flush: vi.fn(), reset: vi.fn(async () => sessionFor('/repo', '')), ensureLaunchRequestId: vi.fn(async () => 'request-id'),
+});
 function sessionBackedApi(generation?: number) {
   let currentPath = '/repo';
   const sessions = new Map<string, GuidedSession>([
@@ -987,17 +991,16 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     const api = withKeys(setupApi(['missing', 'missing']), [unsetKey('DEEPSEEK_API_KEY'), OPENAI_KEY]);
     const screen = await mountSetup(api, vi.fn(), { onToast });
     const copy = MESSAGES.en.credentials;
-    const attr = (name: string, key: string) => byAttr(screen, name, key);
 
     // Stored keys are editable; others in the list keep the read-only status pill.
-    expect(attr('data-credential-edit', 'DEEPSEEK_API_KEY')!.textContent).toBe(copy.set);
-    expect(attr('data-credential-edit', 'OPENAI_API_KEY')!.textContent).toBe(copy.replace);
-    expect(attr('data-credential-clear', 'OPENAI_API_KEY')).toBeDefined();
-    expect(attr('data-credential-edit', 'GEMINI_API_KEY')).toBeUndefined();
+    expect(byAttr(screen, 'data-credential-edit', 'DEEPSEEK_API_KEY')!.textContent).toBe(copy.set);
+    expect(byAttr(screen, 'data-credential-edit', 'OPENAI_API_KEY')!.textContent).toBe(copy.replace);
+    expect(byAttr(screen, 'data-credential-clear', 'OPENAI_API_KEY')).toBeDefined();
+    expect(byAttr(screen, 'data-credential-edit', 'GEMINI_API_KEY')).toBeUndefined();
     expect(screen.container.textContent).toContain('GEMINI_API_KEY');
     expect(screen.container.find('*', (node) => node.getAttribute('id') === 'settings-credentials')).toBeUndefined();
 
-    await screen.click(attr('data-credential-check', 'OPENAI_API_KEY')!);
+    await screen.click(byAttr(screen, 'data-credential-check', 'OPENAI_API_KEY')!);
     expect(api.verifyCredential).toHaveBeenCalledExactlyOnceWith('OPENAI_API_KEY');
     expect(screen.container.textContent).toContain(copy.verify.valid);
 
@@ -1007,17 +1010,16 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', false, expect.any(AbortSignal)], ['/repo', true]]);
     expect(screen.container.textContent).toContain(`${copy.savedAs} sk-...0000`);
 
-    await screen.click(attr('data-credential-clear', 'OPENAI_API_KEY')!);
-    await screen.click(attr('data-confirm-action', 'true')!);
+    await screen.click(byAttr(screen, 'data-credential-clear', 'OPENAI_API_KEY')!);
+    await screen.click(byAttr(screen, 'data-confirm-action', 'true')!);
     expect(api.saveCredentials).toHaveBeenLastCalledWith({ OPENAI_API_KEY: '' });
     expect(onToast).toHaveBeenLastCalledWith(copy.clearedToast, 'ok');
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
   });
 
   test('without a toast callback the key list stays read-only, as before', async () => {
-    const listCredentials = vi.fn(async () => []);
-    const screen = await mountSetup(Object.assign(setupApi(['missing', 'missing']), { listCredentials, saveCredentials: vi.fn() }));
-    expect(listCredentials).not.toHaveBeenCalled();
+    const screen = await mountSetup(withKeys(setupApi(['missing', 'missing']), []));
+    expect(screen.api.listCredentials).not.toHaveBeenCalled();
     expect(screen.container.find('*', (node) => node.getAttribute('data-credential-edit') !== null)).toBeUndefined();
     expect(screen.container.textContent).toContain('DEEPSEEK_API_KEY');
   });
@@ -1048,7 +1050,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
   });
 
   test('saving a key while an earlier scan is still out shows the scan started after the save', async () => {
-    const api = withKeys(setupApi(['missing', 'missing']), [unsetKey('DEEPSEEK_API_KEY')]);
+    const api = withKeys(setupApi(['missing', 'missing']));
     const before = scanResponse(['ready', 'missing'], { keys_needed: ['DEEPSEEK_API_KEY'] });
     const earlier = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
     api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing']));
@@ -1062,15 +1064,17 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
   });
 });
 
+async function applyFolder(screen: Screen, path = '/next') {
+  await typePath(screen, path);
+  await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+}
+const firstFolder = (folder: WorkspaceInfo) => ({
+  ...setupApi(['missing', 'ready']), getWorkspaceInfo: vi.fn().mockResolvedValueOnce(folder).mockResolvedValue(repo),
+});
 describe('GuidedSetupStep workspace and scan coordination', () => {
   const setup = MESSAGES.en.guided.setup;
-  const openFolder = (folder: WorkspaceInfo) => {
-    const api = setupApi(['missing', 'ready']);
-    api.getWorkspaceInfo.mockResolvedValueOnce(folder);
-    return mountSetup(api);
-  };
   test('Git initialization requires the current path and unlocks continuing after the first commit', async () => {
-    const { api, ...screen } = await openFolder({ ...noHistory });
+    const { api, ...screen } = await mountSetup(firstFolder({ ...noHistory }));
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
     await typePath(screen, '/next');
     expect(propsOf(screen.button(setup.initGit)).disabled).toBe(true);
@@ -1090,7 +1094,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('creation requires a capable host and a versioned source workspace', async () => {
-    const { api, ...screen } = await openFolder(boundRepo);
+    const { api, ...screen } = await mountSetup(firstFolder(boundRepo));
     expect(screen.container.textContent).not.toContain(MESSAGES.en.unattended.create);
     await screen.unmount();
     const createWorkspace = vi.fn();
@@ -1210,11 +1214,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     const { client, calls: events } = sessionBackedApi();
     const screen = await mountSetup(client, vi.fn(), {
       guidedSession: {
-        session: sessionFor('/repo', '# Old draft'), loading: false, saving: false, error: null,
+        ...parentSession('# Old draft'),
         save: vi.fn((patch: GuidedSessionPatch) => { events.push(`save:${patch.workspace_path}`); }),
         flush: vi.fn(async () => { events.push('flush'); return sessionFor('/repo', '# Old draft'); }),
-        reset: vi.fn(async () => sessionFor('/repo', '')),
-        ensureLaunchRequestId: vi.fn(async () => 'request-id'),
       },
       onWorkspaceChanged: (info) => events.push(`changed:${info.path}`),
     });
@@ -1239,8 +1241,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(screen.container.textContent).not.toContain(setup.resetPath);
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(false);
 
-    await typePath(screen, '/next');
-    await screen.click(screen.button(setup.applyPath));
+    await applyFolder(screen);
     expect(api.selectWorkspace).toHaveBeenCalledExactlyOnceWith('/next');
     await screen.click(screen.button(setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
@@ -1295,14 +1296,11 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     vi.fn<() => Promise<T | U>>().mockImplementationOnce(async () => initial).mockImplementationOnce(() => next);
   const channelText = (screen: Screen, part: 'models' | 'window') => byAttr(screen, `data-channel-${part}`, 'claude_sub')?.textContent;
 
-  const failRegistry = (api: SetupClient) => api.getCliRegistry.mockRejectedValueOnce(new Error('Registry unavailable'));
-  async function applyFolder(screen: Screen, path = '/next') {
-    await typePath(screen, path);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
+  function failRegistry(api = setupApi(['missing', 'ready'])) {
+    api.getCliRegistry.mockRejectedValueOnce(new Error('Registry unavailable'));
+    return api;
   }
-  async function mountReporting(source?: SetupClient | ((api: SetupClient) => void), extra: Partial<Setup.GuidedSetupStepProps> = {}) {
-    const api = source && typeof source !== 'function' ? source : setupApi(['missing', 'ready']);
-    if (typeof source === 'function') source(api);
+  async function mountReporting(api: SetupClient = setupApi(['missing', 'ready']), extra: Partial<Setup.GuidedSetupStepProps> = {}) {
     const reports: Setup.SetupReadinessReport[] = [];
     const screen = await mountSetup(api, vi.fn(), { ...extra, onReadiness: report => { reports.push(report); } });
     return { api, reports, screen, providers: () => reports.at(-1)!.input.configuredProviders };
@@ -1364,8 +1362,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test('reports what readiness is computed from, and Continue follows the same verdict', async () => {
-    const { api, screen, reports } = await mountReporting(mock =>
-      mock.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, has_commits: false }));
+    const { api, screen, reports } = await mountReporting(firstFolder({ ...repo, has_commits: false }));
     const first = reports.at(-1)!;
     expect(first.checking).toBe(false);
     expect(Setup.workspaceReadiness(first.input)).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
@@ -1396,12 +1393,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test('a bound workspace rejects a different project on the very first check', async () => {
-    const guidedSession = {
-      workspace: { path: '/repo', generation: 3 }, session: sessionFor('/repo', ''), loading: false, saving: false,
-      error: null, save: vi.fn(), flush: vi.fn(), reset: vi.fn(), ensureLaunchRequestId: vi.fn(),
-    };
-    const { api, reports } = await mountReporting(mock =>
-      mock.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, path: '/beta', generation: 4 }), { guidedSession });
+    const guidedSession = { ...parentSession(), workspace: { path: '/repo', generation: 3 } };
+    const { api, reports } = await mountReporting(firstFolder({ ...repo, path: '/beta', generation: 4 }), { guidedSession });
     expect(api.scanCliRegistry).not.toHaveBeenCalled();
     expect(reports.at(-1)!.input.workspace).toBeNull();
     expect((await act(reports.at(-1)!.recheck))?.workspace).toEqual(repo);
@@ -1476,11 +1469,9 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect([api.getWorkspaceInfo, api.getCliRegistry, api.getLineupProfiles].map((read) => read.mock.calls.length)).toEqual([3, 3, 3]);
   });
 
-  test.each([
-    ['resolve', 'GET'], ['reject', 'GET'], ['resolve', 'POST'], ['reject', 'POST'],
-    ['resolve', 'recheck'], ['reject', 'recheck'], ['resolve', 'saved key'], ['reject', 'saved key'],
-  ] as const)('a retry that %ss late, after a %s replaced it, changes nothing, and a typed path waits for the user', async (ending, newer) => {
-    const api = withKeys(setupApi(['missing', 'ready']), [unsetKey('DEEPSEEK_API_KEY')]);
+  test.each(['GET', 'POST', 'recheck', 'saved key'].flatMap(newer => ['resolve', 'reject'].map(ending => [ending, newer])))(
+    'a retry that %ss late, after a %s replaced it, changes nothing, and a typed path waits for the user', async (ending, newer) => {
+    const api = withKeys();
     const loaded = newer === 'GET' || newer === 'POST';
     if (!loaded) api.getWorkspaceInfo.mockRejectedValueOnce(new Error('Folder unavailable'));
     const { screen, reports } = await mountReporting(api, { autoContinue: !loaded, onToast: vi.fn() });
@@ -1513,7 +1504,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   test.each(['folder', 'scan', 'unmount', 'switch failure', 'unmount failure'])('drops a replaced retry (%s)', async stage => {
     const failed = stage.endsWith('failure');
     const unmount = stage.startsWith('unmount');
-    const { api, screen, reports } = await mountReporting(failed ? undefined : failRegistry);
+    const { api, screen, reports } = await mountReporting(failed ? undefined : failRegistry());
     if (!failed) {
       expect(reports.at(-1)!.checking).toBe(false);
       expect(Setup.workspaceReadiness(reports.at(-1)!.input)).toBeNull();
@@ -1539,9 +1530,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test.each(['key', 'settings', 'switch', 'key failure', 'settings failure', 'check failed'])('first acceptance survives refresh: %s', async source => {
-    const api = withKeys(setupApi(['missing', 'ready']), [unsetKey('DEEPSEEK_API_KEY')]);
     const save = vi.fn<(team: RecommendedLineup) => Promise<void>>().mockResolvedValue(undefined);
-    const { screen, reports } = await mountReporting(api, { firstUse: 'first', onToast: vi.fn(), onAcceptRecommendation: save });
+    const { api, screen, reports } = await mountReporting(withKeys(), { firstUse: 'first', onToast: vi.fn(), onAcceptRecommendation: save });
     const pending = deferNext<void>(save);
     await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
     api.scanCliRegistry.mockResolvedValue({ ...scanResponse(['ready', 'ready']), lineup: teamOf(everyRole(sixRoles, 'dsh_opencode')) });
@@ -1567,10 +1557,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test.each(['auto', 'manual', 'continue'])('a successful check during %s folder save completes entry once', async action => {
-    const session = sessionFor('/repo', '');
-    const saved = deferred<GuidedSession>();
-    const guidedSession = { session, save: vi.fn(), loading: false, saving: false, error: null,
-      flush: vi.fn(() => saved.promise), reset: vi.fn(), ensureLaunchRequestId: vi.fn() };
+    const guidedSession = parentSession();
+    const saved = deferNext<GuidedSession>(guidedSession.flush);
     const manual = vi.fn();
     const { screen, reports } = await mountReporting(undefined, { guidedSession, autoContinue: action === 'auto',
       firstUse: action === 'manual' ? 'first' : undefined, onConfigureManually: manual });
@@ -1579,11 +1567,24 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(guidedSession.flush).toHaveBeenCalledOnce();
     await act(reports.at(-1)!.recheck);
     expect(screen.onReady).not.toHaveBeenCalled();
-    await act(async () => saved.resolve(session));
+    await act(async () => saved.resolve(guidedSession.session));
     expect(screen.onReady).toHaveBeenCalledOnce();
     expect(manual).toHaveBeenCalledTimes(action === 'manual' ? 1 : 0);
   });
 
+  test.each([true, false])('a saved key retries the failed initial read after switching (browse: %s)', async browse => {
+    const api = withKeys(failRegistry(setupApi(['missing', 'ready'], boundRepo)));
+    const pending = deferNext<WorkspaceInfo>(api.selectWorkspace);
+    const browseWorkspace = async () => ({ cancelled: true, path: null, workspace: await pending.promise });
+    const { screen } = await mountReporting(Object.assign(api, { browseWorkspace }), { onToast: vi.fn() });
+    if (browse) await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+    else await applyFolder(screen);
+    await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
+    await act(async () => browse ? pending.resolve(repo) : pending.reject(new Error('Cannot open folder')));
+    expect(screen.container.textContent).not.toMatch(/TypeError|Cannot destructure|Cannot read properties/);
+    expect(api.getCliRegistry).toHaveBeenCalledTimes(2);
+    expect(api.scanCliRegistry).toHaveBeenCalledExactlyOnceWith(repo.path, true, expect.any(AbortSignal), identity);
+  });
   describe.each(['/next', '/repo'])('opening %s', path => {
     test.each([
       'key first', 'scan first', 'source conflict', 'late source', 'switch failed', 'both failed',
@@ -1593,7 +1594,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       const target = { path, generation: 2 };
       const api = setupApi(login ? ['installed_unauthenticated', 'missing'] : ['missing', 'ready'], boundRepo);
       const getModelCatalog = vi.fn(async () => catalogOf(false, opus));
-      const keys = withKeys(api, [unsetKey('DEEPSEEK_API_KEY')]);
+      const keys = withKeys(api);
       const { screen, reports } = await mountReporting(late ? api : Object.assign({}, keys, { getModelCatalog }), { onToast: vi.fn() });
       if (login) await screen.click(screen.button(MESSAGES.en.guided.setup.login));
       const save = !late && deferNext<CredentialStatus[]>(keys.saveCredentials);
@@ -1636,8 +1637,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test.each(['GET', 'POST', 'Git first', 'Git last'])('%s during a full check', async stage => {
-    const api = withKeys(setupApi(['missing', 'ready'], boundRepo), [unsetKey('DEEPSEEK_API_KEY')]);
-    const { screen, reports } = await mountReporting(api, { onToast: vi.fn() });
+    const { api, screen, reports } = await mountReporting(withKeys(setupApi(['missing', 'ready'], boundRepo)), { onToast: vi.fn() });
     expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe('ready');
     const git = stage.startsWith('Git');
     if (stage !== 'GET') api.getWorkspaceInfo.mockResolvedValueOnce({ ...boundRepo, is_git_repo: !git, has_commits: false });
