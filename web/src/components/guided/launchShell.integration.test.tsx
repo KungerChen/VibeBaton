@@ -4,13 +4,18 @@ import { ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedS
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
-import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, deferred, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import type { ReviewSettings } from './reviewSeparation';
 import { LaunchPolicySlot } from './LaunchPolicySlot';
 import { SceneModeOffer } from './SceneModeOffer';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
+
+const cooldown = (provider = 'codex_sub'): ProviderQuotaEntry[] => [{
+  provider, cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
+  quota_kind: 'unknown', rate_limit_summary: '',
+}];
 
 const RFC = '# Service status\n\n## Goals\n\nShow the latest health check to operators.\n\n'
   + '## Constraints\n\nKeep the existing health API.\n\n## Non-Goals\n\nAdding login.\n\n'
@@ -36,7 +41,7 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
   const client = new BatonApiClient('', async url => { throw new Error(String(url)); });
   client.mode = 'local';
   const session: GuidedSession = {
-    schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
+    schema_version: 1, active_stage: 'blueprint', workspace_path: workspace.path, active_run_id: null,
     brainstorm: {
       messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false,
       guided_entry: 'paste', guided_pasted_rfc: RFC,
@@ -112,26 +117,29 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     || el.getAttribute('aria-hidden') === 'true' || (el.tagName === 'DIALOG' && !el.open);
   const primary = () => collectElements(doc.body, el => el.getAttribute('data-primary') === 'true'
     && !hidden(el) && !findAncestor(el, hidden));
-  const find = (name: string) => collectElements(doc.body, el => el.className.split(' ').includes(name))[0];
+  const find = (name: string) => collectElements(doc.body, el => el.className.split(/\s+/).includes(name))[0];
+  const check = (state: string, count: number) => {
+    for (const name of ['readiness-capsule', 'guided-launch-bar']) {
+      expect(find(name).getAttribute('data-state')).toBe(state);
+      expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
+    }
+    return find('readiness-capsule');
+  };
   const click = (el: TestElement) => act(async () => {
     el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
-  return { doc, primary, find, click, show, client };
+  return { doc, primary, find, check, click, show, client };
 }
 
 test.each([
   [repo, 'other', 'ready', 0],
+  [{ ...repo, path: '/other' }, 'other', 'ready', 0],
   [repo, 'codex_sub', 'cooldown', 1],
   [{ ...repo, has_commits: false }, 'codex_sub', 'blocked', 2],
 ] as const)('工作区和渠道变化时胶囊与开始施工栏同步显示 %s / %s / %s', async (workspace, provider, state, count) => {
-  const { find } = await mountShell(workspace, [{
-    provider, cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
-    quota_kind: 'unknown', rate_limit_summary: '',
-  }]);
-  for (const name of ['readiness-capsule', 'guided-launch-bar']) {
-    expect(find(name).getAttribute('data-state')).toBe(state);
-    expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
-  }
+  const { find, check } = await mountShell(workspace, cooldown(provider));
+  check(state, count);
+  expect(find('readiness-capsule__folder').textContent).toBe(workspace.path.slice(1));
   if (state === 'ready') expect(find('readiness-capsule__quota-pill')).toBeUndefined();
 });
 
@@ -250,16 +258,7 @@ test('the note about a missing project config goes once Settings wrote one', asy
 });
 
 test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned', async () => {
-  const { find, show, click, client } = await mountShell(repo, [{
-    provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
-    quota_kind: 'unknown', rate_limit_summary: '',
-  }]);
-  const check = (state: string, count: number) => {
-    for (const name of ['readiness-capsule', 'guided-launch-bar']) {
-      expect(find(name).getAttribute('data-state')).toBe(state);
-      expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
-    }
-  };
+  const { find, show, client, check, click } = await mountShell(repo, cooldown());
   check('cooldown', 1);
   const button = find('action-dock__primary');
   expect(find('guided-launch-bar__launch')).toBe(button);
@@ -274,16 +273,23 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   await show({ liveNowSec: LAUNCH_NOW_SEC + 60 });
   check('ready', 0);
   vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
-  let finish!: (workspace: WorkspaceInfo) => void;
-  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  const scan = await vi.mocked(client.scanCliRegistry).mock.results[0].value;
-  vi.mocked(client.scanCliRegistry).mockResolvedValueOnce({
+  const scans = vi.mocked(client.scanCliRegistry);
+  const scan = await scans.mock.results[0].value;
+  const pending = deferred<WorkspaceInfo>();
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(pending.promise);
+  const refresh = () => click(find('readiness-capsule__refresh'));
+  const before = scans.mock.calls.length;
+  await refresh();
+  check('checking', 0);
+  await act(async () => pending.resolve({ ...repo, path: '/other' }));
+  expect(check('blocked', 1).getAttribute('data-failed')).toBe('true');
+  expect(find('readiness-capsule__folder').textContent).toBe('repo');
+  expect(scans).toHaveBeenCalledTimes(before);
+  scans.mockResolvedValueOnce({
     ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
   });
-  await click(find('readiness-capsule__refresh'));
-  check('checking', 0);
-  await act(async () => finish({ ...repo, path: '/other' }));
-  expect(find('readiness-capsule__folder').textContent).toBe('other');
+  await refresh();
+  expect(scans).toHaveBeenLastCalledWith('/repo', true);
   check('partial', 1);
 });
 

@@ -276,10 +276,10 @@ describe('dock interactions', () => {
   }
 
   test.each([
-    ['{"verdict":"PASS","summary":"**Checks passed**"}', '<strong>Checks passed</strong>', '  &quot;verdict&quot;: &quot;PASS&quot;'],
-    ['["first","second"]', '', '  &quot;second&quot;'],
-    ['{"summary":" ","result":"**Fallback summary**"}', '<strong>Fallback summary</strong>', '  &quot;result&quot;:'],
-  ])('formats JSON artifacts and Markdown prompts, and can return both to raw text', async (output, summary, indentedJson) => {
+    ['{"verdict":"PASS","summary":"**Checks passed**"}', '<strong>Checks passed</strong>'],
+    ['["first","second"]', ''],
+    ['{"summary":" ","result":"**Fallback summary**"}', '<strong>Fallback summary</strong>'],
+  ])('formats JSON artifact %s and Markdown prompts, and can return both to raw text', async (output, summary) => {
     const prompt = '## Instructions\n\n- One step\n\n<img src=x onerror=alert(1)> [bad](javascript:alert(1))';
     const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
       output: { text: output, truncated: false, bytes: output.length },
@@ -287,11 +287,11 @@ describe('dock interactions', () => {
     const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' }, { loadArtifact: vi.fn().mockResolvedValue(artifact) });
     const button = (label: string) => dock.one((el) => el.tagName === 'BUTTON' && el.textContent === label);
     await clickNode(dock.call(2));
-
+    await act(async () => { await import('../ui/markdown/highlighter'); });
     const formatted = dock.text();
     expect(formatted.match(/data-artifact-view="markdown"/g)).toHaveLength(2);
     expect(formatted).toMatch(/<pre><code>[\s\S]*?<\/code><\/pre>/);
-    expect(formatted.replace(/<span data-code="\w+">([\s\S]*?)<\/span>/g, '$1')).toContain('\n' + indentedJson);
+    expect(dock.container.find('pre')?.textContent).toBe(JSON.stringify(JSON.parse(output), null, 2));
     if (summary) expect(formatted).toContain(summary);
     expect(formatted).toContain('<h2>Instructions</h2>');
     expect(formatted).toContain('<li>One step</li>');

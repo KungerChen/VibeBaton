@@ -5,10 +5,12 @@ import { ApiError, type BatonApiClient } from '../../api/client';
 import type { CliDriver, CliInstallResult, CliLoginResult, CliRegistryScanResponse, CliScanEntry, GuidedSession, GuidedSessionPatch, ModelCatalogEntry, RecommendedLineup, WorkspaceInfo, WorktreePresetsResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
+import { dispatchWorkspaceChanged, dispatchWorkspaceReadinessChanged } from '../../lib/workspaceEvents';
 import { deferred, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import * as Setup from './GuidedSetupStep';
+
+const { getEventListeners } = await vi.importActual<{ getEventListeners(target: EventTarget, type: string): unknown[] }>('node:events');
 
 const dsh: CliDriver = {
   id: 'dsh', name: 'DeepSeek Harness', tier: 'official', binary: 'dsh',
@@ -52,13 +54,11 @@ function renderRow(overrides: Partial<Setup.GuidedDriverRowProps>): string {
   }));
 }
 
-describe('driverDisplayName', () => {
-  test('shows DeepSeek Harness for dsh and the registry name otherwise', () => {
-    expect(Setup.driverDisplayName({ id: 'dsh', name: 'DeepSeek Harness' })).toBe('DeepSeek Harness');
-    expect(Setup.driverDisplayName({ id: 'dsh', name: 'dsh_opencode' })).toBe('DeepSeek Harness');
-    expect(Setup.driverDisplayName({ id: 'claude', name: 'Claude Code' })).toBe('Claude Code');
-    expect(Setup.driverDisplayName({ id: 'qwen', name: '  ' })).toBe('qwen');
-  });
+test('driverDisplayName: shows DeepSeek Harness for dsh and the registry name otherwise', () => {
+  expect(Setup.driverDisplayName({ id: 'dsh', name: 'DeepSeek Harness' })).toBe('DeepSeek Harness');
+  expect(Setup.driverDisplayName({ id: 'dsh', name: 'dsh_opencode' })).toBe('DeepSeek Harness');
+  expect(Setup.driverDisplayName({ id: 'claude', name: 'Claude Code' })).toBe('Claude Code');
+  expect(Setup.driverDisplayName({ id: 'qwen', name: '  ' })).toBe('qwen');
 });
 
 describe('lineupSummary', () => {
@@ -77,80 +77,58 @@ describe('lineupSummary', () => {
   });
 });
 
-describe('install consent guard', () => {
-  test('canInstall needs a missing CLI and ticked consent', () => {
-    expect(Setup.canInstall(entry('missing'), true)).toBe(true);
-    expect(Setup.canInstall(entry('missing'), false)).toBe(false);
-    expect(Setup.canInstall(entry('ready'), true)).toBe(false);
-    expect(Setup.canInstall(entry('prereq_missing'), true)).toBe(false);
-    expect(Setup.canInstall(undefined, true)).toBe(false);
-  });
-
-  test('installCli is never called without consent', async () => {
-    const api = { installCli: vi.fn() };
-    expect(await Setup.installWithConsent(api, entry('missing'), false)).toBe(false);
-    expect(await Setup.installWithConsent(api, entry('ready'), true)).toBe(false);
-    expect(await Setup.installWithConsent(api, undefined, true)).toBe(false);
-    expect(api.installCli).not.toHaveBeenCalled();
-  });
-
-  test('install payload is exactly { cliId, confirmed: true }', async () => {
-    const api = { installCli: vi.fn().mockResolvedValue(installResult()) };
-    expect(await Setup.installWithConsent(api, entry('missing'), true)).toBe(true);
-    expect(api.installCli).toHaveBeenCalledTimes(1);
-    expect(api.installCli.mock.calls[0]).toEqual([{ cliId: 'dsh', confirmed: true }]);
-  });
-
-  test('installWithConsent surfaces installer failure when ok is false', async () => {
-    const api = { installCli: vi.fn().mockResolvedValue(installResult({ ok: false, returncode: 1, output: 'EACCES permission denied' })) };
-    await expect(Setup.installWithConsent(api, entry('missing'), true)).rejects.toThrow('EACCES permission denied');
-  });
+test.each([
+  [entry('missing'), false], [entry('ready'), true], [entry('prereq_missing'), true], [undefined, true],
+] as const)('install stays blocked for %o with consent %s', async (driver, consent) => {
+  const api = { installCli: vi.fn() };
+  expect(Setup.canInstall(driver, consent)).toBe(false);
+  expect(await Setup.installWithConsent(api, driver, consent)).toBe(false);
+  expect(api.installCli).not.toHaveBeenCalled();
 });
 
-describe('initGitAndRefresh', () => {
-  test.each([undefined, 4])('initializes the shown Git folder then re-reads it (generation %s)', async generation => {
-    const shown = generation ? { ...noHistory, generation } : undefined;
-    const after = shown ?? repo;
-    const order: string[] = [];
-    const api = {
-      initGitWorkspace: vi.fn(async () => { order.push('init'); return { ...after, created: true }; }),
-      getWorkspaceInfo: vi.fn(async () => { order.push('info'); return after; }),
-    };
-    await expect(Setup.initGitAndRefresh(api, shown)).resolves.toEqual(after);
-    expect(order).toEqual(['init', 'info']);
-    expect(api.initGitWorkspace).toHaveBeenCalledWith(generation ? { path: '/repo', generation: 4 } : undefined);
-  });
+test('only a missing tool with consent sends the exact install request and surfaces failure', async () => {
+  const api = { installCli: vi.fn().mockResolvedValueOnce(installResult())
+    .mockResolvedValueOnce(installResult({ ok: false, returncode: 1, output: 'EACCES permission denied' })) };
+  const driver = entry('missing');
+  expect(Setup.canInstall(driver, true)).toBe(true);
+  expect(await Setup.installWithConsent(api, driver, true)).toBe(true);
+  expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
+  await expect(Setup.installWithConsent(api, driver, true)).rejects.toThrow('EACCES permission denied');
 });
 
-describe('workspace history gate', () => {
-  test('a repo without a first commit asks for one and blocks the build', () => {
-    const empty = { ...repo, has_commits: false };
-    expect(Setup.workspaceHistoryState(empty)).toBe('no-commits');
-    expect(Setup.historyAllowsBuild(empty)).toBe(false);
-    const notGit = { ...noHistory };
-    expect(Setup.workspaceHistoryState(notGit)).toBe('missing');
-    expect(Setup.historyAllowsBuild(notGit)).toBe(false);
-  });
+const repo: WorkspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false };
+const noHistory = { ...repo, is_git_repo: false, branch: null, has_commits: false };
 
-  test('a repo with commits, or no info yet, lets the build continue', () => {
-    expect(Setup.workspaceHistoryState(repo)).toBe('ready');
-    expect(Setup.historyAllowsBuild(repo)).toBe(true);
-    expect(Setup.workspaceHistoryState(null)).toBe('unknown');
-    expect(Setup.historyAllowsBuild(null)).toBe(true);
-  });
+test.each([
+  { shown: undefined, expected: undefined },
+  { shown: { ...noHistory, generation: 4 }, expected: { path: '/repo', generation: 4 } },
+])('initGitAndRefresh initializes Git then reloads the workspace with binding $expected', async ({ shown, expected }) => {
+  const after = shown ?? { ...repo };
+  const order: string[] = [];
+  const api = {
+    initGitWorkspace: vi.fn(async () => { order.push('init'); return { ...after, created: true }; }),
+    getWorkspaceInfo: vi.fn(async () => { order.push('info'); return after; }),
+  };
+  const refreshed = shown ? Setup.initGitAndRefresh(api, shown) : Setup.initGitAndRefresh(api);
+  await expect(refreshed).resolves.toEqual(after);
+  expect(order).toEqual(['init', 'info']);
+  expect(api.initGitWorkspace).toHaveBeenCalledWith(expected);
 });
 
-describe('confirmLineup', () => {
-  test('a ready lineup triggers onReady with that lineup; otherwise nothing fires', () => {
-    const onReady = vi.fn();
-    const ready = lineup(true);
-    expect(Setup.confirmLineup(ready, onReady)).toBe(true);
-    expect(onReady).toHaveBeenCalledWith(ready);
-    onReady.mockClear();
-    expect(Setup.confirmLineup(lineup(false), onReady)).toBe(false);
-    expect(Setup.confirmLineup(null, onReady)).toBe(false);
-    expect(onReady).not.toHaveBeenCalled();
-  });
+test.each([
+  { workspace: { ...repo, has_commits: false }, state: 'no-commits', allowed: false },
+  { workspace: { ...noHistory }, state: 'missing', allowed: false },
+  { workspace: repo, state: 'ready', allowed: true },
+  { workspace: null, state: 'unknown', allowed: true },
+])('workspace history gate detects $state and sets build permission to $allowed', ({ workspace, state, allowed }) => {
+  expect(Setup.workspaceHistoryState(workspace)).toBe(state);
+  expect(Setup.historyAllowsBuild(workspace)).toBe(allowed);
+});
+
+test.each([lineup(true), lineup(false), null])('confirmLineup only hands off a ready team: %o', team => {
+  const onReady = vi.fn();
+  expect(Setup.confirmLineup(team, onReady)).toBe(!!team?.ready);
+  expect(onReady.mock.calls).toEqual(team?.ready ? [[team]] : []);
 });
 
 describe('GuidedDriverRow', () => {
@@ -300,14 +278,12 @@ describe('CLI filtering and team lineup customization helpers', () => {
   const claude: CliDriver = { ...dsh, id: 'claude', name: 'Claude Code', binary: 'claude', provider_ids: ['claude_sub'] };
   const codex: CliDriver = { ...dsh, id: 'codex', name: 'Codex CLI', binary: 'codex', provider_ids: ['codex_sub'] };
   const opencode: CliDriver = { ...dsh, id: 'opencode', name: 'OpenCode', binary: 'opencode', provider_ids: ['dsh_opencode'] };
+  const filterEntries = (dsh: CliScanEntry, claude: CliScanEntry): Record<string, CliScanEntry> =>
+    ({ dsh, claude, codex: entry('missing', 'codex') });
 
   test('filterDrivers filters all, ready, and needs_setup entries', () => {
     const drivers = [dsh, claude, codex];
-    const entries: Record<string, CliScanEntry> = {
-      dsh: entry('ready', 'dsh'),
-      claude: entry('installed_unauthenticated', 'claude'),
-      codex: entry('missing', 'codex'),
-    };
+    const entries = filterEntries(entry('ready', 'dsh'), entry('installed_unauthenticated', 'claude'));
     expect(Setup.filterDrivers(drivers, entries, 'all').map((d) => d.id)).toEqual(['dsh', 'claude', 'codex']);
     expect(Setup.filterDrivers(drivers, entries, 'ready').map((d) => d.id)).toEqual(['dsh']);
     expect(Setup.filterDrivers(drivers, entries, 'needs_setup').map((d) => d.id)).toEqual(['claude', 'codex']);
@@ -329,11 +305,10 @@ describe('CLI filtering and team lineup customization helpers', () => {
   });
 
   test('a tool that needs a key is filtered with the tools that need setup', () => {
-    const entries: Record<string, CliScanEntry> = {
-      dsh: { ...entry('ready', 'dsh'), keys_needed: ['OPENCODE_API_KEY'] },
-      claude: { ...entry('ready', 'claude'), keys_needed: [] },
-      codex: entry('missing', 'codex'),
-    };
+    const entries = filterEntries(
+      { ...entry('ready', 'dsh'), keys_needed: ['OPENCODE_API_KEY'] },
+      { ...entry('ready', 'claude'), keys_needed: [] },
+    );
     expect(Setup.filterDrivers([dsh, claude, codex], entries, 'ready').map((d) => d.id)).toEqual(['claude']);
     expect(Setup.filterDrivers([dsh, claude, codex], entries, 'needs_setup').map((d) => d.id)).toEqual(['dsh', 'codex']);
   });
@@ -374,9 +349,7 @@ describe('CLI filtering and team lineup customization helpers', () => {
     // Gemini CLI does not offer the Gemini 4 line, so L0 goes to Claude; with no Codex list the offline
     // catalog only vouches for low/medium/high, so Sol's max becomes high.
     expect(tiered.model_overrides).toEqual({
-      brainstorm_and_final_gate: 'claude_sub:claude-fable-5-2@medium',
-      tactical_planner: 'claude_sub:claude-opus-5-5@medium',
-      critical_executor: 'codex_sub:gpt-6.2-sol@high',
+      ...byRole('claude_sub:claude-fable-5-2@medium', 'claude_sub:claude-opus-5-5@medium', 'codex_sub:gpt-6.2-sol@high'),
       bulk_worker: 'dsh_opencode:deepseek-v4.1-flash@max',
     });
 
@@ -473,26 +446,19 @@ describe('scheduleStaleCatalogRefetch', () => {
   });
 });
 
-describe('providerTemplateSupport', () => {
-  test('reads which pickers the loaded command template actually uses', () => {
-    expect(Setup.providerTemplateSupport(['claude', '-p', '--model', '{model_name}', '--effort', '{effort}'])).toEqual({ model: true, effort: true });
-    expect(Setup.providerTemplateSupport(['gemini', '--model', '{model_name}', '-p', '.'])).toEqual({ model: true, effort: false });
-    expect(Setup.providerTemplateSupport(['dsh', '--profile', 'headless', '--json', '-'])).toEqual({ model: false, effort: false });
-    // {model} carries the whole model@effort spec.
-    expect(Setup.providerTemplateSupport(['tool', '--model={model}'])).toEqual({ model: true, effort: true });
-  });
-
-  test('DSH reads model@effort from VIBEBATON_MODEL through the bundled patch file', () => {
-    const dshCommand = [
-      'dsh', '--profile', 'headless', '--patch', '{package_root}/presets/dsh-headless-opencode-go.patch.yml', '--json', '-',
-    ];
-    expect(Setup.providerTemplateSupport(dshCommand)).toEqual({ model: true, effort: true });
-  });
-
-  test('HTTP providers (no command) and unknown providers keep both pickers', () => {
-    expect(Setup.providerTemplateSupport([])).toEqual({ model: true, effort: true });
-    expect(Setup.providerTemplateSupport(undefined)).toEqual({ model: true, effort: true });
-  });
+test.each([
+  { command: ['claude', '-p', '--model', '{model_name}', '--effort', '{effort}'], model: true, effort: true },
+  { command: ['gemini', '--model', '{model_name}', '-p', '.'], model: true, effort: false },
+  { command: ['dsh', '--profile', 'headless', '--json', '-'], model: false, effort: false },
+  // {model} carries the whole model@effort spec.
+  { command: ['tool', '--model={model}'], model: true, effort: true },
+  // The bundled DSH patch reads model@effort from VIBEBATON_MODEL.
+  { command: ['dsh', '--profile', 'headless', '--patch', '{package_root}/presets/dsh-headless-opencode-go.patch.yml', '--json', '-'],
+    model: true, effort: true },
+  { command: [], model: true, effort: true }, // HTTP providers
+  { command: undefined, model: true, effort: true }, // Unknown providers
+])('providerTemplateSupport detects supported pickers for $command', ({ command, model, effort }) => {
+  expect(Setup.providerTemplateSupport(command)).toEqual({ model, effort });
 });
 
 function model(id: string, providers: string[], cost_tier: ModelCatalogEntry['cost_tier'], rank: number, extra: Partial<ModelCatalogEntry> = {}): ModelCatalogEntry {
@@ -604,16 +570,10 @@ describe('saved lineup profiles & last-used restoration', () => {
       model_overrides: byRole('claude_sub:claude-fable-5-2@medium', 'missing_cli:some-model@high', 'codex_sub:gpt-6.2-astra@xhigh'),
     };
     const restored = Setup.applySavedLineup(baseline, saved, ['agy_sub', 'claude_sub', 'codex_sub'], Setup.BUILTIN_MODEL_CATALOG);
-    expect(restored.roles).toEqual({
-      brainstorm_and_final_gate: 'claude_sub',
-      tactical_planner: 'claude_sub',
-      critical_executor: 'codex_sub',
-    });
-    expect(restored.model_overrides).toEqual({
-      brainstorm_and_final_gate: 'claude_sub:claude-fable-5-2@medium',
-      tactical_planner: 'claude_sub:claude-opus-5-5@medium',
-      critical_executor: 'codex_sub:gpt-6.2-astra@xhigh',
-    });
+    expect(restored.roles).toEqual(byRole('claude_sub', 'claude_sub', 'codex_sub'));
+    expect(restored.model_overrides).toEqual(byRole(
+      'claude_sub:claude-fable-5-2@medium', 'claude_sub:claude-opus-5-5@medium', 'codex_sub:gpt-6.2-astra@xhigh',
+    ));
 
     const profile = {
       id: 'p-1',
@@ -631,16 +591,14 @@ const claudeDriver: CliDriver = {
   ...dsh, id: 'claude', name: 'Claude Code', binary: 'claude', provider_ids: ['claude_sub'],
   install_cmd: ['npm', 'install', '-g', '@anthropic-ai/claude-code'],
 };
-const repo: WorkspaceInfo = { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false };
-const noHistory = { ...repo, is_git_repo: false, branch: null, has_commits: false };
 const sixRoles = {
   brainstorm_and_final_gate: 'claude_sub', tactical_planner: 'claude_sub', milestone_reviewer: 'claude_sub',
   critical_executor: 'claude_sub', micro_orchestrator: 'claude_sub', bulk_worker: 'claude_sub',
 };
-function scanResponse(statuses: [CliScanEntry['status'], CliScanEntry['status']]): CliRegistryScanResponse {
+function scanResponse(statuses: [CliScanEntry['status'], CliScanEntry['status']], extra: Partial<CliScanEntry> = {}): CliRegistryScanResponse {
   const ready = statuses.includes('ready');
   return {
-    scan: { drivers: [entry(statuses[0], 'dsh'), entry(statuses[1], 'claude')], http_api_keys_present: [], scanned_at: 1 },
+    scan: { drivers: [{ ...entry(statuses[0], 'dsh'), ...extra }, entry(statuses[1], 'claude')], http_api_keys_present: [], scanned_at: 1 },
     lineup: { ...lineup(ready), roles: ready ? sixRoles : {} },
   };
 }
@@ -655,9 +613,10 @@ function setupApi(statuses: Parameters<typeof scanResponse>[0], workspace: Works
     loginCli: vi.fn().mockResolvedValue(loginResult()),
   };
 }
+type SetupClient = ReturnType<typeof setupApi>;
 
 /** Lets the server keep these keys, so their rows can be edited; a save or clear updates their status. */
-function withKeys(api: ReturnType<typeof setupApi>, stored: CredentialStatus[]) {
+function withKeys(api: SetupClient, stored: CredentialStatus[]) {
   return {
     ...api,
     listCredentials: vi.fn(async () => stored),
@@ -700,34 +659,31 @@ function deferNext<T>(request: { mockReturnValueOnce(value: Promise<T>): unknown
   return pending;
 }
 
-async function openSetup(statuses: Parameters<typeof setupApi>[0], prepare?: (api: ReturnType<typeof setupApi>) => void) {
-  const api = setupApi(statuses);
-  prepare?.(api);
-  return { api, screen: await mountSetup(api) };
+const openSetup = (statuses: Parameters<typeof setupApi>[0], prepare?: (api: SetupClient) => void) =>
+  mountReporting(prepare, {}, statuses);
+
+async function mountReporting(source?: SetupClient | ((api: SetupClient) => void), extra: Partial<Setup.GuidedSetupStepProps> = {},
+  statuses: Parameters<typeof setupApi>[0] = ['missing', 'ready']) {
+  const api = source && typeof source !== 'function' ? source : setupApi(statuses);
+  if (typeof source === 'function') source(api);
+  const reports: Setup.SetupReadinessReport[] = [];
+  const screen = await mountSetup(api, vi.fn(), { ...extra, onReadiness: report => { reports.push(report); } });
+  return { api, reports, screen };
 }
 
-function refuseLogin(api: ReturnType<typeof setupApi>) {
+function refuseLogin(api: SetupClient) {
   api.loginCli.mockResolvedValue(loginResult({ launched: false, command: [], message_en: 'Unavailable' }));
 }
 
-async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), extra: Partial<Setup.GuidedSetupStepProps> = {}, strict = false) {
-  const focusListeners = new Set<EventListenerOrEventListenerObject>();
+async function mountSetup<T extends SetupClient>(api: T, onReady = vi.fn(), extra: Partial<Setup.GuidedSetupStepProps> = {}, strict = false) {
   const elementFor = (override: Partial<Setup.GuidedSetupStepProps> = {}) => {
-    const content = createElement(I18nProvider, {
-      children: createElement(Setup.GuidedSetupStep, { locale: 'en', api, ...extra, ...override, onReady }),
-    });
+    const step = createElement(Setup.GuidedSetupStep, { locale: 'en', api, ...extra, ...override, onReady });
+    const content = createElement(I18nProvider, null, step);
     return strict ? createElement(StrictMode, null, content) : content;
   };
-  const { container, render, unmount, win } = await mount(elementFor(), { setup: ({ doc, win }) => {
+  const { container, render, unmount, win } = await mount(elementFor(), { setup: ({ doc }) => {
     // Without a body the install popover renders in place, so each card holds its own dialog.
     Object.assign(doc, { body: undefined });
-    for (const [method, track] of [['addEventListener', 'add'], ['removeEventListener', 'delete']] as const) {
-      const forward = win[method].bind(win);
-      win[method] = (type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
-        if (type === 'focus' && listener) focusListeners[track](listener);
-        forward(type, listener, options);
-      };
-    }
   } });
   function button(label: string, within: TestElement = container): TestElement {
     const node = within.find('button', (item) => item.textContent === label);
@@ -740,10 +696,10 @@ async function mountSetup(api: ReturnType<typeof setupApi>, onReady = vi.fn(), e
     await act(async () => { (props.onClick as (event: object) => void)({ currentTarget: node }); });
   }
   return {
-    container, button, click, onReady, unmount,
+    api, container, button, click, onReady, unmount,
     rerender: (override: Partial<Setup.GuidedSetupStepProps>) => render(elementFor(override)),
     focus() { win.dispatchEvent(new Event('focus')); },
-    focusListenerCount: () => focusListeners.size,
+    focusListenerCount: () => getEventListeners(win, 'focus').length,
   };
 }
 
@@ -752,37 +708,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-type Screen = Awaited<ReturnType<typeof mountSetup>>;
-const pathField = (screen: Screen) => screen.container.find('*', (node) => node.tagName === 'INPUT'
-  && propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+type Screen = Omit<Awaited<ReturnType<typeof mountSetup>>, 'api'>;
+const pathField = (screen: Screen) => screen.container.find('input', node => propsOf(node)['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
 const typePath = (screen: Screen, value: string) => act(async () => {
   (propsOf(pathField(screen)).onChange as (event: object) => void)({ target: { value } });
 });
 
 describe('GuidedSetupStep interactions', () => {
-  test('keeps cards expanded with no ready CLI, and shows no role lineup table', async () => {
-    const { screen } = await openSetup(['missing', 'installed_unauthenticated']);
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
-    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
+  test.each([false, true])('collapses cards only with a ready CLI (%s), never showing the role table', async ready => {
+    const { screen } = await openSetup(['missing', ready ? 'ready' : 'installed_unauthenticated']);
+    const visible = (name: string) => Boolean(screen.container.find('*', node => node.className === name));
+    expect(visible('cli-summary-bar')).toBe(ready);
+    expect(visible('guided-setup__drivers')).toBe(!ready);
+    expect(screen.container.find('*', node => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
+    if (ready) {
+      await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
+      expect(visible('guided-setup__drivers')).toBe(true);
+      await screen.click(screen.button(MESSAGES.en.glossary.close));
+      expect(visible('guided-setup__drivers')).toBe(false);
+    }
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
   });
 
-  test('one ready CLI collapses cards, opens on demand and can collapse again', async () => {
-    const { screen } = await openSetup(['missing', 'ready']);
-    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__role-grid' || node.tagName === 'TABLE')).toBeUndefined();
-    await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeDefined();
-    await screen.click(screen.button(MESSAGES.en.glossary.close));
-    expect(screen.container.find('*', (node) => node.className === 'guided-setup__drivers')).toBeUndefined();
-    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
-  });
-
-  test('confirmation is required; a successful install highlights Sign In without starting login', async () => {
-    const install = deferred<CliInstallResult>();
-    const { api, screen } = await openSetup(['missing', 'missing'], mock => mock.installCli.mockReturnValue(install.promise));
+  test.each(['none', 'recheck', 'key', 'key pending', 'key error'])('an install still offers sign-in after a concurrent refresh (%s)', async refresh => {
+    const api = setupApi(['missing', 'missing']);
+    const install = deferNext<CliInstallResult>(api.installCli);
+    const { screen, reports } = refresh.startsWith('key')
+      ? await mountReporting(withKeys(api, [unsetKey('DEEPSEEK_API_KEY')]), { onToast: vi.fn() })
+      : await mountReporting(api);
     let { card, dialog } = await openInstall(screen);
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
     expect(api.installCli).not.toHaveBeenCalled();
@@ -794,7 +747,17 @@ describe('GuidedSetupStep interactions', () => {
     await act(async () => { onConfirm({}); onConfirm({}); });
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
     expect(api.loginCli).not.toHaveBeenCalled();
-    await act(async () => { install.resolve(installResult()); });
+    const pending = (refresh === 'key pending' || refresh === 'key error') && deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
+    if (refresh === 'recheck') await act(reports.at(-1)!.recheck);
+    if (refresh.startsWith('key')) await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
+    const scans = refresh === 'none' ? 1 : 2;
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(scans);
+    expect(reports.at(-1)!.checking).toBe(true);
+    if (refresh === 'key error') api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing']));
+    await act(async () => install.resolve(installResult()));
+    if (pending && refresh === 'key error') await act(async () => pending.reject(new Error('offline')));
+    else if (pending) await act(async () => pending.resolve(scanResponse(['missing', 'missing'])));
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(scans + 1);
     const signIn = screen.button(MESSAGES.en.guided.setup.login, card);
     expect(signIn.className).toContain('guided-setup__button--sign-in');
     expect(card.find('*', (node) => node.getAttribute('role') === 'dialog')).toBeUndefined();
@@ -803,17 +766,13 @@ describe('GuidedSetupStep interactions', () => {
     expect(api.loginCli).toHaveBeenCalledExactlyOnceWith('dsh');
   });
 
-  test('installing from expanded details keeps the highlighted sign-in visible when another CLI is ready', async () => {
-    const { api, screen } = await openSetup(['missing', 'ready']);
-    await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
+  test.each(['ready', 'missing'] as const)('post-install sign-in stays highlighted with another CLI %s', async other => {
+    const { api, screen } = await openSetup(['missing', other], other === 'missing' ? refuseLogin : undefined);
+    if (other === 'ready') await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
     const { card } = await openInstall(screen, { confirm: true });
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     expect(api.loginCli).not.toHaveBeenCalled();
-  });
-
-  test('a failed sign-in launch keeps the post-install action highlighted for retry', async () => {
-    const { api, screen } = await openSetup(['missing', 'missing'], refuseLogin);
-    const { card } = await openInstall(screen, { confirm: true });
+    if (other === 'ready') return;
     await screen.click(screen.button(MESSAGES.en.guided.setup.login, card));
     expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
     await act(async () => screen.focus());
@@ -830,23 +789,39 @@ describe('GuidedSetupStep interactions', () => {
     expect(api.loginCli).not.toHaveBeenCalled();
   });
 
-  test('focus after sign-in starts exactly one rescan, with no listener after unmount', async () => {
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
+  test.each(['focus', 'manual rescan', 'StrictMode', 'starting'])('sign-in shares one scan and releases its focus listener: %s', async source => {
+    const strict = source === 'StrictMode';
+    const screen = await mountSetup(setupApi(['installed_unauthenticated', 'missing']), vi.fn(), {}, strict);
+    const { scanCliRegistry } = screen.api;
     expect(screen.focusListenerCount()).toBe(1);
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    if (source === 'focus') await act(async () => screen.focus());
+    expect(scanCliRegistry).toHaveBeenCalledTimes(1);
+    const login = source === 'starting' ? deferNext<CliLoginResult>(screen.api.loginCli) : null;
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await act(async () => { screen.focus(); screen.focus(); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    const scan = strict ? null : deferNext<CliRegistryScanResponse>(scanCliRegistry);
+    if (source === 'manual rescan') await screen.click(screen.button(MESSAGES.en.guided.setup.rescan));
+    await act(async () => {
+      screen.focus();
+      if (!strict) screen.focus();
+    });
+    if (login) {
+      expect(scanCliRegistry).toHaveBeenCalledTimes(1);
+      await act(async () => login.resolve(loginResult()));
+    }
+    expect(scanCliRegistry).toHaveBeenCalledTimes(2);
+    if (scan) {
+      await act(async () => {
+        if (login) screen.focus();
+        scan.resolve(scanResponse(['ready', 'missing']));
+      });
+      if (source === 'focus') await act(async () => screen.focus());
+      expect(scanCliRegistry).toHaveBeenCalledTimes(2);
+      expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeDefined();
+    }
     await screen.unmount();
     expect(screen.focusListenerCount()).toBe(0);
     screen.focus();
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(scanCliRegistry).toHaveBeenCalledTimes(2);
   });
 
   test('returns to scanning on each later focus until sign-in is ready', async () => {
@@ -861,31 +836,6 @@ describe('GuidedSetupStep interactions', () => {
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
   });
 
-  test('StrictMode leaves one focus listener and removes it on unmount', async () => {
-    const api = setupApi(['installed_unauthenticated', 'missing']);
-    const screen = await mountSetup(api, vi.fn(), {}, true);
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
-    expect(screen.focusListenerCount()).toBe(1);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await act(async () => screen.focus());
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await screen.unmount();
-    expect(screen.focusListenerCount()).toBe(0);
-  });
-
-  test('a focus while login is starting waits for launch and shares any in-flight scan', async () => {
-    const login = deferred<CliLoginResult>();
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing'],
-      mock => mock.loginCli.mockReturnValue(login.promise));
-    await screen.click(screen.button(MESSAGES.en.guided.setup.login));
-    await act(async () => { screen.focus(); screen.focus(); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await act(async () => { login.resolve(loginResult()); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { screen.focus(); scan.resolve(scanResponse(['ready', 'missing'])); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-  });
 });
 
 function sessionFor(path: string, draft: string): GuidedSession {
@@ -898,14 +848,13 @@ function sessionFor(path: string, draft: string): GuidedSession {
 }
 
 function sessionBackedApi(generation?: number) {
-  const api = setupApi(['missing', 'ready']);
   let currentPath = '/repo';
   const sessions = new Map<string, GuidedSession>([
     ['/repo', sessionFor('/repo', '# Old draft')],
     ['/next', sessionFor('/next', '# Existing next draft')],
   ]);
   const calls: string[] = [];
-  const client = Object.assign(api, {
+  const client = Object.assign(setupApi(['missing', 'ready']), {
     getGuidedSession: vi.fn(async () => structuredClone(sessions.get(currentPath)!)),
     saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
       calls.push(`save:${currentPath}:${patch.workspace_path}`);
@@ -928,14 +877,25 @@ function sessionBackedApi(generation?: number) {
   return { client, sessions, calls, onWorkspaceChanged: vi.fn() };
 }
 
+const parentSession = () => ({
+  session: sessionFor('/repo', ''), save: vi.fn(), loading: false, saving: false, error: null,
+  flush: vi.fn(), reset: vi.fn(), ensureLaunchRequestId: vi.fn(),
+});
+
+function projectSession(saved: GuidedSession, info = { ...repo, generation: 1 }, workspace = { path: '/repo', generation: 1 }) {
+  const { client } = sessionBackedApi();
+  client.getWorkspaceInfo.mockResolvedValue(info);
+  client.getGuidedSession.mockResolvedValue({ ...saved, workspace });
+  return client;
+}
+
 const NODE_PREREQ = { id: 'node', name: 'Node.js', url_en: 'https://nodejs.org/en/download', url_zh: 'https://nodejs.org/zh-cn/download' };
 const NODE_INSTALL = ['winget', 'install', '--id', 'OpenJS.NodeJS.LTS'];
 
 /** DSH blocked by registered prerequisites, each with its install command on this host (null when there is none). */
 function prereqApi(prereqs = [NODE_PREREQ], commands: Record<string, string[] | null> = { node: NODE_INSTALL }) {
   const api = setupApi(['prereq_missing', 'missing']);
-  const response = scanResponse(['prereq_missing', 'missing']);
-  response.scan.drivers[0] = { ...response.scan.drivers[0], prereq_missing: prereqs.map(({ id }) => id) };
+  const response = scanResponse(['prereq_missing', 'missing'], { prereq_missing: prereqs.map(({ id }) => id) });
   api.scanCliRegistry.mockResolvedValue({
     ...response,
     prereqs: prereqs.map(({ id }) => ({ id, present: false, install_cmd: commands[id], can_install: commands[id] !== null })),
@@ -945,16 +905,20 @@ function prereqApi(prereqs = [NODE_PREREQ], commands: Record<string, string[] | 
   return api;
 }
 
-function dshCard(screen: Awaited<ReturnType<typeof mountSetup>>) {
+function dshCard(screen: Screen) {
   return screen.container.find('*', (node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
 }
 
 describe('GuidedSetupStep installs, prerequisites and keys', () => {
-  test('a tool install rescans once without re-reading the model catalog; the confirmation keeps its text', async () => {
+  test.each(['missing', 'key', 'ready', 'failed'])('one post-install scan preserves the catalog and checks for keys: %s', async result => {
     const getModelCatalog = vi.fn(async () => ({ ...Setup.BUILTIN_MODEL_CATALOG, cache: {} }));
-    const api = { ...setupApi(['missing', 'missing']), getModelCatalog };
-    const screen = await mountSetup(api);
+    const api = setupApi(['missing', 'missing']);
+    const autoContinue = result === 'ready' || result === 'failed';
+    const screen = await mountSetup(result === 'missing' ? { ...api, getModelCatalog } : api, vi.fn(), { autoContinue });
     const catalogReads = getModelCatalog.mock.calls.length;
+    if (result === 'failed') api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
+    if (result === 'ready') api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'ready']));
+    if (result === 'key') api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing'], { keys_needed: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] }));
     const { card, dialog } = await openInstall(screen);
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.title);
     expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.description);
@@ -962,38 +926,16 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     await screen.click(screen.button(MESSAGES.en.guided.m3.installConfirm.confirm, dialog));
     expect(api.installCli).toHaveBeenCalledExactlyOnceWith({ cliId: 'dsh', confirmed: true });
     expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/repo', true]]);
-    expect(getModelCatalog.mock.calls.length).toBe(catalogReads);
-    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
-    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
-  });
-
-  test('a tool the rescan finds still needing a key shows Key missing instead of sign-in', async () => {
-    const api = setupApi(['missing', 'missing']);
-    const after = scanResponse(['ready', 'missing']);
-    after.scan.drivers[0] = { ...after.scan.drivers[0], keys_needed: ['OPENCODE_API_KEY', 'DEEPSEEK_API_KEY'] };
-    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockResolvedValueOnce(after);
-    const screen = await mountSetup(api);
-    const { card } = await openInstall(screen, { confirm: true });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(card.textContent).toContain('Key missing');
-    expect(card.textContent).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
-    expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
-    // Not counted as ready: the full tool list stays open and reports none ready.
-    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
-  });
-
-  test.each(['ready', 'failed'])('a tool whose rescan is %s keeps the earlier lineup and waits for sign-in, without continuing', async (rescan) => {
-    const api = setupApi(['missing', 'missing']);
-    api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['missing', 'missing'])).mockImplementationOnce(async () => {
-      if (rescan === 'failed') throw new Error('Scan unavailable');
-      return scanResponse(['ready', 'ready']);
-    });
-    const screen = await mountSetup(api, vi.fn(), { autoContinue: true });
-    const { card } = await openInstall(screen, { confirm: true });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
-    expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
-    // Nothing from that scan is used: Claude Code still reads as missing, no team is offered and nothing moves on.
+    if (result === 'missing') expect(getModelCatalog.mock.calls.length).toBe(catalogReads);
+    if (result === 'key') {
+      expect(card.textContent).toContain('Key missing');
+      expect(card.textContent).toContain('OPENCODE_API_KEY or DEEPSEEK_API_KEY');
+      expect(card.find('*', (node) => node.tagName === 'BUTTON' && node.textContent === MESSAGES.en.guided.setup.login)).toBeUndefined();
+    } else {
+      expect(card.textContent).toContain(MESSAGES.en.guided.setup.needsLogin);
+      expect(screen.button(MESSAGES.en.guided.setup.login, card).className).toContain('guided-setup__button--sign-in');
+    }
+    // This probe cannot promote the earlier lineup, even if the tools are now ready.
     expect(screen.container.find('*', (node) => node.className === 'cli-summary-bar')).toBeUndefined();
     expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(0, 2));
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.customizeRoles);
@@ -1002,8 +944,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
   });
 
   test('a prerequisite installs only after confirmation, by its id, then rescans and notes a restart if still missing', async () => {
-    const api = prereqApi();
-    const screen = await mountSetup(api);
+    const { api, ...screen } = await mountSetup(prereqApi());
     const card = dshCard(screen);
     const link = card.find('*', (node) => node.tagName === 'A')!;
     expect(link.getAttribute('href')).toBe('https://nodejs.org/en/download');
@@ -1023,27 +964,20 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(card.textContent).toContain('Download Node.js');
   });
 
-  test('a failed prerequisite install stays in the popover and keeps the download link', async () => {
+  test.each(['install', 'rescan'])('a failed prerequisite %s keeps the download link without a restart note', async stage => {
     const api = prereqApi();
-    api.installCli.mockResolvedValue({ id: 'node', ok: false, command: NODE_INSTALL, returncode: 1, output: 'winget failed' });
     const screen = await mountSetup(api);
+    const failed = stage === 'install';
+    if (failed) api.installCli.mockResolvedValue({ id: 'node', ok: false, command: NODE_INSTALL, returncode: 1, output: 'winget failed' });
+    else api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
     const { card, dialog } = await openInstall(screen, { label: 'Install Node.js', confirm: true });
-    expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.failed);
-    expect(dialog.textContent).toContain('winget failed');
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+    if (failed) {
+      expect(dialog.textContent).toContain(MESSAGES.en.guided.m3.installConfirm.failed);
+      expect(dialog.textContent).toContain('winget failed');
+    } else expect(screen.container.textContent).toContain('Scan unavailable');
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(failed ? 1 : 2);
     expect(card.textContent).toContain('Download Node.js');
     expect(card.textContent).not.toContain('Installed, restart Studio to use it');
-  });
-
-  test('a prerequisite install whose rescan fails shows the scan error, not the restart note', async () => {
-    const api = prereqApi();
-    const screen = await mountSetup(api);
-    api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
-    const { card } = await openInstall(screen, { label: 'Install Node.js', confirm: true });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    expect(screen.container.textContent).toContain('Scan unavailable');
-    expect(card.textContent).not.toContain('Installed, restart Studio to use it');
-    expect(card.textContent).toContain('Download Node.js');
   });
 
   test('a row missing several prerequisites offers each its own download and install', async () => {
@@ -1103,15 +1037,14 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
 
   test('without a toast callback the key list stays read-only, as before', async () => {
     const listCredentials = vi.fn(async () => []);
-    const api = { ...setupApi(['missing', 'missing']), listCredentials, saveCredentials: vi.fn() };
-    const screen = await mountSetup(api);
+    const screen = await mountSetup(Object.assign(setupApi(['missing', 'missing']), { listCredentials, saveCredentials: vi.fn() }));
     expect(listCredentials).not.toHaveBeenCalled();
     expect(screen.container.find('*', (node) => node.getAttribute('data-credential-edit') !== null)).toBeUndefined();
     expect(screen.container.textContent).toContain('DEEPSEEK_API_KEY');
   });
 
   test('the editable key list keeps the read-only list rows and order, ignoring stored keys outside it', async () => {
-    const keyNames = (screen: Awaited<ReturnType<typeof mountSetup>>) => {
+    const keyNames = (screen: Screen) => {
       const isKey = (node: TestElement) => /^[A-Z][A-Z0-9_]*_(KEY|TOKEN)$/.test(node.textContent);
       return screen.container.findAll('code', isKey).map((node) => node.textContent);
     };
@@ -1124,8 +1057,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
 
     // The server lists its keys in its own order and one the list never had.
     const stored = [unsetKey('VIBEBATON_ASSISTANT_API_KEY'), unsetKey('DEEPSEEK_API_KEY'), OPENAI_KEY];
-    const api = withKeys(setupApi(['missing', 'missing']), stored);
-    const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
+    const screen = await mountSetup(withKeys(setupApi(['missing', 'missing']), stored), vi.fn(), { onToast: vi.fn() });
     expect(keyNames(screen)).toEqual(expected);
     expect(screen.container.textContent).not.toContain('VIBEBATON_ASSISTANT_API_KEY');
     const editable = (key: string) => byAttr(screen, 'data-credential-edit', key);
@@ -1138,8 +1070,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
 
   test('saving a key while an earlier scan is still out shows the scan started after the save', async () => {
     const api = withKeys(setupApi(['missing', 'missing']), [unsetKey('DEEPSEEK_API_KEY')]);
-    const before = scanResponse(['ready', 'missing']);
-    before.scan.drivers[0] = { ...before.scan.drivers[0], keys_needed: ['DEEPSEEK_API_KEY'] };
+    const before = scanResponse(['ready', 'missing'], { keys_needed: ['DEEPSEEK_API_KEY'] });
     const earlier = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
     api.scanCliRegistry.mockResolvedValueOnce(scanResponse(['ready', 'missing']));
     const screen = await mountSetup(api, vi.fn(), { onToast: vi.fn() });
@@ -1153,9 +1084,6 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
 });
 
 describe('GuidedSetupStep workspace and scan coordination', () => {
-  const setup = MESSAGES.en.guided.setup;
-  const openFolder = (folder: WorkspaceInfo) =>
-    openSetup(['missing', 'ready'], mock => mock.getWorkspaceInfo.mockResolvedValueOnce(folder));
   async function chooseRecent(screen: Screen) {
     const recent = '/shared/north/mobile/app';
     await screen.rerender({ recentPaths: [repo.path, recent, '/shared/south/mobile/app'] });
@@ -1165,12 +1093,21 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await screen.click(choice);
     return recent;
   }
-  function projectSession(saved: GuidedSession, generation = 1) {
-    const { client } = sessionBackedApi();
-    client.getWorkspaceInfo.mockResolvedValue({ ...repo, generation });
-    client.getGuidedSession.mockResolvedValue({ ...saved, workspace: { path: '/repo', generation: 1 } });
-    return client;
-  }
+  const setup = MESSAGES.en.guided.setup;
+  const openFolder = (folder: WorkspaceInfo) => mountReporting(mock => mock.getWorkspaceInfo.mockResolvedValueOnce(folder));
+  test.each(['git', 'select', 'create', 'switch'])('reports a late %s error only in the same folder after a full check', async action => {
+    const git = action === 'git';
+    const api = { ...setupApi(['missing', 'ready'], { ...(git ? noHistory : repo), generation: 1 }), createWorkspace: vi.fn() };
+    const { screen, reports } = await mountReporting(api);
+    const pending = deferNext<never>(git ? api.initGitWorkspace : action === 'create' ? api.createWorkspace : api.selectWorkspace);
+    if (!git) await typePath(screen, '/next');
+    await screen.click(screen.button(git ? setup.initGit : action === 'create' ? MESSAGES.en.unattended.create : setup.applyPath));
+    await act(reports.at(-1)!.recheck);
+    if (action === 'switch') dispatchWorkspaceChanged({ path: '/other', generation: 2 });
+    await act(async () => pending.reject(new Error('Folder unavailable')));
+    expect(screen.container.textContent.includes('Folder unavailable')).toBe(action !== 'switch');
+    expect(reports.at(-1)!.checking).toBe(false);
+  });
 
   test('Git initialization unlocks continuing once the workspace has a first commit', async () => {
     const { api, screen } = await openFolder({ ...noHistory });
@@ -1181,10 +1118,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test('preserves the existing initial role and model overrides when continuing', async () => {
-    const api = setupApi(['ready', 'ready']);
     const roles = { tactical_planner: 'dsh_opencode' };
     const overrides = { tactical_planner: 'dsh_opencode:deepseek-v4.1-flash@max' };
-    const screen = await mountSetup(api, vi.fn(), { initialRoles: roles, initialModelOverrides: overrides });
+    const screen = await mountSetup(setupApi(['ready', 'ready']), vi.fn(), { initialRoles: roles, initialModelOverrides: overrides });
     await screen.click(screen.button(setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
     expect(screen.onReady.mock.calls[0][0]).toMatchObject({ roles, model_overrides: overrides });
@@ -1195,8 +1131,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(screen.container.textContent).not.toContain(MESSAGES.en.unattended.create);
     await screen.unmount();
     const createWorkspace = vi.fn();
-    const legacyApi = { ...api, createWorkspace };
-    const legacy = await mountSetup(legacyApi);
+    const legacy = await mountSetup(Object.assign({}, api, { createWorkspace }));
     expect(legacy.container.textContent).not.toContain(MESSAGES.en.unattended.create);
     await legacy.click(legacy.button(setup.applyPath));
     expect(api.selectWorkspace).toHaveBeenCalledWith(repo.path);
@@ -1228,34 +1163,28 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(onWorkspaceChanged).not.toHaveBeenCalled();
   });
 
-  test.each([undefined, 2])('browsing preserves both drafts and saves to the destination before continuing (generation %s)', async generation => {
+  test.each([undefined, 2, 'retry'] as const)('browsing preserves both drafts and waits for a successful save: %s', async action => {
+    const generation = action === 'retry' ? undefined : action;
     const { client, sessions, calls, onWorkspaceChanged } = sessionBackedApi(generation);
-    const screen = await mountSetup(client, vi.fn(), { onWorkspaceChanged });
+    if (action === 'retry') client.saveGuidedSession.mockRejectedValueOnce(new Error('Cannot save workspace'));
+    const screen = await mountSetup(client, vi.fn(), action === 'retry' ? {} : { onWorkspaceChanged });
     await screen.click(screen.button(setup.pickFolder));
-    expect(calls).toEqual(['browse', 'save:/next:/next']);
-    expect(onWorkspaceChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: '/next', generation }));
-    if (generation) expect(client.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ workspace_path: '/next' }, { path: '/next', generation });
+    if (action === 'retry') {
+      expect(screen.container.textContent).toContain('Cannot save workspace');
+      expect(screen.onReady).not.toHaveBeenCalled();
+      expect(screen.container.textContent).not.toContain(setup.useLineup);
+      await screen.click(screen.button(setup.applyPath));
+    } else {
+      expect(calls).toEqual(['browse', 'save:/next:/next']);
+      expect(onWorkspaceChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: '/next', generation }));
+      if (generation) expect(client.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ workspace_path: '/next' }, { path: '/next', generation });
+    }
     expect(sessions.get('/repo')?.brainstorm.latest_rfc_draft).toBe('# Old draft');
     expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
     expect(sessions.get('/next')?.workspace_path).toBe('/next');
     await screen.click(screen.button(setup.useLineup));
     expect(screen.onReady).toHaveBeenCalledOnce();
     expect(sessions.get('/next')?.workspace_path).toBe('/next');
-  });
-
-  test('a workspace save failure blocks continuing and can be retried without discarding the destination draft', async () => {
-    const { client, sessions } = sessionBackedApi();
-    client.saveGuidedSession.mockRejectedValueOnce(new Error('Cannot save workspace'));
-    const screen = await mountSetup(client);
-    await screen.click(screen.button(setup.pickFolder));
-    expect(screen.container.textContent).toContain('Cannot save workspace');
-    expect(screen.onReady).not.toHaveBeenCalled();
-    expect(screen.container.textContent).not.toContain(setup.useLineup);
-    await screen.click(screen.button(setup.applyPath));
-    expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
-    expect(sessions.get('/next')?.workspace_path).toBe('/next');
-    await screen.click(screen.button(setup.useLineup));
-    expect(screen.onReady).toHaveBeenCalledOnce();
   });
 
   test.each([false, true])('notifies the actual workspace after the selected path fails to persist (conflict: %s)', async (conflict) => {
@@ -1281,15 +1210,13 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     ['auto', '/repo', 1], ['auto', null, 1], ['continue', '/old', 1], ['accept', null, 1], ['manual', '/repo', 1], ['continue', '/repo', 2],
     ['handoff', '/repo', 2],
   ] as const)('%s with saved path %s writes through the session that owns the folder (generation %i)', async (action, saved, generation) => {
-    const client = projectSession({ ...sessionFor('/repo', '# Draft'), workspace_path: saved, revision: 2 }, generation);
-    const { accept, manual } = MESSAGES.en.guided.m3.lineup.firstUse;
+    const client = projectSession({ ...sessionFor('/repo', '# Draft'), workspace_path: saved, revision: 2 }, { ...repo, generation });
+    const first = action === 'accept' || action === 'manual';
     const onWorkspaceChanged = vi.fn();
     const screen = await mountSetup(client, vi.fn(), {
-      onWorkspaceChanged, workspaceHandoff: action === 'handoff', autoContinue: action === 'auto', firstUse: action === 'accept' || action === 'manual' ? 'first' : 'configured',
+      onWorkspaceChanged, workspaceHandoff: action === 'handoff', autoContinue: action === 'auto', firstUse: first ? 'first' : 'configured',
     });
-    const label = { auto: null, accept, manual, continue: MESSAGES.en.guided.setup.useLineup,
-      handoff: MESSAGES.en.guided.setup.useLineup }[action];
-    if (label) await screen.click(screen.button(label));
+    if (action !== 'auto') await screen.click(screen.button(first ? MESSAGES.en.guided.m3.lineup.firstUse[action] : setup.useLineup));
     // A host that remounts takes over a folder this session does not own: nothing is saved or continued for it.
     expect(onWorkspaceChanged).toHaveBeenCalledTimes(action === 'handoff' ? 1 : 0);
     expect(screen.onReady).toHaveBeenCalledTimes(action === 'handoff' ? 0 : 1);
@@ -1323,15 +1250,12 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
 
   test('a supplied parent session flushes queued writes before switching and reports the persisted workspace', async () => {
     const { client, calls: events } = sessionBackedApi();
-    const parentSession = {
-      session: sessionFor('/repo', '# Old draft'), loading: false, saving: false, error: null,
-      save: vi.fn((patch: GuidedSessionPatch) => { events.push(`save:${patch.workspace_path}`); }),
-      flush: vi.fn(async () => { events.push('flush'); return sessionFor('/repo', '# Old draft'); }),
-      reset: vi.fn(async () => sessionFor('/repo', '')),
-      ensureLaunchRequestId: vi.fn(async () => 'request-id'),
-    };
     const screen = await mountSetup(client, vi.fn(), {
-      guidedSession: parentSession,
+      guidedSession: {
+        ...parentSession(), session: sessionFor('/repo', '# Old draft'),
+        save: vi.fn((patch: GuidedSessionPatch) => { events.push(`save:${patch.workspace_path}`); }),
+        flush: vi.fn(async () => { events.push('flush'); return sessionFor('/repo', '# Old draft'); }),
+      },
       onWorkspaceChanged: (info) => events.push(`changed:${info.path}`),
     });
     expect(client.getGuidedSession).not.toHaveBeenCalled();
@@ -1339,21 +1263,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     expect(events).toEqual(['flush', 'browse', 'save:/next', 'flush', 'changed:/next']);
   });
 
-  test('a manual rescan and the sign-in focus share the same in-flight request', async () => {
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
-    await screen.click(screen.button(setup.login));
-    const scan = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
-    await screen.click(screen.button(setup.rescan));
-    await act(async () => { screen.focus(); screen.focus(); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-    await act(async () => { scan.resolve(scanResponse(['ready', 'missing'])); });
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
-  });
-
   test.each([['/next', false], ['/repo', true]])('opening %s starts a fresh scan the previous one cannot overwrite', async (path, ready) => {
-    const selection = deferred<WorkspaceInfo>();
-    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing'],
-      mock => mock.selectWorkspace.mockReturnValueOnce(selection.promise));
+    const { api, screen } = await openSetup(['installed_unauthenticated', 'missing']);
+    const selection = deferNext<WorkspaceInfo>(api.selectWorkspace);
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
     await typePath(screen, path);
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
@@ -1377,7 +1289,7 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 
   test.each(['manual', 'before', 'after', 'edited'])('path failure survives losing recent paths: %s', async timing => {
-    const { api, screen } = await openSetup(['ready', 'missing']);
+    const { api, ...screen } = await mountSetup(setupApi(['ready', 'missing']));
     const selection = deferNext<WorkspaceInfo>(api.selectWorkspace);
     const loseHistory = () => screen.rerender({ recentPaths: undefined });
     expect(screen.container.textContent).not.toContain(setup.resetPath);
@@ -1403,16 +1315,20 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     if (timing === 'manual') expect(screen.container.textContent).not.toContain(setup.resetPath);
   });
 
-  test('a typed path that is not open yet holds every action on the current project', async () => {
-    const { api, screen } = await openSetup(['missing', 'ready'],
-      mock => mock.selectWorkspace.mockResolvedValueOnce({ ...repo, path: '/next' }));
-    await typePath(screen, '/next');
+  test.each(['/edited/path', '/next'])('a typed path %s holds actions until the folder is reset or opened', async path => {
+    const { api, screen } = await openSetup(path === '/next' ? ['missing', 'ready'] : ['ready', 'missing']);
+    expect(screen.container.textContent).not.toContain(setup.resetPath);
+    await typePath(screen, path);
+    expect(propsOf(pathField(screen)).value).toBe(path);
+    expect(screen.container.textContent).toContain(setup.resetPath);
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(true);
     expect(propsOf(screen.button(setup.applyPath))['data-primary']).toBe('true');
     // Said under the path field and again beside the button it holds.
     expect(screen.container.textContent!.split(setup.pathPending.replace('{path}', repo.path))).toHaveLength(3);
 
     await screen.click(screen.button(setup.resetPath));
+    expect(propsOf(pathField(screen)).value).toBe(repo.path);
+    expect(screen.container.textContent).not.toContain(setup.resetPath);
     expect(propsOf(screen.button(setup.useLineup)).disabled).toBe(false);
 
     await typePath(screen, '/next');
@@ -1438,22 +1354,20 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
   });
 });
 
+const readinessFor = ({ scan, lineup: recommended }: CliRegistryScanResponse, overrides: Partial<Setup.SetupReadinessInput> = {}): Setup.SetupReadinessInput => ({
+  workspace: repo, drivers: [dsh, claudeDriver], scan, recommended, ...overrides,
+});
 describe('workspaceReadiness', () => {
   const scanned = scanResponse(['missing', 'ready']);
-  const input = (overrides: Partial<Setup.SetupReadinessInput> = {}): Setup.SetupReadinessInput => ({
-    workspace: repo, drivers: [dsh, claudeDriver], scan: scanned.scan, recommended: scanned.lineup, ...overrides,
+  const input = (overrides?: Partial<Setup.SetupReadinessInput>) => readinessFor(scanned, overrides);
+
+  test.each(['workspace', 'scan', 'recommended'])('no verdict without %s', field => {
+    expect(Setup.workspaceReadiness(input({ [field]: null }))).toBeNull();
   });
 
-  test('has no verdict until both the folder and the tool scan are known', () => {
-    expect(Setup.workspaceReadiness(input({ workspace: null }))).toBeNull();
-    expect(Setup.workspaceReadiness(input({ scan: null }))).toBeNull();
-    expect(Setup.workspaceReadiness(input({ recommended: null }))).toBeNull();
-  });
-
-  test('ready: the folder has Git history and every tool the team uses is ready', () => {
+  test('ready with the recommended, explicit or empty team', () => {
     expect(Setup.workspaceReadiness(input())).toEqual({ state: 'ready', reasons: [] });
     expect(Setup.workspaceReadiness(input(), { critical_executor: 'claude_sub' })).toEqual({ state: 'ready', reasons: [] });
-    // An empty team falls back to the recommended one.
     expect(Setup.workspaceReadiness(input(), {})).toEqual({ state: 'ready', reasons: [] });
   });
 
@@ -1477,20 +1391,76 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   const sonnet = model('claude-sonnet-5-5', ['claude_sub'], 'standard', 2);
   const catalogOf = (stale: boolean, ...models: ModelCatalogEntry[]) => ({ ...Setup.BUILTIN_MODEL_CATALOG, models, cache: { stale } });
   const readyApi = <T extends object>(services: T) => ({ ...setupApi(['ready', 'ready']), ...services });
+  const startCheck = ({ recheck }: Setup.SetupReadinessReport) => act(async () => ({ recheck, stale: recheck() }));
   const delayedRead = <T, U>(initial: T, next: Promise<U>) =>
     vi.fn<() => Promise<T | U>>().mockImplementationOnce(async () => initial).mockImplementationOnce(() => next);
-  const channelText = (screen: Screen, part: 'models' | 'window') => screen.container.find('*', (node) => (
-    node.getAttribute(`data-channel-${part}`) === 'claude_sub'))?.textContent;
+  const channelText = (screen: Screen, part: 'models' | 'window') => byAttr(screen, `data-channel-${part}`, 'claude_sub')?.textContent;
 
-  type SetupClient = ReturnType<typeof setupApi>;
   const failRegistry = (api: SetupClient) => api.getCliRegistry.mockRejectedValueOnce(new Error('Registry unavailable'));
-  async function mountReporting(source?: SetupClient | ((api: SetupClient) => void), extra: Partial<Setup.GuidedSetupStepProps> = {}) {
-    const api = source && typeof source !== 'function' ? source : setupApi(['missing', 'ready']);
-    if (typeof source === 'function') source(api);
-    const reports: Setup.SetupReadinessReport[] = [];
-    const screen = await mountSetup(api, vi.fn(), { ...extra, onReadiness: report => { reports.push(report); } });
-    return { api, reports, screen };
-  }
+  test.each(['resolve', 'reject', 'retry', 'prereq', 'GET resolve', 'GET reject', 'GET failure'])('a superseded install scan cannot undo readiness (%s)', async outcome => {
+    const prereq = outcome === 'prereq';
+    const guidedSession = parentSession();
+    const { api, screen, reports } = await mountReporting(prereq ? prereqApi() : undefined, { guidedSession });
+    if (!prereq) await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
+    const old = deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
+    const install = outcome.startsWith('GET') && deferNext<CliInstallResult>(api.installCli);
+    await openInstall(screen, { label: prereq ? 'Install Node.js' : 'Install', confirm: true });
+    const latest = scanResponse(['ready', 'ready']);
+    api.scanCliRegistry.mockResolvedValueOnce(latest);
+    const rescan = () => screen.button(MESSAGES.en.guided.setup.rescan);
+    const retry = outcome === 'retry' || outcome === 'GET failure';
+    const info = deferNext<WorkspaceInfo>(api.getWorkspaceInfo);
+    const { stale } = await startCheck(reports.at(-1)!);
+    if (install) {
+      await act(async () => install.resolve(installResult()));
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    }
+    const result = await act(async () => {
+      if (retry) info.reject(new Error('offline'));
+      else info.resolve(repo);
+      return stale;
+    });
+    if (retry) {
+      expect(result).toBeNull();
+      await screen.rerender({ retryCheck: reports.at(-1)!.recheck });
+      expect(propsOf(rescan()).disabled).toBe(false);
+      await screen.click(rescan());
+      expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(3);
+      await screen.rerender({});
+    } else expect(result?.scan).toEqual(latest.scan);
+    if (prereq) await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
+    expect(reports.at(-1)!.checking).toBe(false);
+    const proceed = screen.button(MESSAGES.en.guided.setup.useLineup);
+    expect(propsOf(proceed).disabled).toBe(false);
+    expect(propsOf(rescan()).disabled).toBe(false);
+    const saving = install && deferNext<GuidedSession>(guidedSession.flush);
+    if (saving) await screen.click(proceed);
+    await act(async () => outcome.endsWith('reject') ? old.reject(new Error('offline')) : old.resolve(scanResponse(['missing', 'ready'])));
+    if (saving) {
+      expect(reports.at(-1)!.checking).toBe(true);
+      await act(async () => saving.resolve(guidedSession.session));
+      expect(screen.onReady).toHaveBeenCalledOnce();
+    }
+    expect(reports.at(-1)!.checking).toBe(false);
+    expect(reports.at(-1)!.input.scan).toEqual(latest.scan);
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.scanSummary(2, 2));
+    expect(dshCard(screen).textContent).not.toContain(MESSAGES.en.guided.setup.needsLogin);
+  });
+
+  test.each([true, false])('accepting a team across two checks remembers a visible block (%s)', async blocked => {
+    const saved = deferred<void>();
+    const accept = vi.fn(() => saved.promise);
+    const { api, reports, screen } = await mountReporting(undefined, { firstUse: 'first', onAcceptRecommendation: accept });
+    await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, has_commits: !blocked });
+    for (const state of [blocked ? 'blocked' : 'ready', 'ready']) {
+      await act(async () => { await reports.at(-1)!.recheck(); });
+      expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe(state);
+    }
+    await act(async () => saved.resolve());
+    expect(accept).toHaveBeenCalledOnce();
+    expect(screen.onReady).toHaveBeenCalledTimes(blocked ? 0 : 1);
+  });
 
   test('reports what readiness is computed from, and Continue follows the same verdict', async () => {
     const { api, screen, reports } = await mountReporting(mock =>
@@ -1500,8 +1470,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(Setup.workspaceReadiness(first.input)).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
     expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
 
-    let fresh: Rechecked = null;
-    await act(async () => { fresh = await first.recheck(); });
+    const fresh = await act(first.recheck);
     expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(2);
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
     expect(Setup.workspaceReadiness(fresh!)).toEqual({ state: 'ready', reasons: [] });
@@ -1509,21 +1478,55 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(false);
   });
 
-  test('reports checking until the first load has read the folder, so nothing looks like a failed check', async () => {
+  test.each([false, true])('reports checking until the first folder read (supersede initial scan: %s)', async supersede => {
     const api = setupApi(['missing', 'ready']);
     const info = deferNext<WorkspaceInfo>(api.getWorkspaceInfo);
+    const initial = supersede && deferNext<CliRegistryScanResponse>(api.scanCliRegistry);
     const { reports } = await mountReporting(api);
     expect(reports.length).toBeGreaterThan(0);
     expect(reports.every((report) => report.checking)).toBe(true);
     await act(async () => { info.resolve(repo); });
+    if (initial) {
+      await act(async () => { await reports.at(-1)!.recheck(); });
+      await act(async () => initial.resolve(scanResponse(['missing', 'missing'])));
+    }
     expect(reports.at(-1)!.checking).toBe(false);
     expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe('ready');
   });
 
-  test('a failed first load is reported as done, with no verdict', async () => {
-    const { reports } = await mountReporting(failRegistry);
-    expect(reports.at(-1)!.checking).toBe(false);
-    expect(Setup.workspaceReadiness(reports.at(-1)!.input)).toBeNull();
+  const parentSession = (bound = true) => ({
+    workspace: bound ? { path: repo.path, generation: 3 } : undefined, session: sessionFor('/repo', ''), loading: false, saving: false,
+    error: null, save: vi.fn(), flush: vi.fn(), reset: vi.fn(), ensureLaunchRequestId: vi.fn(),
+  });
+
+  test('a bound workspace rejects a different project on the very first check', async () => {
+    const guidedSession = parentSession();
+    const { api, reports } = await mountReporting(mock =>
+      mock.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, path: '/beta', generation: 4 }), { guidedSession });
+    expect(api.scanCliRegistry).not.toHaveBeenCalled();
+    expect(reports.at(-1)!.input.workspace).toBeNull();
+    expect((await act(reports.at(-1)!.recheck))?.workspace).toEqual(repo);
+  });
+
+  test.each([false, true])('a full recheck stays on its session workspace after an initial failure: %s', async failed => {
+    const owner = { ...repo, generation: 3 };
+    const client = projectSession(sessionFor('/repo', ''), owner, owner);
+    if (failed) failRegistry(client);
+    const { reports } = await mountReporting(client);
+    if (failed) {
+      expect(reports.at(-1)!.checking).toBe(false);
+      expect(Setup.workspaceReadiness(reports.at(-1)!.input)).toBeNull();
+    }
+    const check = () => act(reports.at(-1)!.recheck);
+    for (const moved of [{ path: '/beta', generation: 4 }, { generation: 5 }]) {
+      client.getWorkspaceInfo.mockResolvedValueOnce({ ...owner, ...moved });
+      expect(await check()).toBeNull();
+      expect(client.scanCliRegistry).toHaveBeenCalledTimes(failed ? 0 : 1);
+      expect(reports.at(-1)!.input.workspace).toEqual(failed ? null : owner);
+    }
+    expect((await check())?.workspace).toEqual(owner);
+    client.getWorkspaceInfo.mockResolvedValueOnce(repo);
+    expect((await check())?.workspace).toEqual(repo);
   });
 
   test.each([
@@ -1535,8 +1538,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       getRoles: vi.fn(async () => ({ providers: { claude_sub: {} } })),
       getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used })),
     });
-    const scanned = scanResponse(['prereq_missing', 'ready']);
-    scanned.scan.drivers[0].prereq_missing = ['node'];
+    const scanned = scanResponse(['prereq_missing', 'ready'], { prereq_missing: ['node'] });
     api.scanCliRegistry.mockResolvedValue(scanned);
     api[first].mockRejectedValueOnce(new Error('First read failed'));
     const onFirstUseRead = vi.fn();
@@ -1558,9 +1560,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(screen.container.textContent).not.toContain('read failed');
     expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', true]]);
     expect(propsOf(pathField(screen)).value).toBe('/repo');
-    const complete = {
-      workspace: repo, drivers: [dsh, claudeDriver], scan: scanned.scan, recommended: scanned.lineup, configuredProviders: ['claude_sub'],
-    };
+    const complete = readinessFor(scanned, { configuredProviders: ['claude_sub'] });
     expect(reports.at(-1)).toMatchObject({ checking: false, input: complete });
     if (action === 'recheck') expect(fresh).toEqual(complete);
     expect(onFirstUseRead).toHaveBeenLastCalledWith('configured');
@@ -1576,86 +1576,213 @@ describe('GuidedSetupStep readiness for the workbench', () => {
   });
 
   test.each([
+    ['resolve', 'GET'], ['reject', 'GET'], ['resolve', 'POST'], ['reject', 'POST'],
     ['resolve', 'recheck'], ['reject', 'recheck'], ['resolve', 'saved key'], ['reject', 'saved key'],
   ] as const)('a retry that %ss late, after a %s replaced it, changes nothing, and a typed path waits for the user', async (ending, newer) => {
     const api = withKeys(setupApi(['missing', 'ready']), [unsetKey('DEEPSEEK_API_KEY')]);
-    const late = deferred<WorkspaceInfo>();
-    api.getWorkspaceInfo.mockRejectedValueOnce(new Error('Folder unavailable')).mockReturnValueOnce(late.promise);
-    const { screen, reports } = await mountReporting(api, { autoContinue: true, onToast: vi.fn() });
+    const loaded = newer === 'GET' || newer === 'POST';
+    if (!loaded) api.getWorkspaceInfo.mockRejectedValueOnce(new Error('Folder unavailable'));
+    const { screen, reports } = await mountReporting(api, { autoContinue: !loaded, onToast: vi.fn() });
+    const post = newer === 'POST';
+    const late = deferNext<CliRegistryScanResponse | WorkspaceInfo>(post ? api.scanCliRegistry : api.getWorkspaceInfo);
     await typePath(screen, '/typed');
-    const { recheck } = reports.at(-1)!;
-    let stale: Promise<Rechecked>;
-    await act(async () => { stale = recheck(); });
-    if (newer === 'recheck') await act(async () => { await recheck(); });
+    const { recheck, stale } = await startCheck(reports.at(-1)!);
+    if (newer !== 'saved key') await act(async () => { await recheck(); });
     else await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
     expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe('ready');
     await act(async () => {
-      if (ending === 'resolve') late.resolve({ ...repo, path: '/old' });
+      if (ending === 'resolve') late.resolve(post ? scanResponse(['missing', 'missing']) : { ...repo, path: '/old' });
       else late.reject(new Error('Late failure'));
       expect(await stale).toBeUndefined();
     });
     expect(reports.at(-1)!.input.workspace).toEqual(repo);
-    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', true]]);
+    expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe('ready');
+    if (loaded) expect(api.scanCliRegistry).toHaveBeenCalledTimes(post ? 3 : 2);
+    else expect(api.scanCliRegistry.mock.calls).toEqual([['/repo', true]]);
     expect(screen.container.textContent).not.toContain('Late failure');
     expect(propsOf(pathField(screen)).value).toBe('/typed');
     expect(api.selectWorkspace).not.toHaveBeenCalled();
     expect(screen.onReady).not.toHaveBeenCalled();
   });
 
-  test.each(['folder', 'scan', 'unmount'] as const)('a retry overtaken by a workspace switch or an unmount (%s) is dropped, even on the same path', async (stage) => {
-    const { api, screen, reports } = await mountReporting(failRegistry);
-    const info = deferred<WorkspaceInfo>();
-    const scan = deferred<CliRegistryScanResponse>();
-    if (stage === 'scan') api.scanCliRegistry.mockReturnValueOnce(scan.promise);
-    else api.getWorkspaceInfo.mockReturnValueOnce(info.promise);
-    const { recheck } = reports.at(-1)!;
-    let stale: Promise<Rechecked>;
-    await act(async () => { stale = recheck(); });
-    if (stage === 'unmount') await screen.unmount();
+  test.each(['success', 'failure', 'pending scan'])('legacy switch retires the previous GET: %s', async stage => {
+    const { client, calls } = sessionBackedApi();
+    const { screen, reports } = await mountReporting(client);
+    const browse = client.browseWorkspace.getMockImplementation()!;
+    const pick = deferNext<Awaited<ReturnType<typeof browse>>>(client.browseWorkspace);
+    await screen.click(screen.button(MESSAGES.en.guided.setup.pickFolder));
+    const old = deferNext<WorkspaceInfo>(client.getWorkspaceInfo);
+    const { stale } = await startCheck(reports.at(-1)!);
+    const scan = deferNext<CliRegistryScanResponse>(client.scanCliRegistry);
+    const next = scanResponse(['ready', 'ready']);
+    await act(async () => pick.resolve(await browse()));
+    if (stage !== 'pending scan') await act(async () => scan.resolve(next));
     await act(async () => {
-      if (stage !== 'unmount') for (const [path, generation] of [['/other', 2], ['/repo', 3]] as const) dispatchWorkspaceChanged({ path, generation });
-      info.resolve(repo);
-      scan.resolve(scanResponse(['ready', 'ready']));
+      if (stage === 'failure') old.reject(new Error('Late failure'));
+      else old.resolve(repo);
       expect(await stale).toBeUndefined();
     });
-    expect(reports.at(-1)!.input.scan).toBeNull();
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(stage === 'scan' ? 1 : 0);
-    if (stage === 'unmount') return;
-    let fresh: Rechecked = null;
-    await act(async () => { fresh = await recheck(); });
-    expect(Setup.workspaceReadiness(fresh!)?.state).toBe('ready');
-  });
-
-  test.each(['a workspace switch', 'an unmount'])('a check that fails only after %s was replaced and reports no failure', async (event) => {
-    const { api, screen, reports } = await mountReporting();
-    const info = deferNext<WorkspaceInfo>(api.getWorkspaceInfo);
-    let stale: Promise<Rechecked>;
-    await act(async () => { stale = reports.at(-1)!.recheck(); });
-    if (event === 'an unmount') await screen.unmount();
-    await act(async () => {
-      if (event !== 'an unmount') dispatchWorkspaceChanged({ path: '/repo', generation: 2 });
-      info.reject(new Error('Late failure'));
-      expect(await stale).toBeUndefined();
-    });
+    expect(reports.at(-1)!.checking).toBe(stage === 'pending scan');
+    if (stage === 'pending scan') expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.browsing);
+    if (stage === 'pending scan') await act(async () => scan.resolve(next));
+    expect(calls).toEqual(['browse', 'save:/next:/next']);
+    expect(client.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/next']]);
+    expect(reports.at(-1)).toMatchObject({ checking: false, input: { workspace: { path: '/next' }, scan: next.scan } });
+    expect(propsOf(pathField(screen)).value).toBe('/next');
     expect(screen.container.textContent).not.toContain('Late failure');
   });
 
-  test('a failed check resolves with no input and shows the error in the wizard', async () => {
+  test.each(['folder', 'scan', 'unmount', 'switch failure', 'unmount failure'])('drops a replaced retry (%s)', async stage => {
+    const failed = stage.endsWith('failure');
+    const unmount = stage.startsWith('unmount');
+    const { api, screen, reports } = await mountReporting(failed
+      ? mock => mock.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, generation: 1 }) : failRegistry);
+    const pending = deferNext<CliRegistryScanResponse | WorkspaceInfo>(stage === 'scan' ? api.scanCliRegistry : api.getWorkspaceInfo);
+    const { recheck, stale } = await startCheck(reports.at(-1)!);
+    if (unmount) await screen.unmount();
+    await act(async () => {
+      if (!unmount && !failed) dispatchWorkspaceChanged({ path: '/other', generation: 2 });
+      if (!unmount) dispatchWorkspaceChanged({ path: '/repo', generation: failed ? 2 : 3 });
+      if (failed) pending.reject(new Error('Late failure'));
+      else pending.resolve(stage === 'scan' ? scanResponse(['ready', 'ready']) : repo);
+      expect(await stale).toBeUndefined();
+    });
+    expect(screen.container.textContent).not.toContain('Late failure');
+    if (failed && !unmount) {
+      const next = { ...repo, generation: 2 };
+      api.getWorkspaceInfo.mockResolvedValueOnce(next);
+      expect((await act(recheck))?.workspace).toEqual(next);
+    }
+    if (failed) return;
+    expect(reports.at(-1)!.input.scan).toBeNull();
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(stage === 'scan' ? 1 : 0);
+    if (stage === 'unmount') return;
+    const fresh = await act(recheck);
+    expect(Setup.workspaceReadiness(fresh!)?.state).toBe('ready');
+  });
+
+  test.each(['key', 'settings', 'switch', 'key failure', 'settings failure', 'check failed'])('first acceptance survives refresh: %s', async source => {
+    const api = withKeys(setupApi(['missing', 'ready']), [unsetKey('DEEPSEEK_API_KEY')]);
+    const save = vi.fn<(team: RecommendedLineup) => Promise<void>>().mockResolvedValue(undefined);
+    const { screen, reports } = await mountReporting(api, { firstUse: 'first', onToast: vi.fn(), onAcceptRecommendation: save });
+    const pending = deferNext<void>(save);
+    await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
+    api.scanCliRegistry.mockResolvedValue({ ...scanResponse(['ready', 'ready']), lineup: teamOf(everyRole(sixRoles, 'dsh_opencode')) });
+    if (source === 'check failed') api.getWorkspaceInfo.mockRejectedValueOnce(new Error('Folder unavailable'));
+    if (source.startsWith('settings') || source === 'check failed') await act(reports.at(-1)!.recheck);
+    else await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(source === 'check failed' ? 1 : 2);
+    if (source === 'switch') dispatchWorkspaceChanged({ path: '/other', generation: 2 });
+    if (source.endsWith('failure')) {
+      await act(async () => pending.reject(new Error('Save failed')));
+      expect(screen.container.textContent).toContain(MESSAGES.en.guided.m3.lineup.firstUse.failed);
+      await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
+      expect(save).toHaveBeenCalledTimes(2);
+    } else await act(async () => pending.resolve());
+    expect(screen.onReady.mock.calls).toEqual(source === 'switch' || source === 'check failed' ? [] : [save.mock.calls.at(-1)]);
+    if (source === 'check failed') {
+      await typePath(screen, '/unconfirmed');
+      await act(reports.at(-1)!.recheck);
+      expect(screen.onReady).not.toHaveBeenCalled();
+      await typePath(screen, repo.path);
+      expect(screen.onReady.mock.calls).toEqual([save.mock.calls[0]]);
+    }
+  });
+
+  test.each(['auto', 'manual', 'continue', 'legacy initial', 'legacy refresh'])('a successful check during %s folder save completes entry once', async action => {
+    const guidedSession = parentSession(action.startsWith('legacy'));
+    const saved = deferNext<GuidedSession>(guidedSession.flush);
+    const manual = vi.fn();
+    const configure = Boolean(guidedSession.workspace) || action === 'manual';
+    const api = setupApi(['missing', 'ready']);
+    const versioned = { ...repo, ...guidedSession.workspace };
+    if (action === 'legacy refresh') api.getWorkspaceInfo.mockResolvedValueOnce(versioned);
+    const { screen, reports } = await mountReporting(api, { guidedSession, autoContinue: action === 'auto',
+      firstUse: configure ? 'first' : undefined, onConfigureManually: manual });
+    const { lineup } = MESSAGES.en.guided.m3;
+    if (action !== 'auto') await screen.click(screen.button(configure ? lineup.firstUse.manual : MESSAGES.en.guided.setup.useLineup));
+    expect(guidedSession.flush).toHaveBeenCalledOnce();
+    if (action === 'legacy initial') api.getWorkspaceInfo.mockResolvedValueOnce(versioned);
+    await act(reports.at(-1)!.recheck);
+    expect(screen.onReady).not.toHaveBeenCalled();
+    await screen.rerender({ handoffPaused: () => true });
+    await act(async () => saved.resolve(guidedSession.session));
+    expect(screen.onReady).not.toHaveBeenCalled();
+    expect(manual).not.toHaveBeenCalled();
+    await screen.rerender({});
+    expect(screen.onReady).toHaveBeenCalledOnce();
+    expect(manual).toHaveBeenCalledTimes(configure ? 1 : 0);
+  });
+
+  test.each(['GET', 'POST', 'Git first', 'Git last', 'init first', 'init switch', 'commit last', 'commit first', 'init failure'])('%s during a full check', async stage => {
+    const ready = { ...repo, generation: 1 };
+    const api = withKeys(setupApi(['missing', 'ready'], ready), [unsetKey('DEEPSEEK_API_KEY')]);
+    const git = stage.includes(' ');
+    const direct = git && !stage.startsWith('Git');
+    const commit = stage.startsWith('commit');
+    const before = direct && !commit ? { ...noHistory, generation: 1 } : { ...ready, is_git_repo: !git || commit, has_commits: false };
+    if (direct) api.getWorkspaceInfo.mockResolvedValueOnce(before);
+    const { screen, reports } = await mountReporting(api, { onToast: vi.fn() });
+    if (!direct) expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.state).toBe('ready');
+    const init = direct && deferNext<WorkspaceInfo & { created: boolean }>(api.initGitWorkspace);
+    if (init) {
+      const setup = MESSAGES.en.guided.setup;
+      await screen.click(screen.button(commit ? setup.createFirstCommit : setup.initGit));
+      expect(api.initGitWorkspace).toHaveBeenCalledOnce();
+      if (stage === 'init switch') {
+        dispatchWorkspaceChanged({ path: '/other', generation: 2 });
+        await act(async () => init.resolve({ ...ready, created: true }));
+        expect(screen.container.textContent).not.toContain(setup.gitEnabledDone);
+        expect(reports.at(-1)!.input.workspace).toEqual(before);
+        return screen.unmount();
+      }
+    }
+    if (stage !== 'GET') api.getWorkspaceInfo.mockResolvedValueOnce(before);
+    const pending = deferNext<CliRegistryScanResponse | WorkspaceInfo>(stage === 'GET' ? api.getWorkspaceInfo : api.scanCliRegistry);
+    const { stale: check } = await startCheck(reports.at(-1)!);
+    const update = git && deferNext<WorkspaceInfo>(api.getWorkspaceInfo);
+    if (init) await act(async () => init.resolve({ ...ready, created: true }));
+    else if (git) await act(async () => dispatchWorkspaceReadinessChanged(ready));
+    else await saveKey(screen, 'DEEPSEEK_API_KEY', 'sk-new');
+    if (update && !stage.endsWith('last')) await act(async () => update.resolve(ready));
+    await act(async () => {
+      if (stage === 'GET' || stage === 'init failure') pending.reject(new Error('Folder unavailable'));
+      else pending.resolve(scanResponse(['missing', 'ready']));
+      const result = await check;
+      if (stage === 'GET' || stage === 'init failure') expect(result).toBeNull();
+      else expect(result?.workspace?.has_commits).toBe(stage.endsWith('first'));
+      if (stage === 'POST') expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);
+    });
+    if (update && stage.endsWith('last')) await act(async () => update.resolve(ready));
+    if (git) expect(reports.at(-1)!.input.workspace).toEqual(ready);
+    if (stage === 'GET' || stage === 'init failure') await screen.rerender({ retryCheck: reports.at(-1)!.recheck });
+    else expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.reasons).toEqual(git ? [] : [{ code: 'no_commits' }]);
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(!git || stage === 'init failure');
+  });
+
+  test.each(['getWorkspaceInfo', 'scanCliRegistry'] as const)('a failed check (%s) needs a full panel retry', async read => {
     const { api, screen, reports } = await mountReporting();
-    api.scanCliRegistry.mockRejectedValueOnce(new Error('Scan unavailable'));
-    let fresh: Rechecked;
-    await act(async () => { fresh = await reports.at(-1)!.recheck(); });
+    api[read].mockRejectedValueOnce(new Error('Scan unavailable'));
+    const fresh = await act(reports.at(-1)!.recheck);
     expect(fresh).toBeNull();
     expect(screen.container.textContent).toContain('Scan unavailable');
+    await screen.rerender({ retryCheck: reports.at(-1)!.recheck });
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, branch: 'updated' });
+    await act(async () => dispatchWorkspaceReadinessChanged({ path: repo.path, generation: 1 }));
+    expect(reports.at(-1)!.input.workspace?.branch).toBe('updated');
+    expect(propsOf(screen.button(MESSAGES.en.guided.setup.useLineup)).disabled).toBe(true);
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, has_commits: false });
+    await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.rescan));
+    expect(Setup.workspaceReadiness(reports.at(-1)!.input)?.reasons).toEqual([{ code: 'no_commits' }]);
   });
 
   test('continues on its own once ready when asked, saving the last-used team exactly as a click does', async () => {
     const teams: RecommendedLineup[] = [];
     for (const autoContinue of [true, false]) {
-      const api = Object.assign(setupApi(['missing', 'ready']), {
+      const { api, ...screen } = await mountSetup(Object.assign(setupApi(['missing', 'ready']), {
         saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
-      });
-      const screen = await mountSetup(api, vi.fn(), { autoContinue });
+      }), vi.fn(), { autoContinue });
       expect(screen.onReady).toHaveBeenCalledTimes(autoContinue ? 1 : 0);
       if (!autoContinue) await screen.click(screen.button(MESSAGES.en.guided.setup.useLineup));
       expect(screen.onReady).toHaveBeenCalledOnce();
@@ -1680,13 +1807,10 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(screen.onReady).toHaveBeenCalledOnce();
   });
 
-  test('does not continue on its own while something is missing', async () => {
-    const noTeam = await mountSetup(setupApi(['missing', 'missing']), vi.fn(), { autoContinue: true });
-    expect(noTeam.onReady).not.toHaveBeenCalled();
-    await noTeam.unmount();
-
-    const noGit = await mountSetup(setupApi(['missing', 'ready'], { ...noHistory }), vi.fn(), { autoContinue: true });
-    expect(noGit.onReady).not.toHaveBeenCalled();
+  test.each(['team', 'history'])('does not continue automatically without %s', async missing => {
+    const api = missing === 'team' ? setupApi(['missing', 'missing']) : setupApi(['missing', 'ready'], noHistory);
+    const screen = await mountSetup(api, vi.fn(), { autoContinue: true });
+    expect(screen.onReady).not.toHaveBeenCalled();
   });
 
   test('checking latest models syncs the catalog and rescanning refreshes the catalog', async () => {
@@ -1710,8 +1834,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
 
   test('preset discovery does not hold the first scan or a workspace switch', async () => {
     const gate = deferred<null>();
-    const api = readyApi({ getWorktreePresets: vi.fn().mockReturnValue(gate.promise) });
-    const screen = await mountSetup(api);
+    const { api, ...screen } = await mountSetup(readyApi({ getWorktreePresets: vi.fn().mockReturnValue(gate.promise) }));
     expect(api.scanCliRegistry).toHaveBeenCalledWith(repo.path);
     await typePath(screen, '/next');
     await screen.click(screen.button(MESSAGES.en.guided.setup.applyPath));
@@ -1740,8 +1863,8 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     const preventDefault = vi.fn();
 
     await act(async () => {
-      onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault });
       onKeyDown({ key: 'Enter', repeat: true, preventDefault });
+      onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault });
       onKeyDown({ key: 'Enter', keyCode: 229, nativeEvent: { isComposing: false }, preventDefault });
     });
     expect(api.selectWorkspace).not.toHaveBeenCalled();
@@ -1797,37 +1920,15 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     await settings.unmount();
   });
 
-  test('ignores stale initGit and applyWorkspace responses after a concurrent workspace switch', async () => {
-    const initGate = deferred<WorkspaceInfo & { created: boolean }>();
-    const nonGit: WorkspaceInfo = { ...noHistory, generation: 1 };
-    const api = setupApi(['ready', 'ready'], nonGit);
-    api.initGitWorkspace.mockReturnValue(initGate.promise);
-    const screen = await mountSetup(api);
-    await screen.click(screen.button(MESSAGES.en.guided.setup.initGit));
-    expect(api.initGitWorkspace).toHaveBeenCalledTimes(1);
-
-    // An external workspace switch advances workspaceEpoch before initGit settles.
-    await act(async () => {
-      dispatchWorkspaceChanged({ path: '/other', generation: 2 });
-      initGate.resolve({ ...nonGit, is_git_repo: true, has_commits: true, created: true });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.gitEnabledDone);
-    await screen.unmount();
-  });
-
   // Clients without the light read fall back to the full roles config, behind the same switch check.
   test.each(['getConfiguredProviders', 'getRoles'])('a list from %s that arrives after another switch is dropped', async (read) => {
     const rolesGate = deferred<{ providers: Record<string, unknown> }>();
     const presetsGate = deferred<Pick<WorktreePresetsResponse, 'workspace' | 'shared_dirs' | 'copy_files' | 'candidates'>>();
-    const api2 = readyApi({
+    const { screen: screen2, reports } = await mountReporting(readyApi({
       [read]: delayedRead({ providers: { claude_sub: {} } }, rolesGate.promise),
       getWorktreePresets: delayedRead(null, presetsGate.promise),
-    });
-    const onReadiness = vi.fn<(report: Setup.SetupReadinessReport) => void>();
-    const screen2 = await mountSetup(api2, vi.fn(), { onReadiness });
-    expect(onReadiness.mock.lastCall![0].input.configuredProviders).toEqual(['claude_sub']);
+    }));
+    expect(reports.at(-1)!.input.configuredProviders).toEqual(['claude_sub']);
     await typePath(screen2, '/next');
     await screen2.click(screen2.button(MESSAGES.en.guided.setup.applyPath));
     await act(async () => {
@@ -1843,7 +1944,7 @@ describe('GuidedSetupStep readiness for the workbench', () => {
       await Promise.resolve();
     });
     expect(screen2.container.textContent).not.toContain(MESSAGES.en.guided.setup.folderSelected);
-    expect(onReadiness.mock.lastCall![0].input.configuredProviders).toBeUndefined();
+    expect(reports.at(-1)!.input.configuredProviders).toBeUndefined();
     await screen2.unmount();
   });
 

@@ -6,9 +6,9 @@ import {
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { phasePreview } from '../../testSupport/phasePreview';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
+import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, deferred, propsOf, TestNode, type TestElement } from '../../testSupport/reactDom';
-import type { ProviderQuotaEntry } from '../../types/graph';
 import {
   button, click, createPhase31Harness, modelList, server, sheet, singlePrimary,
 } from './GuidedWorkbench.phase31.testSupport';
@@ -133,14 +133,17 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
   });
 
-  test.each(['en', 'zh'] as const)('first use waits for a successful retry (%s)', async locale => {
+  async function firstVisit(locale: 'en' | 'zh') {
     const { api, client, profiles } = server({ draft: true });
     profiles.last_used = null;
-    const copy = MESSAGES[locale].guided.m3;
-    const first = copy.lineup.firstUse;
     const save = deferred<LineupProfilesResponse>();
     api.saveLastUsedLineup.mockReturnValueOnce(save.promise);
-    const container = await mount(client, locale);
+    return { api, profiles, save, container: await mount(client, locale), copy: MESSAGES[locale].guided.m3 };
+  }
+
+  test.each(['en', 'zh'] as const)('first use waits for a successful retry (%s)', async locale => {
+    const { api, container, copy, save } = await firstVisit(locale);
+    const first = copy.lineup.firstUse;
     singlePrimary(container, first.accept);
     const dialog = sheet(container);
     expect(dialog.open).toBe(true);
@@ -166,12 +169,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
   });
 
   test.each([true, false])('manual setup releases the gate and reflects last_used persistence (%s)', async saved => {
-    const { api, client, profiles } = server({ draft: true });
-    profiles.last_used = null;
-    const save = deferred<LineupProfilesResponse>();
-    api.saveLastUsedLineup.mockReturnValueOnce(save.promise);
-    const copy = MESSAGES.en.guided.m3;
-    const container = await mount(client, 'en');
+    const { api, profiles, save, container, copy } = await firstVisit('en');
     await click(container, copy.lineup.firstUse.manual);
     const drawer = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__drawer')[0];
     expect(drawer.open).toBe(true);
@@ -186,17 +184,18 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     expect(auto).toBeDefined();
     await act(async () => { auto.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(propsOf(button(container, copy.launch.action)).disabled).toBe(false);
-    const readiness = collectElements(container, el => propsOf(el).className === 'readiness-capsule__pill')[0];
-    await act(async () => { readiness.dispatchEvent(new Event('click', { bubbles: true })); });
-    expect(propsOf(readiness)['aria-expanded']).toBe(true);
-    expect(sheet(container).open).toBe(true);
-    expect(sheet(container).hasAttribute('hidden')).toBe(false);
+    const toggle = async (open: boolean) => {
+      const pill = container.find('button', el => el.className === 'readiness-capsule__pill')!;
+      await act(async () => { pill.dispatchEvent(new Event('click', { bubbles: true })); });
+      expect(propsOf(pill)['aria-expanded']).toBe(open);
+      expect(sheet(container).open).toBe(open);
+      expect(sheet(container).hasAttribute('hidden')).toBe(!open);
+      expect(sheet(container).hasAttribute('inert')).toBe(!open);
+    };
+    await toggle(true);
     // The lineup edit stays local until launch, so the session is also still untouched here.
     expect((await api.getGuidedSession()).workflow.lineup.customized).not.toBe(true);
-    await act(async () => { readiness.dispatchEvent(new Event('click', { bubbles: true })); });
-    expect(sheet(container).open).toBe(false);
-    expect(sheet(container).hasAttribute('hidden')).toBe(true);
-    expect(sheet(container).hasAttribute('inert')).toBe(true);
+    await toggle(false);
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
     await click(container, copy.launch.action);
     await click(container, copy.launch.confirm);
@@ -210,10 +209,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
         save.resolve(profiles);
       } else save.reject(new Error('offline'));
     });
-    const pill = collectElements(container, el => propsOf(el).className === 'readiness-capsule__pill')[0];
-    await act(async () => { pill.dispatchEvent(new Event('click', { bubbles: true })); });
-    expect(propsOf(pill)['aria-expanded']).toBe(true);
-    expect(sheet(container).open).toBe(true);
+    await toggle(true);
     expect(container.textContent.includes(copy.lineup.firstUse.title)).toBe(!saved);
     expect(api.startRun.mock.calls[0][0].lineup?.model_overrides).toEqual(manual.model_overrides);
     expect(manual.model_overrides).not.toHaveProperty('critical_executor');
@@ -223,20 +219,23 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
   });
 
   test('the capsule and the dock keep the same readiness state and pending count through cooldown expiry, refresh, partial readiness and a failed check', async () => {
-    const cooldown: ProviderQuotaEntry[] = [{
+    const { api, client, workspace } = server({ draft: true, quotas: [{
       provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
       quota_kind: 'unknown', rate_limit_summary: '',
-    }];
-    const { api, client } = server({ draft: true, quotas: cooldown });
+    }] });
     const container = await mount(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const find = (name: string) => collectElements(container, el => el.className.split(/\s+/).includes(name))[0];
+    const refresh = () => act(async () => {
+      find('readiness-capsule__refresh').dispatchEvent(new Event('click', { bubbles: true }));
+    });
     const both = (state: string, count: number) => {
-      const capsule = collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule'))[0];
-      const dock = collectElements(container, el => el.className.split(/\s+/).includes('guided-launch-bar'))[0];
-      expect(capsule.getAttribute('data-state')).toBe(state);
-      expect(dock.getAttribute('data-state')).toBe(state);
-      expect(capsule.getAttribute('data-pending-count')).toBe(String(count));
-      expect(dock.getAttribute('data-pending-count')).toBe(String(count));
+      const capsule = find('readiness-capsule');
+      const dock = find('guided-launch-bar');
+      for (const el of [capsule, dock]) {
+        expect(el.getAttribute('data-state')).toBe(state);
+        expect(el.getAttribute('data-pending-count')).toBe(String(count));
+      }
       // What both ends actually show, in the user's language.
       const shown = MESSAGES.en.guided.m3.readiness;
       const label = shown[state as 'ready' | 'partial' | 'blocked' | 'cooldown' | 'checking'];
@@ -247,46 +246,53 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
       return capsule;
     };
     const quotaPills = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__quota-pill'));
-    const refresh = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__refresh'))[0];
-
     expect(both('cooldown', 1)).toBeDefined();
     expect(quotaPills()).toHaveLength(1);
     await renderWorkbench(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC + 60 });
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
 
-    let finishWorkspace!: (workspace: Awaited<ReturnType<typeof api.getWorkspaceInfo>>) => void;
-    api.getWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishWorkspace = resolve; }));
     const scan = await api.scanCliRegistry.mock.results[0].value;
+    const other = { ...await api.getWorkspaceInfo(), path: '/other' };
+    const pending = deferred<typeof other>();
+    api.getWorkspaceInfo.mockReturnValueOnce(pending.promise);
+    const before = api.scanCliRegistry.mock.calls.length;
+    await refresh();
+    both('checking', 0);
+    await act(async () => pending.resolve(other));
+    expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
+    expect(find('readiness-capsule__folder').textContent).toBe('repo');
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(before);
     api.scanCliRegistry.mockResolvedValueOnce({
       ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
     });
-    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
-    both('checking', 0);
-    await act(async () => finishWorkspace({ path: '/other', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false }));
+    await refresh();
+    expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/repo', true);
     both('partial', 1);
-    expect(collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__folder'))[0].textContent)
-      .toBe('other');
-
     api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
-    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
-    const failed = both('blocked', 1);
-    expect(failed.getAttribute('data-failed')).toBe('true');
+    await refresh();
+    expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
 
     api.scanCliRegistry.mockResolvedValueOnce(structuredClone(scan));
-    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
+    await refresh();
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
+    Object.assign(workspace, { path: other.path, generation: 4 });
+    api.getWorkspaceInfo.mockResolvedValue(other);
+    await api.saveGuidedSession({ workspace_path: other.path });
+    await act(async () => dispatchWorkspaceChanged(workspace));
+    expect(find('readiness-capsule__folder').textContent).toBe('other');
   });
 
-  test.each(['en', 'zh'] as const)('a configured user reaches Blueprint automatically (%s)', async (locale) => {
+  test.each(['en', 'zh', 'offline'] as const)('automatic Blueprint entry after profile lookup (%s)', async outcome => {
+    const locale = outcome === 'offline' ? 'en' : outcome;
     const { api, client, profiles, fetch } = server();
     const read = deferred<LineupProfilesResponse>();
     api.getLineupProfiles.mockReturnValueOnce(read.promise);
     const container = await mount(client, locale);
     expect(api.getLineupProfiles).toHaveBeenCalled();
     expect((await api.getGuidedSession()).active_stage).toBe('setup');
-    await act(async () => read.resolve(profiles));
+    await act(async () => outcome === 'offline' ? read.reject(new Error('read failed')) : read.resolve(profiles));
     const body = collectElements(container, el => propsOf(el).className === 'guided-workbench__body')[0];
     expect(propsOf(body)['data-step']).toBe('brainstorm');
     expect((await api.getGuidedSession()).active_stage).toBe('blueprint');
@@ -295,34 +301,19 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([]);
   });
 
-  test('a failed profile read does not prompt or overwrite the last team', async () => {
-    const { client, api } = server();
-    api.getLineupProfiles.mockRejectedValue(new Error('read failed'));
-    const container = await mount(client, 'en');
-    expect((await api.getGuidedSession()).active_stage).toBe('blueprint');
-    expect(container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
-    expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
-  });
-
-  test('restored blueprint waits for first-use lookup before launching', async () => {
+  test.each(['first', 'offline'])('restored blueprint waits for profile lookup: %s', async outcome => {
     const { client, api, profiles } = server({ draft: true, restored: true });
     const read = deferred<LineupProfilesResponse>();
     api.getLineupProfiles.mockReturnValue(read.promise);
     const container = await mount(client, 'en');
-    const action = button(container, MESSAGES.en.guided.m3.launch.action);
-    expect(propsOf(action).disabled).toBe(true);
-    await act(async () => read.resolve({ ...profiles, last_used: null }));
-    expect(action.getAttribute('aria-disabled')).toBe('true');
-    expect(api.startRun).not.toHaveBeenCalled();
-  });
-
-  test('a failed lookup releases the restored blueprint', async () => {
-    const { client, api } = server({ draft: true, restored: true });
-    const read = deferred<LineupProfilesResponse>();
-    api.getLineupProfiles.mockReturnValue(read.promise);
-    const container = await mount(client, 'en');
     const copy = MESSAGES.en.guided.m3.launch;
-    expect(propsOf(button(container, copy.action)).disabled).toBe(true);
+    const action = button(container, copy.action);
+    expect(propsOf(action).disabled).toBe(true);
+    if (outcome === 'first') {
+      await act(async () => read.resolve({ ...profiles, last_used: null }));
+      expect(action.getAttribute('aria-disabled')).toBe('true');
+      return expect(api.startRun).not.toHaveBeenCalled();
+    }
     await act(async () => read.reject(new Error('offline')));
     await click(container, copy.action);
     await click(container, copy.confirm);

@@ -40,30 +40,20 @@ export function CliSummaryBar({ scan, scanning, onScan, onOpenDetails, detailsOp
       <h2 className="cli-summary-bar__title" id={titleId}>{copy.title}</h2>
       {scan ? (
         <ul className="cli-summary-bar__counts">
-          <li className="cli-summary-bar__count" data-status="ready" data-count={counts.ready}>
-            <span>{copy.ready}</span>
-            <strong>{counts.ready}</strong>
-          </li>
-          <li className="cli-summary-bar__count" data-status="installed_unauthenticated" data-count={counts.installed_unauthenticated}>
-            <span>{copy.needsSignIn}</span>
-            <strong>{counts.installed_unauthenticated}</strong>
-          </li>
-          <li className="cli-summary-bar__count" data-status="missing" data-count={counts.missing}>
-            <span>{copy.missing}</span>
-            <strong>{counts.missing}</strong>
-          </li>
-          {counts.keys_missing > 0 ? (
-            <li className="cli-summary-bar__count" data-status="keys_missing" data-count={counts.keys_missing}>
-              <span>{messages.guided.setup.keysMissing}</span>
-              <strong>{counts.keys_missing}</strong>
-            </li>
-          ) : null}
-          {counts.prereq_missing > 0 ? (
-            <li className="cli-summary-bar__count" data-status="prereq_missing" data-count={counts.prereq_missing}>
-              <span>{copy.prerequisite}</span>
-              <strong>{counts.prereq_missing}</strong>
-            </li>
-          ) : null}
+          {([
+            ['ready', copy.ready],
+            ['installed_unauthenticated', copy.needsSignIn],
+            ['missing', copy.missing],
+            ['keys_missing', messages.guided.setup.keysMissing],
+            ['prereq_missing', copy.prerequisite],
+          ] as const).map(([status, label]) => (
+            counts[status] || (status !== 'keys_missing' && status !== 'prereq_missing') ? (
+              <li key={status} className="cli-summary-bar__count" data-status={status} data-count={counts[status]}>
+                <span>{label}</span>
+                <strong>{counts[status]}</strong>
+              </li>
+            ) : null
+          ))}
         </ul>
       ) : null}
       {empty ? <span className="cli-summary-bar__empty">{copy.empty}</span> : null}
