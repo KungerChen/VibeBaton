@@ -9,7 +9,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatLiveEventMessage } from '../../i18n/liveEvents';
 import { formatUsd } from '../inspector/billingFormat';
 import { ProjectDefaults } from '../settings/ProjectDefaults';
-import { mount, unmountAll, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
+import { clickNode, collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot, RolesConfigResponse, RunLimitKey, RunLimitPause, RunLimitReached, RunLimits, RunLimitState, RunLimitUsage } from '../../types/graph';
 import { BriefingRunBlock } from './BriefingRunBlock';
 import { RunOverviewPanel } from './ContextDrawer';
@@ -40,13 +40,9 @@ const SAMPLE_USAGE: RunLimitUsage = {
   unreported_cost_invocations: 2,
 };
 
-const LIMIT_PAUSE_CASES: readonly {
-  key: RunLimitKey;
-  limit_value: number;
-  measured_value: number;
-  unit: RunLimitReached['unit'];
-  rawMessage: string;
-}[] = [
+type PauseCase = Omit<RunLimitReached, 'limit'> & { key: RunLimitKey; rawMessage: string };
+
+const LIMIT_PAUSE_CASES: readonly PauseCase[] = [
   {
     key: 'max_invocations', limit_value: 50, measured_value: 50, unit: 'invocations',
     rawMessage: 'Run limit reached: max_invocations (50/50 invocations)',
@@ -106,10 +102,22 @@ function makePausedSnapshot(
   };
 }
 
-function makeLimitPause(spec: (typeof LIMIT_PAUSE_CASES)[number]): RunLimitPause {
+function reachedLimit({ key, limit_value, measured_value, unit }: PauseCase): RunLimitReached {
+  return { limit: key, limit_value, measured_value, unit };
+}
+
+function makePauseItem(runId: string, spec: PauseCase, eventId: number): InboxItem {
   return {
-    event_id: 11, created_at: 1_764_461_200, message: spec.rawMessage, limit: spec.key, limit_value: spec.limit_value,
-    measured_value: spec.measured_value, unit: spec.unit,
+    id: `${runId}|paused|${spec.key}`, run_id: runId, kind: 'paused', severity: 'warning',
+    title: 'Run limit reached', message: spec.rawMessage, created_at: 1_764_461_200,
+    target: { stage: 'build', milestone_id: null, task_id: null },
+    limit: { ...reachedLimit(spec), usage: SAMPLE_USAGE, event_id: eventId },
+  };
+}
+
+function makeLimitPause(spec: PauseCase): RunLimitPause {
+  return {
+    event_id: 11, created_at: 1_764_461_200, message: spec.rawMessage, ...reachedLimit(spec),
     limits: { max_invocations: 50, max_model_minutes: 10, max_reported_cost_usd: 5 }, usage: SAMPLE_USAGE,
     baseline_event_id: 0,
   };
@@ -155,12 +163,8 @@ describe('1. BatonApiClient.setRunLimits', () => {
     const client = new BatonApiClient('', fetchImpl);
     await client.init();
 
-    const api = client as unknown as {
-      setRunLimits?: (limits: RunLimits) => Promise<{ limits: RunLimits; config_path: string }>;
-    };
-    expect(api.setRunLimits).toBeTypeOf('function');
-
-    const result = await api.setRunLimits!(SAMPLE_LIMITS);
+    expect(client.setRunLimits).toBeTypeOf('function');
+    const result = await client.setRunLimits(SAMPLE_LIMITS);
     expect(result).toEqual(responsePayload);
     expect(fetchImpl.mock.calls.slice(1)).toEqual([
       [
@@ -174,23 +178,19 @@ describe('1. BatonApiClient.setRunLimits', () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const client = new BatonApiClient('', fetchImpl);
     const initial = await client.getRolesConfig();
-    expect((initial as RolesConfigResponse & { limits?: RunLimits }).limits).toEqual(ZERO_LIMITS);
-
-    const api = client as unknown as {
-      setRunLimits?: (limits: RunLimits) => Promise<{ limits: RunLimits; config_path: string }>;
-    };
-    expect(api.setRunLimits).toBeTypeOf('function');
+    expect(initial.limits).toEqual(ZERO_LIMITS);
+    expect(client.setRunLimits).toBeTypeOf('function');
 
     const nextLimits: RunLimits = { max_invocations: 25, max_model_minutes: 12.5, max_reported_cost_usd: 3 };
-    const saved = await api.setRunLimits!(nextLimits);
+    const saved = await client.setRunLimits(nextLimits);
     expect(saved).toEqual({ limits: nextLimits, config_path: initial.config_path });
 
     const reloaded = await client.getRolesConfig();
-    expect((reloaded as RolesConfigResponse & { limits?: RunLimits }).limits).toEqual(nextLimits);
+    expect(reloaded.limits).toEqual(nextLimits);
 
     const freshClient = new BatonApiClient('', fetchImpl);
     const freshConfig = await freshClient.getRolesConfig();
-    expect((freshConfig as RolesConfigResponse & { limits?: RunLimits }).limits).toEqual(ZERO_LIMITS);
+    expect(freshConfig.limits).toEqual(ZERO_LIMITS);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
@@ -235,93 +235,63 @@ describe('2. Pure formatters (runLimits.ts) & messages.ts parity', () => {
     const mod = await loadRunLimits();
     expect(mod.limitUsageRows(null, 'en')).toEqual([]);
     expect(mod.limitUsageRows(undefined, 'zh')).toEqual([]);
-    expect(
-      mod.limitUsageRows(
-        {
-          had_limits_event: false, limits: null, limits_event_id: 0, baseline_event_id: 0, usage: SAMPLE_USAGE,
-          reached: null, limit_pause: null,
-        },
-        'en',
-      ),
-    ).toEqual([]);
+    const rows = (limits: RunLimits | null, locale: Locale, usage = SAMPLE_USAGE) =>
+      mod.limitUsageRows({
+        had_limits_event: limits !== null, limits, limits_event_id: limits ? 1 : 0,
+        baseline_event_id: 0, usage, reached: null, limit_pause: null,
+      }, locale);
+    expect(rows(null, 'en')).toEqual([]);
 
-    const rowsTwoUnreported = mod.limitUsageRows(
-      {
-        had_limits_event: true, limits: { max_invocations: 50, max_model_minutes: 0, max_reported_cost_usd: 5 },
-        limits_event_id: 1, baseline_event_id: 0, usage: SAMPLE_USAGE, reached: null, limit_pause: null,
-      },
-      'en',
-    );
+    const rowsTwoUnreported = rows({ ...SAMPLE_LIMITS, max_model_minutes: 0 }, 'en');
     expect(rowsTwoUnreported.map((row) => row.key)).toEqual(['max_invocations', 'max_reported_cost_usd']);
     expect(rowsTwoUnreported[0].text).toContain('37');
     expect(rowsTwoUnreported[0].text).toContain('50');
     expect(rowsTwoUnreported[1].unreported).toContain('2 invocations without reported cost');
 
-    const rowsZeroUnreportedEn = mod.limitUsageRows(
-      {
-        had_limits_event: true, limits: { max_invocations: 0, max_model_minutes: 0, max_reported_cost_usd: 5 },
-        limits_event_id: 1, baseline_event_id: 0, usage: { ...SAMPLE_USAGE, unreported_cost_invocations: 0 },
-        reached: null, limit_pause: null,
-      },
-      'en',
-    );
-    expect(rowsZeroUnreportedEn).toHaveLength(1);
-    expect(rowsZeroUnreportedEn[0].unreported).toContain('0 invocations without reported cost');
-
-    const rowsZeroUnreportedZh = mod.limitUsageRows(
-      {
-        had_limits_event: true, limits: { max_invocations: 0, max_model_minutes: 0, max_reported_cost_usd: 5 },
-        limits_event_id: 1, baseline_event_id: 0, usage: { ...SAMPLE_USAGE, unreported_cost_invocations: 0 },
-        reached: null, limit_pause: null,
-      },
-      'zh',
-    );
-    expect(rowsZeroUnreportedZh).toHaveLength(1);
-    expect(rowsZeroUnreportedZh[0].unreported).toContain('0 次调用未上报费用');
+    for (const [locale, expected] of [
+      ['en', '0 invocations without reported cost'],
+      ['zh', '0 次调用未上报费用'],
+    ] as const) {
+      const costRows = rows({ ...ZERO_LIMITS, max_reported_cost_usd: 5 }, locale, {
+        ...SAMPLE_USAGE, unreported_cost_invocations: 0,
+      });
+      expect(costRows).toHaveLength(1);
+      expect(costRows[0].unreported).toContain(expected);
+    }
   });
 
   test('resumeAllowanceLabel reflects projectLimits (>0, updated, 0/removed, and null/undefined fallback)', async () => {
     const mod = await loadRunLimits();
-    const invPause: RunLimitReached = {
-      limit: 'max_invocations', limit_value: 50, measured_value: 50, unit: 'invocations',
-    };
-
-    expect(mod.resumeAllowanceLabel(invPause, { ...ZERO_LIMITS, max_invocations: 50 }, 'en')).toBe(
-      'Resume and allow 50 more invocations',
-    );
-    expect(mod.resumeAllowanceLabel(invPause, { ...ZERO_LIMITS, max_invocations: 80 }, 'en')).toBe(
-      'Resume and allow 80 more invocations',
-    );
-    expect(mod.resumeAllowanceLabel(invPause, { ...ZERO_LIMITS, max_invocations: 80 }, 'zh')).toBe( '继续运行并再允许 80 次调用');
-    expect(mod.resumeAllowanceLabel(invPause, ZERO_LIMITS, 'en')).toBe('Resume (limit removed)');
-    expect(mod.resumeAllowanceLabel(invPause, ZERO_LIMITS, 'zh')).toBe('继续运行（该上限已移除）');
-    expect(mod.resumeAllowanceLabel(invPause, null, 'en')).toBe('Resume and allow 50 more invocations');
-    expect(mod.resumeAllowanceLabel(invPause, undefined, 'zh')).toBe('继续运行并再允许 50 次调用');
-
-    const minPause: RunLimitReached = {
-      limit: 'max_model_minutes', limit_value: 10, measured_value: 10.2, unit: 'minutes',
-    };
-    expect(mod.resumeAllowanceLabel(minPause, { ...ZERO_LIMITS, max_model_minutes: 15 }, 'en')).toBe(
-      'Resume and allow 15 more model minutes',
-    );
-    expect(mod.resumeAllowanceLabel(minPause, { ...ZERO_LIMITS, max_model_minutes: 0 }, 'en')).toBe(
-      'Resume (limit removed)',
-    );
-
-    const costPause: RunLimitReached = { limit: 'max_reported_cost_usd', limit_value: 5, measured_value: 5.1, unit: 'usd' };
-    expect(mod.resumeAllowanceLabel(costPause, { ...ZERO_LIMITS, max_reported_cost_usd: 12 }, 'en')).toBe(
-      `Resume and allow ${formatUsd(12, 'en')} more reported cost`,
-    );
-    expect(mod.resumeAllowanceLabel(costPause, { ...ZERO_LIMITS, max_reported_cost_usd: 0 }, 'zh')).toBe( '继续运行（该上限已移除）');
+    const invPause = reachedLimit(LIMIT_PAUSE_CASES[0]);
+    const minPause = { ...reachedLimit(LIMIT_PAUSE_CASES[1]), measured_value: 10.2 };
+    const costPause = { ...reachedLimit(LIMIT_PAUSE_CASES[2]), measured_value: 5.1 };
+    for (const [pause, limits, locale, expected] of [
+      [invPause, { ...ZERO_LIMITS, max_invocations: 50 }, 'en', 'Resume and allow 50 more invocations'],
+      [invPause, { ...ZERO_LIMITS, max_invocations: 80 }, 'en', 'Resume and allow 80 more invocations'],
+      [invPause, { ...ZERO_LIMITS, max_invocations: 80 }, 'zh', '继续运行并再允许 80 次调用'],
+      [invPause, ZERO_LIMITS, 'en', 'Resume (limit removed)'],
+      [invPause, ZERO_LIMITS, 'zh', '继续运行（该上限已移除）'],
+      [invPause, null, 'en', 'Resume and allow 50 more invocations'],
+      [invPause, undefined, 'zh', '继续运行并再允许 50 次调用'],
+      [minPause, { ...ZERO_LIMITS, max_model_minutes: 15 }, 'en', 'Resume and allow 15 more model minutes'],
+      [minPause, ZERO_LIMITS, 'en', 'Resume (limit removed)'],
+      [costPause, { ...ZERO_LIMITS, max_reported_cost_usd: 12 }, 'en',
+        `Resume and allow ${formatUsd(12, 'en')} more reported cost`],
+      [costPause, ZERO_LIMITS, 'zh', '继续运行（该上限已移除）'],
+    ] as const) {
+      expect(mod.resumeAllowanceLabel(pause, limits, locale)).toBe(expected);
+    }
   });
 });
 
+function cleanupDom() {
+  unmountAll();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+}
+
 describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
-  afterEach(() => {
-    unmountAll();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
+  afterEach(cleanupDom);
 
   async function mountProjectDefaults(
     locale: Locale,
@@ -374,35 +344,35 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
     expect(collectElements(container, (el) => 'data-run-limits' in el.attributes)).toHaveLength(0);
   });
 
-  test('submits valid limits (and empty inputs as 0), triggers onSaved and ok toast', async () => {
+  async function mountLimitsForm() {
     const { container, updateRunLimits, onSaved, onToast } = await mountProjectDefaults('en');
     const form = collectElements(container, (el) => el.tagName === 'FORM' && 'data-run-limits' in el.attributes)[0];
     assert(form, 'Missing <form data-run-limits>');
 
-    const inputByName = (name: RunLimitKey): TestElement => {
+    const setInput = async (name: RunLimitKey, value: string) => {
       const input = collectElements(
         form,
         (el) => el.tagName === 'INPUT' && (el.attributes.name === name || propsOf(el).name === name),
       )[0];
       assert(input, `Missing input for ${name}`);
-      return input;
-    };
-
-    const setInput = async (name: RunLimitKey, value: string) => {
-      const input = inputByName(name);
       await act(async () => {
         (propsOf(input).onChange as (e: { currentTarget: { value: string }; target: { value: string } }) => void)({
           currentTarget: { value }, target: { value },
         });
       });
     };
+    const submit = () => act(async () => {
+      await (propsOf(form).onSubmit as (e: { preventDefault(): void }) => Promise<void> | void)({ preventDefault() {} });
+    });
+    return { form, setInput, submit, updateRunLimits, onSaved, onToast };
+  }
 
+  test('submits valid limits (and empty inputs as 0), triggers onSaved and ok toast', async () => {
+    const { setInput, submit, updateRunLimits, onSaved, onToast } = await mountLimitsForm();
     await setInput('max_invocations', '50');
     await setInput('max_model_minutes', '15');
     await setInput('max_reported_cost_usd', '2.5');
-    await act(async () => {
-      await (propsOf(form).onSubmit as (e: { preventDefault(): void }) => Promise<void> | void)({ preventDefault() {} });
-    });
+    await submit();
 
     expect(updateRunLimits).toHaveBeenCalledWith({
       max_invocations: 50, max_model_minutes: 15, max_reported_cost_usd: 2.5,
@@ -414,9 +384,7 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
     await setInput('max_invocations', '');
     await setInput('max_model_minutes', '');
     await setInput('max_reported_cost_usd', '');
-    await act(async () => {
-      await (propsOf(form).onSubmit as (e: { preventDefault(): void }) => Promise<void> | void)({ preventDefault() {} });
-    });
+    await submit();
     expect(updateRunLimits).toHaveBeenLastCalledWith(ZERO_LIMITS);
   });
 
@@ -426,23 +394,9 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
       ['max_invocations', '-1', 'Model invocations'],
       ['max_reported_cost_usd', 'abc', 'Reported cost limit (USD)'],
     ] as const) {
-      const { container, updateRunLimits } = await mountProjectDefaults('en');
-      const form = collectElements(container, (el) => el.tagName === 'FORM' && 'data-run-limits' in el.attributes)[0];
-      assert(form, 'Missing <form data-run-limits>');
-      const input = collectElements(
-        form,
-        (el) => el.tagName === 'INPUT' && (el.attributes.name === field || propsOf(el).name === field),
-      )[0];
-      assert(input, `Missing input for ${field}`);
-
-      await act(async () => {
-        (propsOf(input).onChange as (e: { currentTarget: { value: string }; target: { value: string } }) => void)({
-          currentTarget: { value: badValue }, target: { value: badValue },
-        });
-      });
-      await act(async () => {
-        await (propsOf(form).onSubmit as (e: { preventDefault(): void }) => Promise<void> | void)({ preventDefault() {}, });
-      });
+      const { form, setInput, submit, updateRunLimits } = await mountLimitsForm();
+      await setInput(field, badValue);
+      await submit();
 
       expect(updateRunLimits).not.toHaveBeenCalled();
       const alertNode = collectElements(form, (el) => el.attributes.role === 'alert')[0];
@@ -456,13 +410,9 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
 });
 
 describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
-  afterEach(() => {
-    unmountAll();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
+  afterEach(cleanupDom);
 
-  function launchBarProps(overrides: Record<string, unknown> = {}): GuidedLaunchBarProps & Record<string, unknown> {
+  function launchBarProps(overrides: Partial<GuidedLaunchBarProps>): GuidedLaunchBarProps {
     const lineup: RecommendedLineup = {
       ready: true, roles: { planner: 'codex_sub' }, model_overrides: { planner: 'codex_sub:gpt-6.2-sol@high' },
       source: 'cli', notes_en: '', notes_zh: '',
@@ -491,35 +441,41 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
       const summary = mod.formatRunLimitsSummary(SAMPLE_LIMITS, locale);
       const expectedScope = locale === 'en' ? 'Project default' : '项目默认';
 
-      const { container, render } = await mount(
-        createElement(I18nProvider, {
-          children: createElement(
-            GuidedLaunchBar, launchBarProps({ runLimits: summary, onOpenBudget, onLaunch }) as GuidedLaunchBarProps,
-          ),
-        }),
-        { locale },
-      );
+      const card = (props: Partial<GuidedLaunchBarProps>) => createElement(I18nProvider, {
+        children: createElement(GuidedLaunchBar, launchBarProps({ runLimits: summary, onOpenBudget, ...props })),
+      });
+      const { container, render } = await mount(card({ onLaunch }), { locale });
+      const primary = (className: string) => {
+        const buttons = collectElements(container, (el) => el.getAttribute('data-primary') === 'true');
+        expect(buttons).toHaveLength(1);
+        expect(buttons[0].className.split(/\s+/)).toContain(className);
+        return buttons[0];
+      };
+
+      async function checkLimits(display: TestElement, expectedOpens: number, budgetScope = display) {
+        const rows = collectElements(display, (el) => 'data-run-limits' in el.attributes);
+        expect(rows.length).toBeGreaterThan(0);
+        expect(display.textContent).toContain(summary);
+        expect(display.textContent).toContain(expectedScope);
+        for (const row of rows) {
+          expect(collectElements(row, (el) => el.tagName === 'INPUT' || el.tagName === 'SELECT')).toHaveLength(0);
+        }
+        const open = collectElements(display, (el) => 'data-open-limits' in el.attributes)[0];
+        assert(open, `Missing [data-open-limits] in ${display.tagName} (${locale})`);
+        // Budget and limits open the same project settings: only the limits row keeps the link.
+        expect(collectElements(budgetScope, (el) => 'data-open-budget' in el.attributes)).toHaveLength(0);
+        await clickNode(open);
+        expect(onOpenBudget).toHaveBeenCalledTimes(expectedOpens);
+      }
 
       expect(collectElements(container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
-      const mainPrimary = collectElements(container, (el) => el.getAttribute('data-primary') === 'true');
-      expect(mainPrimary).toHaveLength(1);
-      expect(mainPrimary[0].className.split(/\s+/)).toContain('action-dock__primary');
-      await act(async () => { (propsOf(mainPrimary[0]).onClick as () => void)(); });
+      await clickNode(primary('action-dock__primary'));
       expect(onLaunch).toHaveBeenCalledOnce();
       expect(collectElements(container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
 
       const mainLimits = collectElements(container, (el) => 'data-run-limits' in el.attributes)[0];
       assert(mainLimits, `Missing [data-run-limits] on main launch card (${locale})`);
-      expect(mainLimits.textContent).toContain(summary);
-      expect(mainLimits.textContent).toContain(expectedScope);
-      expect( collectElements(mainLimits, (el) => el.tagName === 'INPUT' || el.tagName === 'SELECT'), ).toHaveLength(0);
-
-      const mainOpenBtn = collectElements(mainLimits, (el) => 'data-open-limits' in el.attributes)[0];
-      assert(mainOpenBtn, `Missing [data-open-limits] on main launch card (${locale})`);
-      // Budget and limits open the same project settings: only the limits row keeps the link.
-      expect(collectElements(container, (el) => 'data-open-budget' in el.attributes)).toHaveLength(0);
-      await act(async () => { (propsOf(mainOpenBtn).onClick as () => void)(); });
-      expect(onOpenBudget).toHaveBeenCalledTimes(1);
+      await checkLimits(mainLimits, 1, container);
 
       const confirmation = launchConfirmation(
         {
@@ -531,51 +487,30 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
         {
           locale, copy: MESSAGES[locale].guided.m3, inherited: false, budget: 'Balanced', missingSections: [],
           limits: summary,
-        } as Parameters<typeof launchConfirmation>[3] & { limits?: string },
+        },
       );
 
-      await render(
-        createElement(I18nProvider, {
-          children: createElement(
-            GuidedLaunchBar,
-            launchBarProps({ runLimits: summary, confirmation, onOpenBudget, onConfirm, onCancelConfirm }) as GuidedLaunchBarProps,
-          ),
-        }),
-      );
+      await render(card({ confirmation, onConfirm, onCancelConfirm }));
 
       const confirmDialog = collectElements(container, (el) => el.tagName === 'DIALOG' && el.open)[0];
       assert(confirmDialog, `Missing open confirmation dialog (${locale})`);
       const confirmSection = collectElements( container, (el) => el.attributes['data-confirm-open'] === 'true')[0];
       assert(confirmSection, `Missing confirmation section (${locale})`);
       expect(confirmDialog.contains(confirmSection)).toBe(true);
-      const confirmPrimary = collectElements(container, (el) => el.getAttribute('data-primary') === 'true');
-      expect(confirmPrimary).toHaveLength(1);
-      expect(confirmPrimary[0].className.split(/\s+/)).toContain('guided-launch-bar__confirm-start');
+      primary('guided-launch-bar__confirm-start');
       const dl = collectElements(confirmSection, (el) => el.tagName === 'DL')[0];
       assert(dl, `Missing confirmation <dl> (${locale})`);
-      const confirmLimitsNodes = collectElements(dl, (el) => 'data-run-limits' in el.attributes);
-      expect(confirmLimitsNodes.length).toBeGreaterThan(0);
-      expect(dl.textContent).toContain(summary);
-      expect(dl.textContent).toContain(expectedScope);
-      for (const node of confirmLimitsNodes) {
-        expect( collectElements(node, (el) => el.tagName === 'INPUT' || el.tagName === 'SELECT'), ).toHaveLength(0);
-      }
-
-      const confirmOpenBtn = collectElements(dl, (el) => 'data-open-limits' in el.attributes)[0];
-      assert(confirmOpenBtn, `Missing [data-open-limits] in confirmation <dl> (${locale})`);
-      expect(collectElements(dl, (el) => 'data-open-budget' in el.attributes)).toHaveLength(0);
-      await act(async () => { (propsOf(confirmOpenBtn).onClick as () => void)(); });
-      expect(onOpenBudget).toHaveBeenCalledTimes(2);
+      await checkLimits(dl, 2);
 
       const confirmStart = collectElements(confirmSection, (el) =>
         el.tagName === 'BUTTON' && el.className.split(/\s+/).includes('guided-launch-bar__confirm-start'))[0];
       assert(confirmStart, `Missing confirmation start button (${locale})`);
-      await act(async () => { (propsOf(confirmStart).onClick as () => void)(); });
+      await clickNode(confirmStart);
       expect(onConfirm).toHaveBeenCalledOnce();
       const backButton = collectElements(confirmSection, (el) =>
         el.tagName === 'BUTTON' && el.textContent === MESSAGES[locale].guided.m3.launch.back)[0];
       assert(backButton, `Missing confirmation back button (${locale})`);
-      await act(async () => { (propsOf(backButton).onClick as () => void)(); });
+      await clickNode(backButton);
       expect(onCancelConfirm).toHaveBeenCalledOnce();
 
       unmountAll();
@@ -586,78 +521,60 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
   });
 });
 
+function renderOverview(snapshot: LiveRunSnapshot, locale: Locale, projectLimits?: RunLimits | null) {
+  const view = buildLiveRunGraph(snapshot, locale);
+  const controls = { busy: false, synced: true, changeRun: vi.fn() };
+  return renderToStaticMarkup(createElement(RunOverviewPanel, {
+    snapshot, view, locale,
+    ...(snapshot.run?.status === 'PAUSED' && { controls }),
+    ...(projectLimits !== undefined && { projectLimits }),
+  }));
+}
+
 describe('5. Build stage usage against limits (RunOverviewPanel)', () => {
+  function runningSnapshot(id: string, limits: RunLimits | null, usage = SAMPLE_USAGE): LiveRunSnapshot {
+    return { ...makePausedSnapshot(id, null, limits, usage), run: { id, status: 'RUNNING' } };
+  }
+
   test.each(['en', 'zh'] as const)(
     'renders [data-field="limit-usage"] for active limits and omits when limits is null or limit_state is absent (%s)',
     async (locale) => {
       await loadRunLimits();
       const limits: RunLimits = { max_invocations: 50, max_model_minutes: 10, max_reported_cost_usd: 5 };
-      const snap = makePausedSnapshot('run-usage', null, limits, SAMPLE_USAGE);
-      snap.run = { id: 'run-usage', status: 'RUNNING' };
-
-      const html = renderToStaticMarkup(
-        createElement(RunOverviewPanel, { snapshot: snap, view: buildLiveRunGraph(snap, locale), locale, }),
-      );
+      const html = renderOverview(runningSnapshot('run-usage', limits), locale);
       expect(html).toContain('data-field="limit-usage"');
-      expect(html).toContain('37');
-      expect(html).toContain('50');
-      expect(html).toContain('4.2');
-      expect(html).toContain('10');
-      expect(html).toContain(formatUsd(1.25, locale));
-      expect(html).toContain(formatUsd(5, locale));
+      for (const amount of ['37', '50', '4.2', '10', formatUsd(1.25, locale), formatUsd(5, locale)]) {
+        expect(html).toContain(amount);
+      }
       expect(html).toContain( locale === 'en' ? '2 invocations without reported cost' : '2 次调用未上报费用');
 
       // Zero unreported invocations still renders the unreported note when cost limit > 0
-      const zeroUnreportedSnap = makePausedSnapshot(
-        'run-usage-0',
-        null,
-        { max_invocations: 0, max_model_minutes: 0, max_reported_cost_usd: 5 },
-        { ...SAMPLE_USAGE, unreported_cost_invocations: 0 },
-      );
-      zeroUnreportedSnap.run = { id: 'run-usage-0', status: 'RUNNING' };
-      const zeroUnreportedHtml = renderToStaticMarkup(
-        createElement(RunOverviewPanel, {
-          snapshot: zeroUnreportedSnap, view: buildLiveRunGraph(zeroUnreportedSnap, locale), locale,
-        }),
-      );
+      const zeroUnreportedSnap = runningSnapshot('run-usage-0', { ...ZERO_LIMITS, max_reported_cost_usd: 5 }, {
+        ...SAMPLE_USAGE, unreported_cost_invocations: 0,
+      });
+      const zeroUnreportedHtml = renderOverview(zeroUnreportedSnap, locale);
       expect(zeroUnreportedHtml).toContain('data-field="limit-usage"');
       expect(zeroUnreportedHtml).not.toContain('data-limit="max_invocations"');
       expect(zeroUnreportedHtml).not.toContain('data-limit="max_model_minutes"');
       expect(zeroUnreportedHtml).toContain( locale === 'en' ? '0 invocations without reported cost' : '0 次调用未上报费用');
 
-      // limits: null -> no [data-field="limit-usage"] and no limit copy
-      const nullLimitsSnap = makePausedSnapshot('run-no-limits', null, null, SAMPLE_USAGE);
-      nullLimitsSnap.run = { id: 'run-no-limits', status: 'RUNNING' };
-      const nullLimitsHtml = renderToStaticMarkup(
-        createElement(RunOverviewPanel, {
-          snapshot: nullLimitsSnap, view: buildLiveRunGraph(nullLimitsSnap, locale), locale,
-        }),
-      );
-      expect(nullLimitsHtml).not.toContain('data-field="limit-usage"');
-      expect(nullLimitsHtml).not.toContain('invocations without reported cost');
-      expect(nullLimitsHtml).not.toContain('未上报费用');
-
-      // limit_state absent -> no [data-field="limit-usage"] and no limit copy
+      // Both a null limit and an absent limit state should omit the entire usage section.
       const absentSnap: LiveRunSnapshot = {
         run: { id: 'run-absent', status: 'RUNNING' }, milestones: [], tasks: [], events: [], quotas: [],
         telemetry: { elapsed_sec: 10, stages: [], models: [] },
       };
-      const absentHtml = renderToStaticMarkup(
-        createElement(RunOverviewPanel, { snapshot: absentSnap, view: buildLiveRunGraph(absentSnap, locale), locale, }),
-      );
-      expect(absentHtml).not.toContain('data-field="limit-usage"');
-      expect(absentHtml).not.toContain('invocations without reported cost');
-      expect(absentHtml).not.toContain('未上报费用');
+      for (const snapshot of [runningSnapshot('run-no-limits', null), absentSnap]) {
+        const noLimits = renderOverview(snapshot, locale);
+        expect(noLimits).not.toContain('data-field="limit-usage"');
+        expect(noLimits).not.toContain('invocations without reported cost');
+        expect(noLimits).not.toContain('未上报费用');
+      }
     },
   );
 });
 
 describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and Briefing', () => {
-  afterEach(() => {
-    unmountAll();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-  });
+  afterEach(cleanupDom);
 
   function buildSession(stage: 'build' | 'signoff' = 'build'): GuidedSession {
     const lineup: RecommendedLineup = {
@@ -750,12 +667,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       if (locale === 'zh') { expect(bannerHtml).not.toContain('Run limit reached:'); }
 
       // 2. RunOverviewPanel standalone
-      const overviewHtml = renderToStaticMarkup(
-        createElement(RunOverviewPanel, {
-          snapshot: snap, view: buildLiveRunGraph(snap, locale), locale,
-          controls: { busy: false, synced: true, changeRun: vi.fn() }, projectLimits: limitPause.limits!,
-        } as Parameters<typeof RunOverviewPanel>[0] & { projectLimits?: RunLimits | null }),
-      );
+      const overviewHtml = renderOverview(snap, locale, limitPause.limits);
       expect(overviewHtml).toMatch(/data-limit-pause|data-field="limit-pause"/);
       expect(overviewHtml).toContain(badgeLabel);
       expect(overviewHtml).toContain('--status-waiting');
@@ -765,20 +677,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       if (locale === 'zh') { expect(overviewHtml).not.toContain('Run limit reached:'); }
 
       // 3. DecisionInbox
-      const inboxItem = {
-        id: `r1|paused|${spec.key}`,
-        run_id: 'r1',
-        kind: 'paused',
-        severity: 'warning',
-        title: 'Run limit reached',
-        message: spec.rawMessage,
-        target: { stage: 'build', milestone_id: null, task_id: null },
-        created_at: 1_764_461_200,
-        limit: {
-          limit: spec.key, limit_value: spec.limit_value, measured_value: spec.measured_value, unit: spec.unit,
-          usage: SAMPLE_USAGE, event_id: 11,
-        },
-      } as InboxItem;
+      const inboxItem = makePauseItem('r1', spec, 11);
 
       const dom = await mount(
         createElement(DecisionInbox, { locale, items: [inboxItem], onOpen: vi.fn(), }),
@@ -786,7 +685,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       );
       const trigger = collectElements(dom.container, (el) => el.tagName === 'BUTTON')[0];
       assert(trigger, 'Missing DecisionInbox trigger button');
-      await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+      await clickNode(trigger);
       const inboxBtn = collectElements(document.body as unknown as TestElement, (el) => el.attributes['data-inbox-run'] === 'r1')[0];
       assert(inboxBtn, 'Missing DecisionInbox item for r1');
       const limitKindNode = collectElements(inboxBtn, (el) => el.attributes['data-limit'] === spec.key)[0];
@@ -807,43 +706,27 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
     const limitPause = makeLimitPause(spec);
     const snap = makePausedSnapshot('r1', limitPause);
 
-    // EN: 50 -> 80 -> 0
-    const wbEn = await mountWorkbenchView({
-      locale: 'en', snapshot: snap, projectLimits: { ...ZERO_LIMITS, max_invocations: 50 }, defaultsVersion: 1,
-    });
-    expect(wbEn.getRolesConfig).toHaveBeenCalledTimes(1);
-    expect(wbEn.getRolesConfig).toHaveBeenCalledWith('defaults');
-    expect(wbEn.renderHtml()).toContain('Resume and allow 50 more invocations');
+    for (const locale of ['en', 'zh'] as const) {
+      const wb = await mountWorkbenchView({
+        locale, snapshot: snap, projectLimits: { ...ZERO_LIMITS, max_invocations: 50 }, defaultsVersion: 1,
+      });
+      expect(wb.getRolesConfig).toHaveBeenCalledTimes(1);
+      expect(wb.getRolesConfig).toHaveBeenCalledWith('defaults');
+      expect(wb.renderHtml()).toContain(locale === 'en' ? 'Resume and allow 50 more invocations' : '继续运行并再允许 50 次调用');
 
-    wbEn.getRolesConfig.mockResolvedValueOnce(makeRolesConfig({ ...ZERO_LIMITS, max_invocations: 80 }));
-    await wbEn.update({ defaultsVersion: 2 });
-    expect(wbEn.getRolesConfig).toHaveBeenCalledTimes(2);
-    expect(wbEn.renderHtml()).toContain('Resume and allow 80 more invocations');
+      for (const [version, limits, en, zh] of [
+        [2, { ...ZERO_LIMITS, max_invocations: 80 }, 'Resume and allow 80 more invocations', '继续运行并再允许 80 次调用'],
+        [3, ZERO_LIMITS, 'Resume (limit removed)', '继续运行（该上限已移除）'],
+      ] as const) {
+        wb.getRolesConfig.mockResolvedValueOnce(makeRolesConfig(limits));
+        await wb.update({ defaultsVersion: version });
+        expect(wb.getRolesConfig).toHaveBeenCalledTimes(version);
+        expect(wb.renderHtml()).toContain(locale === 'en' ? en : zh);
+      }
 
-    wbEn.getRolesConfig.mockResolvedValueOnce(makeRolesConfig(ZERO_LIMITS));
-    await wbEn.update({ defaultsVersion: 3 });
-    expect(wbEn.getRolesConfig).toHaveBeenCalledTimes(3);
-    expect(wbEn.renderHtml()).toContain('Resume (limit removed)');
-
-    unmountAll();
-    vi.unstubAllGlobals();
-
-    // ZH: 50 -> 80 -> 0
-    const wbZh = await mountWorkbenchView({
-      locale: 'zh', snapshot: snap, projectLimits: { ...ZERO_LIMITS, max_invocations: 50 }, defaultsVersion: 1,
-    });
-    expect(wbZh.renderHtml()).toContain('继续运行并再允许 50 次调用');
-
-    wbZh.getRolesConfig.mockResolvedValueOnce(makeRolesConfig({ ...ZERO_LIMITS, max_invocations: 80 }));
-    await wbZh.update({ defaultsVersion: 2 });
-    expect(wbZh.renderHtml()).toContain('继续运行并再允许 80 次调用');
-
-    wbZh.getRolesConfig.mockResolvedValueOnce(makeRolesConfig(ZERO_LIMITS));
-    await wbZh.update({ defaultsVersion: 3 });
-    expect(wbZh.renderHtml()).toContain('继续运行（该上限已移除）');
-
-    unmountAll();
-    vi.unstubAllGlobals();
+      unmountAll();
+      vi.unstubAllGlobals();
+    }
 
     // Pending getRolesConfig falls back to pause.limit_value
     const wbPending = await mountWorkbenchView({ locale: 'en', snapshot: snap, pendingGetRoles: true, });
@@ -867,13 +750,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       [ZERO_LIMITS, 'Resume (limit removed)'],
       [null, 'Resume and allow 50 more invocations'],
     ] as const) {
-      const html = renderToStaticMarkup(
-        createElement(RunOverviewPanel, {
-          snapshot: snap, view: buildLiveRunGraph(snap, 'en'), locale: 'en',
-          controls: { busy: false, synced: true, changeRun: vi.fn() }, projectLimits: limits,
-        } as Parameters<typeof RunOverviewPanel>[0] & { projectLimits?: RunLimits | null }),
-      );
-      expect(html).toContain(expected);
+      expect(renderOverview(snap, 'en', limits)).toContain(expected);
     }
   });
 
@@ -893,12 +770,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       expect(html).not.toContain('data-limit-pause');
       expect(html).not.toContain(locale === 'en' ? 'Limit reached' : '触及上限');
 
-      const overviewHtml = renderToStaticMarkup(
-        createElement(RunOverviewPanel, {
-          snapshot: snap, view: buildLiveRunGraph(snap, locale), locale,
-          controls: { busy: false, synced: true, changeRun: vi.fn() },
-        }),
-      );
+      const overviewHtml = renderOverview(snap, locale);
       expect(overviewHtml).toContain(MESSAGES[locale].guided.relay.overview.resumeRun);
       expect(overviewHtml).not.toContain('data-field="limit-pause"');
 
@@ -910,9 +782,8 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
   test('BriefingRunBlock renders limit_reached notable and limit waiting item with waiting badge and localized summary', async () => {
     const mod = await loadRunLimits();
     for (const locale of ['en', 'zh'] as const) {
-      const reachedMeta: RunLimitReached = {
-        limit: 'max_invocations', limit_value: 50, measured_value: 50, unit: 'invocations',
-      };
+      const spec = LIMIT_PAUSE_CASES[0];
+      const reachedMeta = reachedLimit(spec);
       const expectedNotice = mod.limitPauseNotice(reachedMeta, locale);
       assert(expectedNotice);
 
@@ -928,17 +799,12 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
             }, notable_total: 1, notable: [
               {
                 event_id: 3, type: 'limit_reached', kind: 'limit_reached', created_at: 1_764_461_200,
-                milestone_id: null, task_id: null, message: 'Run limit reached: max_invocations (50/50 invocations)',
+                milestone_id: null, task_id: null, message: spec.rawMessage,
                 exit_code: null, limit: reachedMeta,
-              } as BriefingRunBlockNotable,
-            ], waiting: [
-              {
-                id: 'run-limit-1|paused|max_invocations', run_id: 'run-limit-1', kind: 'paused', severity: 'warning',
-                title: 'Run limit reached', message: 'Run limit reached: max_invocations (50/50 invocations)',
-                target: { stage: 'build', milestone_id: null, task_id: null }, created_at: 1_764_461_200,
-                limit: { ...reachedMeta, usage: SAMPLE_USAGE, event_id: 3 },
-              } as InboxItem,
-            ], has_failure: false, has_waiting: true, target: { stage: 'build' },
+              },
+            ],
+            waiting: [makePauseItem('run-limit-1', spec, 3)],
+            has_failure: false, has_waiting: true, target: { stage: 'build' },
           },
         }),
       );
@@ -966,7 +832,3 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
     expect(zhInForce.summary).toContain('3');
   });
 });
-
-type BriefingRunBlockNotable = Parameters<typeof BriefingRunBlock>[0]['run']['notable'][number] & {
-  limit?: RunLimitReached;
-};
