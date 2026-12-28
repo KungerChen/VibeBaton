@@ -1557,7 +1557,7 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
     base_branch: 'main', base_head: 'abc123', revisions_path: '/repo/.baton/runs/x/revisions.md',
   };
   const responses = [
-    registry, scan, scan, installed, login, workspace, workspace, initialized, turn, detail, resolved,
+    registry, scan, scan, scan, installed, login, workspace, workspace, initialized, turn, detail, resolved,
     finalized, revised,
   ];
   const { client, fetchImpl } = await localClient(...responses);
@@ -1567,6 +1567,8 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
   await expect(client.getCliRegistry(signal)).resolves.toEqual(registry);
   await expect(client.scanCliRegistry()).resolves.toEqual(scan);
   await expect(client.scanCliRegistry('/other', undefined, signal)).resolves.toEqual(scan);
+  const source = { ...workspace, generation: 4 };
+  await expect(client.scanCliRegistry('/other', true, signal, source)).resolves.toEqual(scan);
   await expect(client.installCli({ cliId: 'codex', confirmed: true })).resolves.toEqual(installed);
   await expect(client.loginCli('codex')).resolves.toEqual(login);
   await expect(client.getWorkspaceInfo()).resolves.toEqual(workspace);
@@ -1582,6 +1584,9 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
     ['/api/cli-registry', { method: 'GET', signal }],
     ['/api/cli-registry/scan', jsonRequest('POST', {})],
     ['/api/cli-registry/scan', { ...jsonRequest('POST', { repo_path: '/other' }), signal }],
+    ['/api/cli-registry/scan', { ...jsonRequest('POST', {
+      repo_path: '/other', force: true, expected_workspace: { path: '/repo', generation: 4 },
+    }), signal }],
     ['/api/cli-registry/install', jsonRequest('POST', { id: 'codex', confirmed: true })],
     ['/api/cli-registry/login', jsonRequest('POST', { id: 'codex' })],
     ['/api/workspace/info', { method: 'GET' }],
@@ -1660,8 +1665,7 @@ test('the run evidence reads surface a missing artifact and stay unavailable in 
     name: 'ApiError', status: 404, message: 'Unknown artifact',
   });
 
-  const demoFetch = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', demoFetch);
+  const { client: demo, fetchImpl: demoFetch } = demoClient();
   const calls = [demo.getRunHandoffs('run-1'), demo.getRunArtifact('run-1', 'key'), demo.getRunEvidence('run-1')];
   await Promise.all(calls.map((call) => expect(call).rejects.toMatchObject({
     name: 'ApiError', status: 0, message: 'Not available in standalone demo',
@@ -1741,8 +1745,7 @@ test('reads auth details for waiting items from the briefing response', async ()
 });
 
 test('returns empty inbox and relay timeline responses without fetching in demo mode', async () => {
-  const fetchImpl = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', fetchImpl);
+  const { client: demo, fetchImpl } = demoClient();
   await expect(demo.getInbox()).resolves.toEqual({ window: 20, items: [] });
   await expect(demo.getRelayTimeline('run-1')).resolves.toEqual({ run_id: 'run-1', calls: 0, range: null, lanes: [] });
   expect(fetchImpl).not.toHaveBeenCalled();
@@ -1756,8 +1759,7 @@ test('getRunRfc reads the encoded run snapshot and returns null without fetching
   await expect(client.getRunRfc(runId)).resolves.toEqual(snapshot);
   expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/run%20with%2F%23/rfc', { method: 'GET' });
 
-  const demoFetch = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', demoFetch);
+  const { client: demo, fetchImpl: demoFetch } = demoClient();
   await expect(demo.getRunRfc(runId)).resolves.toEqual({ run_id: runId, rfc: null });
   expect(demoFetch).not.toHaveBeenCalled();
 });
@@ -1791,8 +1793,7 @@ test('Guided endpoints surface backend errors and stay unavailable in demo mode'
   });
   await expect(client.finalizeRun('run-1', { action: 'approve' })).rejects.toMatchObject({ status: 409 });
 
-  const demoFetch = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', demoFetch);
+  const { client: demo, fetchImpl: demoFetch } = demoClient();
   const calls = [
     demo.getCliRegistry(),
     demo.scanCliRegistry(),
@@ -1961,8 +1962,7 @@ test('node model preview sends the workspace path and generation as its request 
 });
 
 test('the standalone demo reads no node models and refuses to change them, without a request', async () => {
-  const fetchImpl = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', fetchImpl);
+  const { client: demo, fetchImpl } = demoClient();
   await expect(demo.getNodeModels('run-1')).resolves.toEqual({
     run_id: 'run-1', editable: false, tasks: [], milestones: [], options: { execute: [], review: [] },
   });
@@ -2005,8 +2005,7 @@ test('getRunLiveOutput asks by target or by call, with the offset and raw only w
 });
 
 test('getRunLiveOutput answers that no call has started without fetching in demo mode', async () => {
-  const fetchImpl = vi.fn<typeof fetch>();
-  const demo = new BatonApiClient('', fetchImpl);
+  const { client: demo, fetchImpl } = demoClient();
   await expect(demo.getRunLiveOutput('run-1', { target: 'T1', offset: 40, raw: true })).resolves.toEqual({
     call: null, running: false, available: false, offset: 0, text: '', eof: true, reset: false, capped: false,
   });

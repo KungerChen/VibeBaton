@@ -298,10 +298,8 @@ describe('i18n guarantees', () => {
       expect(text, `Non-ASCII copy at ${path}`).toMatch(/^[\x00-\x7f]*$/);
     }
 
-    for (const preset of PRESETS) {
-      for (const { path, text } of collectStrings(preset, preset.id)) {
-        expect(text, `Unexpected CJK at ${path}`).not.toMatch(CJK_PATTERN);
-      }
+    for (const { path, text } of PRESETS.flatMap(preset => collectStrings(preset, preset.id))) {
+      expect(text, `Unexpected CJK at ${path}`).not.toMatch(CJK_PATTERN);
     }
 
     for (const event of STAGE1_REPLAY_TRACE) {
@@ -441,6 +439,8 @@ describe('i18n guarantees', () => {
   });
 
   test('M3 copy covers each planned Guided area and every server recommendation reason', () => {
+    const { session, settings, folder } = MESSAGES.en.guided.m3.readiness;
+    expect([session, settings, folder]).toEqual(['Loading session...', 'Reading project settings...', 'Checking project folder...']);
     const groups = [
       'stepper', 'cliSummary', 'installConfirm', 'signin', 'l0Model', 'brainstorm', 'launch', 'launchPolicy',
       'lineup', 'recommendation', 'workflowSwitch', 'humanGate', 'failed', 'diagnosis', 'signOff', 'revision',

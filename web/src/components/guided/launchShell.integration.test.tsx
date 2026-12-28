@@ -342,9 +342,9 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   await show({ active: false });
   await show();
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
-  await act(async () => pending.resolve({ ...repo, has_commits: false }));
+  await act(async () => pending.resolve({ ...repo, generation: 7, has_commits: false }));
   expect(vi.mocked(client.getWorkspaceInfo).mock.lastCall).toEqual([]);
-  expect(scans.mock.calls).toEqual([[repo.path, true]]);
+  expect(scans.mock.calls).toEqual([[repo.path, true, undefined, { path: repo.path, generation: 7 }]]);
   expect(start).not.toHaveBeenCalled();
   expect(find('guided-launch-bar').getAttribute('data-state')).toBe('blocked');
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
