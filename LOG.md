@@ -9508,3 +9508,8 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 
 - 2026-12-27 05:34 PST，baton/4d7b42/ms-m1，修复 M1 前端门禁。BottomDock.test.ts 单跑 66 项通过，显式等待高亮模块后 2 项失败。旧断言遗漏了包裹 JSON 冒号的普通 span。
 - 保留高亮加载步骤，按 pre 的完整文本比对两空格缩进 JSON，保留原始视图、结构和转义检查。未改生产代码。npm.cmd --prefix web test -- src/components/guided/BottomDock.test.ts 通过 66/66，体量相对 19e4c997 生产 -28、合计 0。已自测，待引擎全量门禁和用户验收。回退参考为修改前 0a856ae6。
+## 20261228-042956-ux39-legacy-refresh
+
+- 2026-12-28 04:29 PST，baton/77fff7/ms-m1，RFC_STUDIO_UX_39 的 M1 门禁修复。ff978bc2 上按 cooldown expiry 和 Cooldown keyboard 筛选复现两处失败，目录停在 repo，状态为 blocked。
+- GuidedSetupStep 在无会话身份且前后工作区均无代次时允许完整重查更新目录，保留手填路径。Phase 31 生命周期用例通过 testSupport 明确模拟旧宿主，保留目录、状态和计数断言。GuidedSetupStep.test.ts 增加绑定会话拒绝异路径无代次响应的检查。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.lifecycle.test.tsx launchShell.integration.test.tsx GuidedSetupStep.test.ts GuidedWorkbench.test.ts 通过 450 项。相对 19e4c997 按 Git 行数统计生产 −47、合计 0。已定向自测，待引擎门禁、宿主浏览器复测和用户验收。回退参考 ff978bc2。

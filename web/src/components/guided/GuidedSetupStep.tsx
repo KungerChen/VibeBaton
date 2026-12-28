@@ -1270,11 +1270,19 @@ function GuidedSetupBody({
 
   // Another window can switch projects before this one receives the event.
   const readWorkspace = useCallback(async (shown?: WorkspaceInfo | null) => {
-    const owner = latest.current.owner ?? shown;
     const info = await api.getWorkspaceInfo();
+    // Legacy hosts without a session identity or a generation report the active path through GET.
+    const owner = latest.current.owner ?? (shown?.generation !== undefined || info.generation !== undefined ? shown : null);
     if (owner && !matchesFolder(owner, info)) throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' });
     return info;
   }, [api]);
+
+  const showWorkspace = useCallback((info: WorkspaceInfo, replace = false) => {
+    const previous = workspaceEpoch.current.folder?.path;
+    setWorkspace(info, replace);
+    // Do not overwrite a path typed during a slow check.
+    setPathInput(typed => !typed.trim() || typed === previous ? info.path : typed);
+  }, [setWorkspace]);
 
   /** Reads the required setup data; null when a newer load, a workspace switch or an unmount replaced it. */
   const loadSetup = useCallback(async () => {
@@ -1293,11 +1301,8 @@ function GuidedSetupBody({
       profiles,
     ]);
     if (!current()) return null;
-    const previousPath = epoch.folder?.path;
     loaded.current = true;
-    setWorkspace(info, true);
-    // A path typed meanwhile stays for the user to open or reset.
-    setPathInput((typed) => typed.trim() === '' || typed === previousPath ? info.path : typed);
+    showWorkspace(info, true);
     setDrivers(registry.drivers);
     setRegistryPrereqs(registry.prereqs ?? []);
     setConfiguredProviders(providers);
@@ -1316,7 +1321,7 @@ function GuidedSetupBody({
       );
     }
     return { workspace: info, drivers: registry.drivers, configuredProviders: providers };
-  }, [api, readConfiguredProviders, readProfiles, readWorkspace, rereadCatalog, setWorkspace]);
+  }, [api, readConfiguredProviders, readProfiles, readWorkspace, rereadCatalog, showWorkspace]);
 
   useEffect(() => {
     if (apiMode === null) return;
@@ -1579,9 +1584,9 @@ function GuidedSetupBody({
     if (!scanned || !current()) return;
     const newer = gitRead.current.info;
     const info = newer && sameFolder(data.workspace, newer) ? newer : data.workspace;
-    setWorkspace(info);
+    showWorkspace(info);
     return { ...data, workspace: info, scan: scanned.scan, recommended: scanned.lineup };
-  }), [loadSetup, readWorkspace, replaceScan, run, scanRegistry, setWorkspace]);
+  }), [loadSetup, readWorkspace, replaceScan, run, scanRegistry, showWorkspace]);
   const credentialsSaved = () => {
     toolVersion.current += 1;
     void scan(workspaceEpoch.current.folder?.path);

@@ -218,8 +218,8 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     expect(api.saveLastUsedLineup).toHaveBeenCalledOnce();
   });
 
-  test('the capsule and the dock keep the same readiness state and pending count through cooldown expiry, refresh, partial readiness and a failed check', async () => {
-    const { api, client, workspace } = server({ draft: true, quotas: [{
+  test.each([false, true])('the capsule and the dock keep the same readiness state and pending count through cooldown expiry, refresh, partial readiness and a failed check (legacy %s)', async legacy => {
+    const { api, client, workspace } = server({ legacy, draft: true, quotas: [{
       provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
       quota_kind: 'unknown', rate_limit_summary: '',
     }] });
@@ -257,17 +257,22 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     const pending = deferred<typeof other>();
     api.getWorkspaceInfo.mockReturnValueOnce(pending.promise);
     const before = api.scanCliRegistry.mock.calls.length;
+    const partial = () => api.scanCliRegistry.mockResolvedValueOnce({
+      ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
+    });
+    if (legacy) partial();
     await refresh();
     both('checking', 0);
     await act(async () => pending.resolve(other));
-    expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
-    expect(find('readiness-capsule__folder').textContent).toBe('repo');
-    expect(api.scanCliRegistry).toHaveBeenCalledTimes(before);
-    api.scanCliRegistry.mockResolvedValueOnce({
-      ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
-    });
-    await refresh();
-    expect(api.scanCliRegistry).toHaveBeenLastCalledWith('/repo', true);
+    if (legacy) expect(find('readiness-capsule__folder').textContent).toBe('other');
+    else {
+      expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
+      expect(find('readiness-capsule__folder').textContent).toBe('repo');
+      expect(api.scanCliRegistry).toHaveBeenCalledTimes(before);
+      partial();
+      await refresh();
+    }
+    expect(api.scanCliRegistry).toHaveBeenLastCalledWith(legacy ? '/other' : '/repo', true);
     both('partial', 1);
     api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
     await refresh();
@@ -277,6 +282,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     await refresh();
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
+    if (legacy) return;
     Object.assign(workspace, { path: other.path, generation: 4 });
     api.getWorkspaceInfo.mockResolvedValue(other);
     await api.saveGuidedSession({ workspace_path: other.path });
