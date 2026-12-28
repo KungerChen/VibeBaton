@@ -808,15 +808,18 @@ test('reads the roles and model catalog and saves the budget profile over HTTP',
     roles: { bulk_worker: role },
   };
   const updated: BudgetConfigResponse = { ...budget, budget_profile: 'eco' };
-  const { client, fetchImpl } = await localClient(config, updated);
+  const { client, fetchImpl } = await localClient(config, config, updated);
 
-  await expect(client.getRolesConfig()).resolves.toEqual({
+  const expected = {
     ...config,
     roles: { bulk_worker: { ...role, fallback: ['claude_sub:backup', 'codex_sub:other'] } },
-  });
+  };
+  await expect(client.getRolesConfig()).resolves.toEqual(expected);
+  await expect(client.getRolesConfig('defaults')).resolves.toEqual(expected);
   await expect(client.setBudgetProfile('eco')).resolves.toEqual(updated);
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
     ['/api/config/roles', { method: 'GET' }],
+    ['/api/config/roles?catalog=0', { method: 'GET' }],
     ['/api/config/budget', jsonRequest('PUT', { budget_profile: 'eco' })],
   ]);
 });

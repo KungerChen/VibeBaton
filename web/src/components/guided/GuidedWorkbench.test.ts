@@ -1233,15 +1233,20 @@ describe('GuidedWorkbench live interactions', () => {
   test('restores an already returned stop result and waits through a non-superseded snapshot', async () => {
     setup(snapshot({ id: 'r1', status: 'FAILED' }));
     const context = storeReturnedStop();
+    mode = 'local';
+    const getRolesConfig = vi.fn(async () => ({ roles: {}, providers: {} }));
+    Object.assign(api, { getRolesConfig });
     api.getRun = vi.fn(async () => current);
     api.stopAndReplan = vi.fn();
     await mount();
     expect(find((node) => node.type === 'section' && node.props['data-step'] === 'live')).toBeTruthy();
     expect(api.stopAndReplan).not.toHaveBeenCalled();
     expect(stored.replan_pending).toEqual({ r1: JSON.stringify({ run_id: 'r1', result: context }) });
+    getRolesConfig.mockClear();
     current = snapshot({ id: 'r1', status: 'SUPERSEDED' });
     await act(async () => { vi.advanceTimersByTime(1500); });
     expect(find((node) => node.type === 'section' && node.props['data-step'] === 'brainstorm')).toBeTruthy();
+    expect(getRolesConfig.mock.calls).toEqual([['defaults']]);
     expect(stored.replan_pending).toEqual({ r1: null });
     expect(replanContextFromSession(stored)).toEqual(context);
   });

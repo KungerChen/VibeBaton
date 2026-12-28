@@ -1149,7 +1149,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   useEffect(() => {
     if (!active || shownStep !== 'brainstorm' || mode !== 'local' || typeof client.getRolesConfig !== 'function') return;
     let current = true;
-    void client.getRolesConfig().then(
+    void client.getRolesConfig('defaults').then(
       (config) => {
         if (!current) return;
         const workspace = config.workspace ?? loadedWorkspace;
@@ -1374,7 +1374,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     let active = true;
     setProjectLimits(null);
     if ((!limitPause && !showsLiveCanvas) || typeof client.getRolesConfig !== 'function') return () => { active = false; };
-    void client.getRolesConfig().then(
+    void client.getRolesConfig('defaults').then(
       (config) => {
         if (!active) return;
         if (limitPause) setProjectLimits(config.limits ?? null);

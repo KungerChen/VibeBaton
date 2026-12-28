@@ -1218,7 +1218,7 @@ class _ProviderProbeCache:
         config: BatonConfig,
         providers: Iterable[str],
         credentials_path: Path,
-        probe: _ProviderProbe,
+        probe: _ProviderProbe, *, wait_for_cold: bool = True,
     ) -> dict[str, credentials.ProbeResult]:
         checks: dict[str, credentials.ProbeResult] = {}
         cold: dict[str, Future[credentials.ProbeResult]] = {}
@@ -1239,7 +1239,7 @@ class _ProviderProbeCache:
                     pending = Future()
                     self._refreshing[key] = pending
                     start.append((key, pending))
-                if entry is None:
+                if entry is None and wait_for_cold:
                     cold[provider] = pending
 
         for key, pending in start:
@@ -3138,11 +3138,11 @@ def _catalog_models(server: _CanvasHTTPServer) -> list[Any]:
     return model_catalog.get_model_catalog(cache_path=cache)["models"]
 
 
-def _budget_config_payload(server: _CanvasHTTPServer, config: BatonConfig) -> dict[str, Any]:
-    checks = server.provider_checks(config, config.providers)
+def _budget_config_payload(server: _CanvasHTTPServer, config: BatonConfig, *, catalog: bool = True) -> dict[str, Any]:
+    checks = server.provider_checks(config, config.providers, wait_for_cold=catalog)
     return {
         "budget_profile": config.policies.budget_profile,
-        "model_catalog": [capability.to_dict() for capability in build_model_catalog(config, checks)],
+        "model_catalog": [capability.to_dict() for capability in build_model_catalog(config, checks)] if catalog else [],
     }
 
 
@@ -3985,9 +3985,10 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
                 traceback.print_exc()
 
     def provider_checks(
-        self, config: BatonConfig, providers: Iterable[str]
+        self, config: BatonConfig, providers: Iterable[str], *, wait_for_cold: bool = True
     ) -> dict[str, credentials.ProbeResult]:
-        return self.provider_probe_cache.check(config, providers, self.credentials_path, self.provider_probe)
+        return self.provider_probe_cache.check(config, providers, self.credentials_path, self.provider_probe,
+                                               wait_for_cold=wait_for_cold)
 
     def credentials_write_path(self) -> Path:
         path = self.credentials_path.resolve()
@@ -4811,22 +4812,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {key: result[key] for key in ("status", "visited_nodes", "trace")})
 
     def _get_config_roles(self) -> None:
-        if parse_qs(urlsplit(self.path).query).get("providers") == ["1"]:
-            # The setup wizard only needs the configured names; the full reply below also checks every provider.
-            with self.server.config_lock:
-                config = self.server.loader.current
-                workspace = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
-            self._send_json(200, {"workspace": workspace, "providers": _provider_names_payload(config)})
-            return
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        names_only = [v for v in query.get("providers", ()) if v] == ["1"]
         with self.server.config_lock:
             config = self.server.loader.current
-            payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
-            try:
-                legacy = "review_separation" not in _load_raw_mapping(self.server.loader.path).get("policies", {})
-            except (OSError, ValueError):
-                legacy = False  # Hot reload may still be serving the previous valid config.
-            payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
-        payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
+            workspace = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
+            if not names_only:
+                payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
+                try:
+                    legacy = "review_separation" not in _load_raw_mapping(self.server.loader.path).get("policies", {})
+                except (OSError, ValueError):
+                    legacy = False  # Hot reload may still be serving the previous valid config.
+        if names_only:
+            self._send_json(200, {"workspace": workspace, "providers": _provider_names_payload(config)})
+            return
+        catalog = query.get("catalog") != ["0"]
+        payload.update(_budget_config_payload(self.server, config, catalog=catalog),
+                       workspace=workspace, limits=asdict(config.limits),
                        role_defaults=role_defaults(config),
                        role_providers={role: [name for name in config.providers if can_do_role(config, role, name)]
                                        for role in config.roles},
