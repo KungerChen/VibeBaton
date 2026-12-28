@@ -1264,23 +1264,25 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const locked = warm === 'restoring' || warm === 'entering' || enteringBlueprint || workspaceSwitchPending || resetBusy || setupConflict;
   const editable = ownsFolder && setupReport?.draftAllowed;
   const toolsNeeded = needsSetup || !editable;
-  const protectInput = useCallback(() => restoreText || guidedSession.pendingInput || Array.from(draftRecovery ?? []).some(
-    ([folder, draft]) => draft.guided_input !== undefined && (folder !== path || !hasSession || guidedSession.sessionConflict)),
-  [restoreText, guidedSession.pendingInput, draftRecovery, path, hasSession, guidedSession.sessionConflict]);
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
   const retainEditor = resetBusy || engaged || ((childBusy || retainFormat) && blueprintPanel !== null);
-  const keepBlueprintInHistory = viewingOther && !runId && step === 'brainstorm' && (retainEditor || protectInput());
+  const inputGuard = useCallback(() => {
+    const away = draftRecovery?.size && Array.from(draftRecovery).some(([folder, draft]) => folder !== path && draft.guided_input !== undefined);
+    const protect = away || restoreText || !!guidedSession.pendingInput
+      || (path !== undefined && (!hasSession || !!guidedSession.sessionConflict) && draftRecovery?.get(path)?.guided_input !== undefined);
+    return { protect, pending: retainEditor || away || (step === 'setup' && protect) };
+  }, [restoreText, guidedSession.pendingInput, draftRecovery, path, hasSession, guidedSession.sessionConflict, retainEditor, step]);
+  const keepBlueprintInHistory = viewingOther && !runId && step === 'brainstorm' && (retainEditor || inputGuard().protect);
   useLayoutEffect(() => {
-    const protect = protectInput();
-    const pending = retainEditor || (step === 'setup' && protect);
+    const { protect, pending } = inputGuard();
     if (pending || !guidedSession.saving) onBlueprintPending?.(pending);
     if (!protect) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener?.('beforeunload', warn);
     return () => window.removeEventListener?.('beforeunload', warn);
-  }, [retainEditor, step, protectInput, guidedSession.saving, session, onBlueprintPending]);
+  }, [inputGuard, guidedSession.saving, session, onBlueprintPending]);
   useLayoutEffect(() => () => onBlueprintPending?.(false), [onBlueprintPending]);
   // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
   const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);

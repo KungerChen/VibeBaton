@@ -14,7 +14,7 @@ import { projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRu
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { collectElements, deferred, elements, mount as mountDom, propsOf, unmountAll } from '../../testSupport/reactDom';
+import { clickNode, collectElements, deferred, elements, mount as mountDom, propsOf, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { dispatchWorkspaceChanged, sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
@@ -3299,8 +3299,7 @@ describe('the workbench opened by a project switch owns its session', () => {
     expect(save.mock.calls).toEqual([path]);
     expect(container.textContent).toContain(reason === 'offline' ? 'Disk is offline' : copy.m3.launch.sessionConflict);
     if (reason === 'conflict') return;
-    const retry = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === copy.m3.session.retrySave)[0];
-    await act(async () => (propsOf(retry).onClick as () => void)());
+    await clickNode(container.find('button', node => node.textContent === copy.m3.session.retrySave)!);
     expect(save.mock.calls).toEqual([path, path]);
     expect(container.textContent).not.toContain('Disk is offline');
   });
@@ -3372,12 +3371,11 @@ describe('entering Blueprint from a ready project', () => {
     const { api, client, profiles, workspace } = server();
     client.remoteAuthInfo = { enabled: true, is_remote: remote, allow_remote_finalize: false, allow_remote_launch: false };
     api.getWorkspaceInfo.mockImplementation(async () => ({ ...workspaceInfo, branch: 'main', ...workspace }));
-    await api.saveGuidedSession({ workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) });
+    const save = api.saveGuidedSession.getMockImplementation()!;
+    await save({ workspace_path: action === 'folder' ? null : '/repo', ...(action === 'slow' && { revision: 2 }) });
     const first = action === 'accept' || action === 'manual';
     if (first || focusOnly) profiles.last_used = null;
     const receipt = deferred<void>();
-    const save = api.saveGuidedSession.getMockImplementation()!;
-    api.saveGuidedSession.mockClear();
     const scan = api.scanCliRegistry.getMockImplementation()!;
     if (action === 'slow') api.scanCliRegistry.mockImplementationOnce(() => receipt.promise.then(() => scan('/repo')));
     else api.saveGuidedSession.mockImplementationOnce(patch => receipt.promise.then(() => save(patch)));
@@ -3385,9 +3383,7 @@ describe('entering Blueprint from a ready project', () => {
     const onBlueprintPending = vi.fn();
     const container = await mount(client, 'en', undefined, undefined, { draftRecovery: recovery, onBlueprintPending });
     if (first) await click(container, firstUse[action]);
-    const toggle = () => act(async () => {
-      container.find('button', node => node.className === 'readiness-capsule__pill')!.dispatchEvent(new Event('click', { bubbles: true }));
-    });
+    const toggle = () => clickNode(container.find('button', node => node.className === 'readiness-capsule__pill')!);
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
     const fail = () => act(async () => receipt.reject(new Error('offline')));
@@ -3401,6 +3397,8 @@ describe('entering Blueprint from a ready project', () => {
       const direct = action.startsWith('card-');
       const { api, client, container, onBlueprintPending, receipt, step, writes, recovery, toggle, profiles, workspace, save, scan } = await enter('slow', accept || action === 'focus', action === 'remote');
       const canLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+      const expectGuard = (pending = true) =>
+        expect.soft([canLeave(), onBlueprintPending.mock.lastCall]).toStrictEqual([!pending, [pending]]);
       const field = () => container.find('textarea', el => !!propsOf(el)['data-warm-draft']);
       expect(field()).toBeUndefined();
       await act(async () => { await vi.advanceTimersByTimeAsync(700); });
@@ -3501,20 +3499,20 @@ describe('entering Blueprint from a ready project', () => {
           expect(writes()).toEqual([input, stage]);
         }
         if (action.startsWith('switch-') || action.startsWith('away-') || action === 'remount-input') {
+          recovery.set('/model-only', { selected_l0_model: null });
           if (!entering && action !== 'remount-input') {
             await renderWorkbench(client, 'en', undefined, undefined, { active: false, draftRecovery: recovery, onBlueprintPending });
             const beta = deferred<Awaited<ReturnType<typeof api.getGuidedSession>>>();
             api.getGuidedSession.mockImplementationOnce(() => {
-              expect.soft(canLeave()).toBe(false);
-              expect.soft(onBlueprintPending).toHaveBeenLastCalledWith(true);
+              expectGuard();
               return beta.promise;
             });
             await act(async () => dispatchWorkspaceChanged(Object.assign(workspace, { path: '/beta', generation: 4 })));
-            expect.soft(canLeave()).toBe(false);
-            expect.soft(onBlueprintPending).toHaveBeenLastCalledWith(true);
+            expectGuard();
             await act(async () => beta.resolve({ ...await api.getGuidedSession(), active_stage: 'blueprint', workspace_path: '/beta' }));
-            expect(canLeave()).toBe(false);
+            expectGuard();
             await renderWorkbench(client, 'en', undefined, undefined, { draftRecovery: recovery, onBlueprintPending });
+            expectGuard();
           }
           await save({ active_stage: 'blueprint', revision: 4, brainstorm: { guided_input: 'Other window' } });
           await act(async () => dispatchWorkspaceChanged({ ...Object.assign(workspace, { path: '/repo', generation: 5 }) }));
@@ -3524,7 +3522,7 @@ describe('entering Blueprint from a ready project', () => {
           expect((await api.getGuidedSession()).brainstorm.guided_input).toBe('Other window');
           await click(container, session.restoreDraft);
           expect(api.saveGuidedSession).toHaveBeenLastCalledWith(input, workspace, 4);
-          return expect(canLeave()).toBe(true);
+          return expectGuard(false);
         }
         const again = action === 'restore-retry' || action === 'auto-conflict';
         const checked = deferred<void>();
