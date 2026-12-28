@@ -371,7 +371,8 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
   const { client, fetchImpl } = await localClient(
     { session }, { session }, { session }, models, turn, { session, workspace }, { session }, { session },
   );
-  await expect(client.getGuidedSession()).resolves.toEqual(session);
+  const { signal } = new AbortController();
+  await expect(client.getGuidedSession(signal)).resolves.toEqual(session);
   await expect(client.saveGuidedSession(patch)).resolves.toEqual(session);
   await expect(client.resetGuidedSession()).resolves.toEqual(session);
   await expect(client.getL0Models()).resolves.toEqual(models);
@@ -385,7 +386,7 @@ test('M3 session, model and brainstorm routes preserve their typed wire contract
   fetchImpl.mockResolvedValueOnce(Response.json({ session }));
   await expect(client.resetGuidedSession(snapshot.workspace, snapshot)).resolves.toEqual(session);
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
-    ['/api/guided/session', { method: 'GET' }],
+    ['/api/guided/session', { method: 'GET', signal }],
     ['/api/guided/session', jsonRequest('PUT', { session: patch })],
     ['/api/guided/session/reset', jsonRequest('POST', {})],
     ['/api/guided/l0-models', { method: 'GET' }],
@@ -718,6 +719,24 @@ test('reads and updates roles with CLI-style fallback targets', async () => {
     ['/api/config/roles', { method: 'GET' }],
     ['/api/config/roles/bulk_worker', jsonRequest('PUT', payload)],
   ]);
+});
+
+test('orders shared names per provider, including unchanged names and cancelled reads', async () => {
+  const { client, fetchImpl } = await localClient({ provider_display_names: { aa_fixture: 'A' } });
+  await client.getModelCatalog();
+  const late = deferred<Response>();
+  fetchImpl.mockReturnValueOnce(late.promise);
+  const scan = client.scanCliRegistry();
+  const other = await localClient({ catalog: { provider_display_names: { aa_fixture: 'A', bb_fixture: ' ' } } });
+  await other.client.syncModelCatalog();
+  late.resolve(Response.json({ provider_display_names: { aa_fixture: 'old', bb_fixture: 'B' } }));
+  await scan;
+  const controller = new AbortController();
+  fetchImpl.mockResolvedValueOnce(Response.json({ provider_display_names: { bb_fixture: 'cancelled' } }));
+  const read = client.getModelCatalog(controller.signal);
+  controller.abort();
+  await read;
+  expect(['aa_fixture', 'bb_fixture'].map(formatProviderDisplay)).toEqual(['A', 'B']);
 });
 
 test('reads configured provider names from the light query, and from the full config an older server sends', async () => {
@@ -1489,15 +1508,18 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
     base_branch: 'main', base_head: 'abc123', revisions_path: '/repo/.baton/runs/x/revisions.md',
   };
   const responses = [
-    registry, scan, scan, installed, login, workspace, workspace, initialized, turn, detail, resolved,
+    registry, scan, scan, scan, installed, login, workspace, workspace, initialized, turn, detail, resolved,
     finalized, revised,
   ];
   const { client, fetchImpl } = await localClient(...responses);
 
   const messages = [{ role: 'user', content: 'Build a todo app' }] as const;
-  await expect(client.getCliRegistry()).resolves.toEqual(registry);
+  const { signal } = new AbortController();
+  await expect(client.getCliRegistry(signal)).resolves.toEqual(registry);
   await expect(client.scanCliRegistry()).resolves.toEqual(scan);
-  await expect(client.scanCliRegistry('/other')).resolves.toEqual(scan);
+  await expect(client.scanCliRegistry('/other', undefined, signal)).resolves.toEqual(scan);
+  const source = { ...workspace, generation: 4 };
+  await expect(client.scanCliRegistry('/other', true, signal, source)).resolves.toEqual(scan);
   await expect(client.installCli({ cliId: 'codex', confirmed: true })).resolves.toEqual(installed);
   await expect(client.loginCli('codex')).resolves.toEqual(login);
   await expect(client.getWorkspaceInfo()).resolves.toEqual(workspace);
@@ -1510,9 +1532,12 @@ test('calls every Guided Studio endpoint with typed payloads', async () => {
   await expect(client.finalizeRun(runId, { action: 'revise', note: 'Add tests' })).resolves.toEqual(revised);
 
   expect(fetchImpl.mock.calls.slice(1)).toEqual([
-    ['/api/cli-registry', { method: 'GET' }],
+    ['/api/cli-registry', { method: 'GET', signal }],
     ['/api/cli-registry/scan', jsonRequest('POST', {})],
-    ['/api/cli-registry/scan', jsonRequest('POST', { repo_path: '/other' })],
+    ['/api/cli-registry/scan', { ...jsonRequest('POST', { repo_path: '/other' }), signal }],
+    ['/api/cli-registry/scan', { ...jsonRequest('POST', {
+      repo_path: '/other', force: true, expected_workspace: { path: '/repo', generation: 4 },
+    }), signal }],
     ['/api/cli-registry/install', jsonRequest('POST', { id: 'codex', confirmed: true })],
     ['/api/cli-registry/login', jsonRequest('POST', { id: 'codex' })],
     ['/api/workspace/info', { method: 'GET' }],

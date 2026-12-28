@@ -1,20 +1,63 @@
 import { act } from 'react';
-import { describe, expect, test, vi } from 'vitest';
+import { onTestFinished, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type GuidedSession, type LineupProfilesResponse, type SceneModeResponse,
 } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
+import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
 import { phasePreview } from '../../testSupport/phasePreview';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
-import { dispatchWorkspaceChanged } from '../../lib/workspaceEvents';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, deferred, propsOf, TestNode, type TestElement } from '../../testSupport/reactDom';
+import { clickNode, collectElements, deferred, flush, propsOf, TestNode, type TestElement } from '../../testSupport/reactDom';
 import {
   button, click, createPhase31Harness, modelList, server, sheet, singlePrimary,
 } from './GuidedWorkbench.phase31.testSupport';
 
 describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
   const { mount, renderWorkbench, mountApp, open } = createPhase31Harness();
+
+  test.each([false, true])('慢会话、设置和扫描逐轮替换，旧失败不覆盖新结果（连续目录读取 %s）', async repeat => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { api, client } = server();
+    const late = deferred<never>();
+    api.getGuidedSession.mockReturnValueOnce(late.promise);
+    api.getLineupProfiles.mockReturnValueOnce(late.promise);
+    api.scanCliRegistry.mockReturnValueOnce(late.promise);
+    const container = await mount(client, 'zh');
+    const retry = (root = container) => root.find('*', el => el.hasAttribute('data-retry-wait'));
+    const folder = vi.fn<(signal?: AbortSignal) => Promise<never>>(() => late.promise);
+    for (const stage of ['session', 'settings', 'tools', ...(repeat ? ['folder', 'folder'] : [])]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3999); });
+      expect(retry()).toBeUndefined();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(retry()?.getAttribute('data-retry-wait')).toBe(stage);
+      if (stage === 'settings') {
+        expect(api.scanCliRegistry).not.toHaveBeenCalled();
+        expect(container.textContent).not.toContain(MESSAGES.zh.guided.setup.scanning);
+      }
+      if (stage === 'tools') {
+        await clickNode(container.find('*', el => el.className === 'readiness-capsule__pill')!);
+        if (repeat) api.getWorkspaceInfo.mockImplementationOnce(folder).mockImplementationOnce(folder);
+      }
+      const signal = folder.mock.lastCall?.[0];
+      if (stage === 'folder') expect(signal?.aborted).toBe(false);
+      if (stage === 'session' || stage === 'settings') await clickNode(retry()!);
+      else {
+        const run = propsOf(retry(sheet(container))!).onClick as (event: object) => void;
+        await act(async () => run({ currentTarget: { offsetHeight: 44 } }));
+        expect(sheet(container).find('*', el => el.className === 'guided-workbench__retry')?.style.minHeight).toBe('44px');
+      }
+      if (stage === 'folder') expect(signal?.aborted).toBe(true);
+    }
+    expect(folder).toHaveBeenCalledTimes(repeat ? 2 : 0);
+    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(repeat ? 5 : 3);
+    await act(async () => late.reject(Error('late')));
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(api.scanCliRegistry).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('late');
+    expect(retry()).toBeUndefined();
+  });
 
   test.each(['pending', 'preview', 'adopted', 'confirming', 'failed reset'])('preserves RFC formatting across a mobile resize (%s)', async order => {
     const { api, container, toMobile, toDesktop, control, edit } = await mountApp(modelList);
@@ -224,14 +267,11 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
       quota_kind: 'unknown', rate_limit_summary: '',
     }] });
     const container = await mount(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const find = (name: string) => collectElements(container, el => el.className.split(/\s+/).includes(name))[0];
-    const refresh = () => act(async () => {
-      find('readiness-capsule__refresh').dispatchEvent(new Event('click', { bubbles: true }));
-    });
+    await flush();
+    const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
     const both = (state: string, count: number) => {
-      const capsule = find('readiness-capsule');
-      const dock = find('guided-launch-bar');
+      const capsule = within(container, 'readiness-capsule')[0];
+      const dock = within(container, 'guided-launch-bar')[0];
       for (const el of [capsule, dock]) {
         expect(el.getAttribute('data-state')).toBe(state);
         expect(el.getAttribute('data-pending-count')).toBe(String(count));
@@ -240,23 +280,27 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
       const shown = MESSAGES.en.guided.m3.readiness;
       const label = shown[state as 'ready' | 'partial' | 'blocked' | 'cooldown' | 'checking'];
       const pending = shown.pendingCount.replace('{count}', String(count));
-      const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
       expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([count ? MESSAGES.en.guided.workbench.issueCount.replace('{count}', String(count)) : label]);
       expect(within(dock, 'action-dock__summary').map(el => el.textContent)).toEqual([count ? `${label} · ${pending}` : label]);
       return capsule;
     };
-    const quotaPills = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__quota-pill'));
+    const folder = () => within(container, 'readiness-capsule__folder')[0].textContent;
+    const quotaPills = () => within(container, 'readiness-capsule__quota-pill');
+    const refresh = () => act(async () => {
+      within(container, 'readiness-capsule__refresh')[0].dispatchEvent(new Event('click', { bubbles: true }));
+    });
     expect(both('cooldown', 1)).toBeDefined();
     expect(quotaPills()).toHaveLength(1);
     await renderWorkbench(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC + 60 });
     both('ready', 0);
     expect(quotaPills()).toHaveLength(0);
 
+    const repo = await api.getWorkspaceInfo.mock.results[0].value;
     const scan = await api.scanCliRegistry.mock.results[0].value;
-    const other = { ...await api.getWorkspaceInfo(), path: '/other' };
+    const other = { ...repo, path: '/other' };
     const pending = deferred<typeof other>();
     api.getWorkspaceInfo.mockReturnValueOnce(pending.promise);
-    const before = api.scanCliRegistry.mock.calls.length;
+    expect(api.scanCliRegistry).toHaveBeenCalledOnce();
     const partial = () => api.scanCliRegistry.mockResolvedValueOnce({
       ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
     });
@@ -264,16 +308,17 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     await refresh();
     both('checking', 0);
     await act(async () => pending.resolve(other));
-    if (legacy) expect(find('readiness-capsule__folder').textContent).toBe('other');
-    else {
+    if (!legacy) {
       expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
-      expect(find('readiness-capsule__folder').textContent).toBe('repo');
-      expect(api.scanCliRegistry).toHaveBeenCalledTimes(before);
+      expect(folder()).toBe('repo');
+      expect(api.scanCliRegistry).toHaveBeenCalledOnce();
       partial();
       await refresh();
     }
-    expect(api.scanCliRegistry).toHaveBeenLastCalledWith(legacy ? '/other' : '/repo', true);
+    expect(api.scanCliRegistry).toHaveBeenLastCalledWith(legacy ? '/other' : '/repo', true, expect.any(AbortSignal));
     both('partial', 1);
+    expect(folder()).toBe(legacy ? 'other' : 'repo');
+
     api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
     await refresh();
     expect(both('blocked', 1).getAttribute('data-failed')).toBe('true');
@@ -287,7 +332,7 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     api.getWorkspaceInfo.mockResolvedValue(other);
     await api.saveGuidedSession({ workspace_path: other.path });
     await act(async () => dispatchWorkspaceChanged(workspace));
-    expect(find('readiness-capsule__folder').textContent).toBe('other');
+    expect(folder()).toBe('other');
   });
 
   test.each(['en', 'zh', 'offline'] as const)('automatic Blueprint entry after profile lookup (%s)', async outcome => {
@@ -305,6 +350,15 @@ describe('Phase 31 workbench (lifecycle, readiness & first-use)', () => {
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain(MESSAGES[locale].guided.m3.lineup.firstUse.title);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([]);
+  });
+
+  test('a failed profile read does not prompt or overwrite the last team', async () => {
+    const { client, api } = server();
+    api.getLineupProfiles.mockRejectedValue(new Error('read failed'));
+    const container = await mount(client, 'en');
+    expect((await api.getGuidedSession()).active_stage).toBe('blueprint');
+    expect(container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
+    expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
   });
 
   test.each(['first', 'offline'])('restored blueprint waits for profile lookup: %s', async outcome => {

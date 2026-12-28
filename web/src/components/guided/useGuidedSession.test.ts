@@ -251,6 +251,7 @@ describe('useGuidedSession', () => {
     const currentLoad = deferred<GuidedSession>();
     const api = { getGuidedSession: vi.fn().mockReturnValueOnce(oldLoad.promise).mockReturnValueOnce(currentLoad.promise), saveGuidedSession: vi.fn(), resetGuidedSession: vi.fn() };
     await mountSession(api, 'strict');
+    expect(api.getGuidedSession.mock.calls.map(([signal]) => signal.aborted)).toEqual([true, false]);
     const current = { ...initialSession(), workspace_path: '/current' };
     await act(async () => { currentLoad.resolve(current); });
     await act(async () => { oldLoad.resolve({ ...initialSession(), workspace_path: '/stale' }); });

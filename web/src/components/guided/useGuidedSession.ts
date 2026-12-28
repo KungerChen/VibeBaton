@@ -223,6 +223,7 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
   // Transfer edits before the next workspace installs its leave guard, even on a mobile resize.
   useLayoutEffect(() => keepEdits, [api, keepEdits]);
   useEffect(() => {
+    const read = new AbortController();
     const currentGeneration = ++generation.current;
     mounted.current = true;
     setSession(null);
@@ -232,18 +233,19 @@ export function useGuidedSession(api: GuidedSessionApi, debounceMs = 400,
     setNeedsLaunchCheck(false);
     setSessionConflict(false);
     setError(null);
-    void api.getGuidedSession().then(({ workspace, ...loaded }) => {
-      if (generation.current !== currentGeneration) return;
+    void api.getGuidedSession(read.signal).then(({ workspace, ...loaded }) => {
+      if (read.signal.aborted) return;
       workspaceRef.current = workspace;
       publish(loaded);
       revisionRef.current = typeof loaded.revision === 'number' ? loaded.revision : undefined;
       setWorkspace(workspace);
     }).catch((reason: unknown) => {
-      if (generation.current === currentGeneration) setError(reason);
+      if (!read.signal.aborted) setError(reason);
     }).finally(() => {
-      if (generation.current === currentGeneration) setLoading(false);
+      if (!read.signal.aborted) setLoading(false);
     });
     return () => {
+      read.abort();
       mounted.current = false;
       if (generation.current === currentGeneration) generation.current += 1;
       clearTimeout(timer.current);

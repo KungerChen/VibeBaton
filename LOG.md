@@ -9513,3 +9513,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 2026-12-28 04:29 PST，baton/77fff7/ms-m1，RFC_STUDIO_UX_39 的 M1 门禁修复。ff978bc2 上按 cooldown expiry 和 Cooldown keyboard 筛选复现两处失败，目录停在 repo，状态为 blocked。
 - GuidedSetupStep 在无会话身份且前后工作区均无代次时允许完整重查更新目录，保留手填路径。Phase 31 生命周期用例通过 testSupport 明确模拟旧宿主，保留目录、状态和计数断言。GuidedSetupStep.test.ts 增加绑定会话拒绝异路径无代次响应的检查。
 - npm.cmd --prefix web test -- GuidedWorkbench.phase31.lifecycle.test.tsx launchShell.integration.test.tsx GuidedSetupStep.test.ts GuidedWorkbench.test.ts 通过 450 项。相对 19e4c997 按 Git 行数统计生产 −47、合计 0。已定向自测，待引擎门禁、宿主浏览器复测和用户验收。回退参考 ff978bc2。
+## 20261227-043048-ux45-readiness
+
+- 2026-12-27 04:30 PST，M1 门禁修复。单跑 GuidedWorkbench.phase31.lifecycle.test.tsx 的胶囊与底栏用例复现 blocked 与 partial 不符。会话属于 /repo，模拟重查返回 /other，已有归属检查会在扫描前拒绝。
+- 保留生产逻辑。测试在等待时检查 checking，跨目录时检查两处阻塞且扫描次数不变，回到 /repo 后验证部分就绪、扫描失败及恢复。复用 flush 和两组蓝图恢复的共同准备。
+- npm.cmd --prefix web test -- GuidedWorkbench.phase31.lifecycle.test.tsx 通过 22/22。相对 10006394 生产和合计各减 1 行。已自测，待引擎门禁及用户验收，未跑浏览器联测。回退参考为 7fec1b19 的同名测试文件。
+## 20261227-053442-ux68-ascii
+
+2026-12-27 05:34 PST，baton/839756/ms-m1。按 UX 68 门禁反馈修复 web/src/i18n/messages.ts 三个等待提示的英文省略号，中文及扫描行为不变。web/src/i18n/i18n.test.ts 增加三项文案比对，用 flatMap 遍历预置以保留原检查和零净增。
+原 ASCII 用例在 session 复现，新断言同时复现 settings、folder。修复后 npm.cmd --prefix web test -- src/i18n/i18n.test.ts 通过 26/26，git diff --check 通过。已自测待用户验收，完整门禁由引擎执行。回退可对照当前 HEAD 撤销这两个文件的本轮差异。

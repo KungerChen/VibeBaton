@@ -208,6 +208,14 @@
   box-shadow: var(--shadow-md);
 }
 
+@media (max-height: 520px) {
+  .guided-workbench__start:has(> [data-retry-wait=session]) {
+    margin-top: .75rem;
+    padding: 1rem;
+    gap: .5rem;
+  }
+}
+
 .guided-workbench__start h2 {
   margin: 0;
   color: var(--text-strong);
@@ -373,6 +381,10 @@
   font: inherit;
   font-size: var(--fs-body);
   cursor: pointer;
+}
+
+.guided-workbench__retry {
+  margin-block-end: 0.5rem;
 }
 
 .guided-workbench__button:not(:disabled, [data-primary='true']):hover {

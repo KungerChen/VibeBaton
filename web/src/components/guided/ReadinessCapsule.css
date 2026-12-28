@@ -1,53 +1,54 @@
-/* Fills the session row beside "Start a new session"; long reasons and folder names are cut, not wrapped. */
-/* It stays next to that button; in a crowded bar it wraps onto its own line instead of shrinking under its neighbours. */
-.readiness-capsule {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-  max-width: min(26rem, 100%);
+/* When the sidebar first appears, leave enough room for the pending step and retry. */
+@media (760px < width < 850px) {
+  .readiness-capsule {
+    --capsule-space: 0.125rem;
+    gap: var(--capsule-space);
+  }
 }
 
-.readiness-capsule__pill {
+.readiness-capsule > button {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  padding: 0.25rem 0.75rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
-  color: var(--text-strong);
+  cursor: pointer;
   font: inherit;
   font-size: var(--fs-meta);
-  cursor: pointer;
+  white-space: nowrap;
+  color: var(--text-strong);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.readiness-capsule > .readiness-capsule__pill {
+  flex: 1 1 0;
+  gap: var(--capsule-space, 0.375rem);
+  min-width: 0;
+  overflow: hidden;
+  padding: 0.25rem var(--capsule-space, 0.75rem);
+  background: var(--card);
 }
 
 .readiness-capsule__icon {
   flex: none;
-  color: var(--muted-foreground);
+  color: var(--icon-color, var(--muted-foreground));
 }
 
 .readiness-capsule__label {
-  flex: none;
   font-weight: var(--fw-strong);
-  white-space: nowrap;
 }
 
+.readiness-capsule__quota-pill,
+.readiness-capsule__label,
 .readiness-capsule__reason,
 .readiness-capsule__folder {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* The folder name gives way first, and a narrow window drops it, so the reason stays readable. */
 .readiness-capsule__folder {
-  flex-shrink: 100;
+  flex: 1 1 0;
   color: var(--muted-foreground);
 }
 
@@ -59,48 +60,26 @@
 
 .readiness-capsule[data-state='ready'] .readiness-capsule__pill {
   border-color: var(--border-strong);
-}
-
-.readiness-capsule[data-state='ready'] .readiness-capsule__icon {
-  color: var(--text-strong);
+  --icon-color: var(--text-strong);
 }
 
 .readiness-capsule:is([data-state='partial'], [data-state='blocked']) .readiness-capsule__pill {
   border-color: var(--status-waiting-border);
   background: var(--status-waiting-soft);
-}
-
-.readiness-capsule:is([data-state='partial'], [data-state='blocked']) .readiness-capsule__icon {
-  color: var(--status-waiting);
+  --icon-color: var(--status-waiting);
 }
 
 .readiness-capsule[data-failed='true'] .readiness-capsule__pill {
   border-color: var(--status-failed-border);
   background: var(--status-failed-soft);
-}
-
-.readiness-capsule[data-failed='true'] .readiness-capsule__icon {
-  color: var(--status-failed);
-}
-
-.readiness-capsule[data-state='checking'] .readiness-capsule__icon {
-  color: var(--status-progress);
-  animation: readiness-capsule-spin 1s linear infinite;
+  --icon-color: var(--status-failed);
 }
 
 .readiness-capsule__refresh {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 1.65rem;
+  gap: var(--capsule-space, 0.3rem);
   height: 1.65rem;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  padding: 0 var(--capsule-space, 0.6rem);
   background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
 }
 
 .readiness-capsule__refresh:disabled {
@@ -108,35 +87,18 @@
   cursor: not-allowed;
 }
 
-.readiness-capsule__pill:focus-visible,
-.readiness-capsule__refresh:focus-visible {
+[data-retry-wait]:focus-visible,
+.readiness-capsule > button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
-.readiness-capsule__quotas {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35rem;
-}
-
-.readiness-capsule__quota-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0.25rem 0.6rem;
-  border: 1px solid var(--border);
-  border-radius: 999px;
+.readiness-capsule > .readiness-capsule__quota-pill {
+  display: block;
+  max-width: min(36%, 9rem);
+  padding: 0.25rem var(--capsule-space, min(2%, 0.4rem));
   background: var(--secondary);
-  color: var(--text-strong);
   font-size: var(--fs-badge);
   font-variant-numeric: tabular-nums;
   line-height: 1.25;
-  white-space: nowrap;
-}
-
-@keyframes readiness-capsule-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }

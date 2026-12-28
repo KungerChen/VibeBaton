@@ -493,6 +493,23 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
       </span>
     </SettingsRow>;
   };
+  const httpPill = (state: PillState = 'unknown') => (
+    <span className="settings-pill" data-provider-readiness="http" data-state={state}>
+      {state === 'set' ? cardCopy.httpReady : state === 'unset' ? cardCopy.httpUnset : cardCopy.httpUnknown}
+    </span>
+  );
+  const keyList = (views: { key: string; state: PillState; label: string }[]) => views.length > 0 && (
+    <div className="provider-card__keys">
+      <div className="provider-card__key-list">
+        {views.map(({ key, state, label }) => (
+          <span key={key} className="provider-card__key-item">
+            <code>{key}</code>
+            <span className="settings-pill" data-provider-key={key} data-state={state}>{label}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
   const { items: driverItems, fallback: nonDriverChildren, unverifiedLogins, missing } = extractDriverItems(children);
   const doctorSet = new Set(doctorProviders ?? []);
   const coveredProviders = new Set<string>();
@@ -554,30 +571,11 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
                 {cliReady ? cardCopy.cliReady : entry ? cardCopy.cliNeedsSetup : cardCopy.cliChecking}
               </span>
             )}
-            {(hasHttpChannel || cardEnvKeys.length > 0) && (
-              <span
-                className="settings-pill"
-                data-provider-readiness="http"
-                data-state={httpState}
-              >
-                {httpState === 'set' ? cardCopy.httpReady : httpState === 'unset' ? cardCopy.httpUnset : cardCopy.httpUnknown}
-              </span>
-            )}
+            {(hasHttpChannel || cardEnvKeys.length > 0) && httpPill(httpState)}
           </>}
           keysFirst={entry?.status === 'ready' && !cliReady}
           extra={driver.id === 'opencode' && openCode}
-          keys={managedKeys.length > 0 ? editableKeys(managedKeys) : cardEnvKeys.length > 0 && driver.id !== 'opencode' && (
-            <div className="provider-card__keys">
-              <div className="provider-card__key-list">
-                {keyViews.map(({ key, state, label }) => (
-                  <span key={key} className="provider-card__key-item">
-                    <code>{key}</code>
-                    <span className="settings-pill" data-provider-key={key} data-state={state}>{label}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
+          keys={managedKeys.length ? editableKeys(managedKeys) : driver.id !== 'opencode' && keyList(keyViews)}
           channels={channels}
           catalogModels={catalogModels}
           locale={locale}
@@ -624,30 +622,13 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
         doctorProviders={hasDoctor ? [provider] : []}
         check={doctorRole}
         resetKey={keyView?.state}
-        facts={transport === 'http' ? (
-          <span
-            className="settings-pill"
-            data-provider-readiness="http"
-            data-state={keyView?.state ?? 'unknown'}
-          >
-            {keyView?.state === 'set' ? cardCopy.httpReady : keyView?.state === 'unset' ? cardCopy.httpUnset : cardCopy.httpUnknown}
-          </span>
-        ) : (
+        facts={transport === 'http' ? httpPill(keyView?.state) : (
           <span className="settings-pill" data-provider-readiness="cli" data-state="unknown">
             {cardCopy.channelCli}
           </span>
         )}
         keysFirst={keyView?.state === 'unset'}
-        keys={managed ? editableKeys([envKey]) : envKey && keyView && (
-          <div className="provider-card__keys">
-            <div className="provider-card__key-list">
-              <span className="provider-card__key-item">
-                <code>{envKey}</code>
-                <span className="settings-pill" data-provider-key={envKey} data-state={keyView.state}>{keyView.label}</span>
-              </span>
-            </div>
-          </div>
-        )}
+        keys={managed ? editableKeys([envKey]) : envKey && keyView && keyList([{ key: envKey, ...keyView }])}
         channels={[provider]}
         catalogModels={catalogModels}
         locale={locale}
@@ -656,19 +637,25 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   });
 
   const remainingDoctorProviders = (doctorProviders ?? []).filter((provider) => !coveredDoctorProviders.has(provider));
-  const progress = scanning && (
-    <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
-      <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
-      <span className="guided-setup__progress-text">{copy.scanning}</span>
-    </div>
-  );
   const doctorChecks = doctorRole && remainingDoctorProviders.length > 0 && (
     <SettingsGroup title={settings.doctor} scope="project" note={settings.layout.doctorHelp}>
-      {remainingDoctorProviders.map((provider) => (
-        <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />
-      ))}
+      {remainingDoctorProviders.map(provider => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}
     </SettingsGroup>
   );
+  const variant = providersOnly ? 'ghost' : 'outline';
+  const actions = <div className="guided-setup__actions">
+    <Button size="sm" variant={variant} disabled={isBusy} onClick={onScan}>{scanning ? copy.scanning : copy.rescan}</Button>
+    {onSyncModels && <Button size="sm" variant={variant} disabled={isBusy} onClick={onSyncModels}>
+      {syncingModels ? copy.syncingModels : copy.syncModels}
+    </Button>}
+    {!providersOnly && readyCount > 0 && <Button size="sm" variant={variant} onClick={onCollapse}>
+      {MESSAGES[locale].glossary.close}
+    </Button>}
+  </div>;
+  const progress = scanning && <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
+    <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
+    <span className="guided-setup__progress-text">{copy.scanning}</span>
+  </div>;
 
   if (providersOnly) {
     const own = PROVIDER_COPY[locale];
@@ -681,11 +668,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
       <section id="settings-tools" className="settings-group provider-tools" data-provider-cards="true">
         <div className="settings-group__head provider-tools__toolbar">
           <h3>{own.connected}{connectedCount > 0 && ` (${connectedCount})`}</h3>
-          <div className="guided-setup__actions">
-            <Button size="sm" variant="ghost" disabled={isBusy} onClick={onScan}>{scanning ? copy.scanning : copy.rescan}</Button>
-            {onSyncModels && <Button size="sm" variant="ghost" disabled={isBusy} onClick={onSyncModels}>
-              {syncingModels ? copy.syncingModels : copy.syncModels}</Button>}
-          </div>
+          {actions}
         </div>
         {progress}
         <div className="provider-cards" data-provider-card-grid="true">
@@ -722,21 +705,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
                 {copy.scanSummary(readyCount, total)}
               </span> : null}
             </div>
-            <div className="guided-setup__actions">
-              <Button size="sm" variant="outline" disabled={isBusy} onClick={onScan}>
-                {scanning ? copy.scanning : copy.rescan}
-              </Button>
-              {onSyncModels ? (
-                <Button size="sm" variant="outline" disabled={isBusy} onClick={onSyncModels}>
-                  {syncingModels ? copy.syncingModels : copy.syncModels}
-                </Button>
-              ) : null}
-              {readyCount > 0 ? (
-                <Button size="sm" variant="outline" onClick={onCollapse}>
-                  {MESSAGES[locale].glossary.close}
-                </Button>
-              ) : null}
-            </div>
+            {actions}
           </div>
           {unverifiedLogins.length ? (
             <div className="guided-setup__row guided-setup__row--wrap" role="status">
