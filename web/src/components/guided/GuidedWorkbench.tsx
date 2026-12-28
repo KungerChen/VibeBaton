@@ -928,7 +928,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     getGuidedSession: () => client.getGuidedSession(),
     saveGuidedSession: (...args: Parameters<BatonApiClient['saveGuidedSession']>) => client.saveGuidedSession(...args),
     resetGuidedSession: (...args: Parameters<BatonApiClient['resetGuidedSession']>) => client.resetGuidedSession(...args),
-  }), [client, apiMode, sessionAttempt]);
+  }), [client, apiMode, sessionAttempt, workspaceGeneration]);
   const preserveDraft = useCallback(({ path }: WorkspaceIdentity, draft: BlueprintDraft) => {
     draftRecovery?.set(path, { ...draftRecovery.get(path), ...draft });
   }, [draftRecovery]);
@@ -1086,10 +1086,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }
   // Older hosts may still return a workspace without a generation.
   function handleWorkspaceChanged(path: string) {
-    restoredSession.current = false;
     entryChecked.current = false;
     setWorkspacePath(path);
     setWorkspaceInfo(null);
+    setSetupReport(null);
     setWorkspaceGeneration((generation) => generation + 1);
     returnToSetup();
   }
@@ -1241,7 +1241,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const setupReady = readiness?.state === 'ready' && !checkFailed && Boolean(session);
   // The local view already names the next stage, but its write is still queued, in flight or waiting for a retry.
   const enteringBlueprint = step === 'setup' && !runId && session?.active_stage === 'blueprint';
-  const needsSetup = shownStep === 'setup' && !setupConflict && (readiness !== null || checkFailed)
+  const needsSetup = setupMounted && shownStep === 'setup' && !setupConflict && (readiness !== null || checkFailed)
     && (!setupReady || (firstUse === 'first' && !enteringBlueprint));
   const [warm, setWarm] = useState<'visible' | 'editing' | 'entering' | 'restoring' | 'restored'>();
   const goalId = useId();
@@ -1304,9 +1304,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   const hydratingSession = Boolean(session && !restoredSession.current);
   useEffect(() => {
-    if (!session) { restoredSession.current = false; return; }
-    if (restoredSession.current) return;
-    restoredSession.current = true;
+    if (restoredSession.current === Boolean(session)) return;
+    restoredSession.current = Boolean(session);
+    if (!session) {
+      setRecheckFailed(false);
+      setSetupReport(null);
+      return;
+    }
     const restoredLineup = lineupFromSession(session);
     if (restoredLineup) setLineup(restoredLineup);
     const loadedPath = loadedWorkspace?.path ?? session.workspace_path;
@@ -1336,7 +1340,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     } else {
       setStep(session.active_stage === 'blueprint' && restoredLineup ? 'brainstorm' : 'setup');
     }
-  }, [session, loadedWorkspace, onFollowRun, workspaceGeneration]);
+  }, [session, loadedWorkspace, onFollowRun]);
 
   useEffect(() => {
     // The session's workspace identity cannot tell the launch bar whether the project runs on the default config.

@@ -1071,6 +1071,7 @@ function GuidedSetupBody({
   const [pendingWrite, setPendingWrite] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ team: RecommendedLineup; action: string; workspace: WorkspaceInfo | null; current(): boolean }>();
   const activeRun: typeof writeInFlight = useRef(null);
+  const lastAction: typeof activeRun = useRef(null);
   const [error, setError] = useState<string | null>(null);
   const [recommendationError, setRecommendationError] = useState<string | null>(null);
   const autoContinued = useRef(false);
@@ -1082,17 +1083,30 @@ function GuidedSetupBody({
   const latest = useRef(loadProps);
   latest.current = loadProps;
 
+  // A newer scan can retire an install's follow-up probe, never the install itself.
+  const replaceScan = useCallback((scanning: boolean) => {
+    if (writeInFlight.current?.probing) {
+      writeInFlight.current = null;
+      setPendingWrite(null);
+    }
+    scanInFlight.current = null;
+    setScanning(scanning);
+    return ++scanGeneration.current;
+  }, []);
+
   const run = useCallback(async <T,>(key: string, task: (current: () => boolean) => Promise<T>, install = false) => {
     // Refreshes can replace other checks, but not a confirmed install or an entry write.
     const writing = install || key === 'accept' || key === 'manual' || key === 'continue' || key === 'auto';
     if (writing && writeInFlight.current) return;
     const slot = writing ? writeInFlight : activeRun;
     const operation = { key, probing: false };
+    if (!writing && !['load', 'scan', 'check'].includes(key)) lastAction.current = operation;
     slot.current = operation;
     if (install) setInstallError(null);
     const setBusy = writing ? setPendingWrite : setActivity;
     const epoch = workspaceEpoch.current;
-    const current = () => mounted.current && epoch === workspaceEpoch.current && ((writing && !install) || slot.current === operation);
+    const sameVisit = () => mounted.current && epoch === workspaceEpoch.current;
+    const current = () => sameVisit() && ((writing && !install) || slot.current === operation);
     const showError = install ? setInstallError : key === 'create' ? setCreateError : setError;
     setBusy(key);
     setError(null);
@@ -1101,7 +1115,8 @@ function GuidedSetupBody({
       const result = await task(current);
       return current() ? result : undefined;
     } catch (failure) {
-      if (!current()) return;
+      if (!current() && !(sameVisit() && lastAction.current === operation)) return;
+      if (key === 'check' && writeInFlight.current?.probing) replaceScan(false);
       if (key === 'accept') setRecommendationError(MESSAGES[latest.current.locale].guided.m3.lineup.firstUse.failed);
       else showError(localizeGuidedError(failure, latest.current.locale));
       return null;
@@ -1109,7 +1124,7 @@ function GuidedSetupBody({
       if (current()) setBusy(null);
       if (slot.current === operation) slot.current = null;
     }
-  }, []);
+  }, [replaceScan]);
 
   /** Re-reads the model catalog while `current` still holds; a failed read keeps the list on screen. */
   const rereadCatalog = useCallback((current: () => boolean) => {
@@ -1133,17 +1148,6 @@ function GuidedSetupBody({
       rereadCatalog(() => mounted.current);
     }
   }, [api, rereadCatalog]);
-
-  // A newer scan can retire an install's follow-up probe, never the install itself.
-  const replaceScan = useCallback((scanning: boolean) => {
-    if (writeInFlight.current?.probing) {
-      writeInFlight.current = null;
-      setPendingWrite(null);
-    }
-    scanInFlight.current = null;
-    setScanning(scanning);
-    return ++scanGeneration.current;
-  }, []);
 
   /** Only equivalent scans share a request. Installs skip the catalog refresh. Superseded scans resolve undefined. */
   const scanRegistry = useCallback((repoPath?: string, force = false, refreshCatalog = force): Promise<CliRegistryScanResponse | undefined> => {
@@ -1321,7 +1325,8 @@ function GuidedSetupBody({
     // A separate write to the session's own folder would leave its revision behind.
     if (!owned && generation !== undefined && api.saveGuidedSession) await api.saveGuidedSession(patch, { path, generation });
     else {
-      if (!owned || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
+      const identityGap = !owned && isWorkspaceIdentity(workspaceEpoch.current.folder);
+      if (identityGap || guidedSession.session?.workspace_path !== path) guidedSession.save(patch);
       await guidedSession.flush();
     }
     return true;
@@ -1332,7 +1337,7 @@ function GuidedSetupBody({
     if (!currentSwitch()) return;
     if (epoch.folder?.path !== info.path || workspace?.generation !== info.generation) clearProjectCache(api);
     setWorkspaceSaved(false);
-    scanGeneration.current += 1;
+    replaceScan(false);
     // A retried first load still in flight read the folder this one replaces.
     if (!loaded.current) loadRound.current += 1;
     setWorkspace(info);
@@ -1359,8 +1364,8 @@ function GuidedSetupBody({
     if (!currentSwitch()) return;
     setWorkspaceSaved(true);
     onWorkspaceChanged?.(info);
-    // The keyed workbench reloads the destination itself after dispatch.
-    if (!currentSwitch()) return;
+    // The legacy workbench reloads its session locally, without dispatching workspaceChanged.
+    if (!currentSwitch() || (workspaceHandoff && info.generation === undefined)) return;
     setPresetRound(previous => previous + 1);
     await Promise.all([
       scanRegistry(info.path),
@@ -1387,15 +1392,17 @@ function GuidedSetupBody({
     setWorkspaceFeedback(null);
     if (guidedSession) await guidedSession.flush();
     if (!mounted.current || epoch !== workspaceEpoch.current) return;
+    let info: WorkspaceInfo;
     if (action === 'create') {
       if (!createSource || !canCreate || !api.createWorkspace) return;
-      await applyWorkspace(await api.createWorkspace(path, createSource), epoch);
+      info = await api.createWorkspace(path, createSource);
     } else if (action === 'browse' && api.browseWorkspace) {
       const picked = await api.browseWorkspace();
-      if (!picked.cancelled) await applyWorkspace(picked.workspace, epoch);
-    } else {
-      await applyWorkspace(await api.selectWorkspace(path), epoch);
-    }
+      if (picked.cancelled) return;
+      info = picked.workspace;
+    } else info = await api.selectWorkspace(path);
+    // A completed selection takes ownership back from checks started while the picker was open.
+    if (mounted.current && epoch === workspaceEpoch.current) await run(action, () => applyWorkspace(info, epoch));
   });
 
   const initGit = () => run('git', async () => {

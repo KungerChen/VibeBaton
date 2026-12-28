@@ -1328,7 +1328,11 @@ describe('GuidedWorkbench live interactions', () => {
     expectWizard('setup', false);
     expect([shows(sessionConflict), shows(readinessCopy.checkingHint), shows(readinessCopy.openSetup)]).toEqual([true, false, false]);
 
+    await report(readinessInput(), vi.fn(async () => null));
+    await act(async () => { (capsule().props.onRefresh as () => void)(); });
+    expect(capsule().props.failed).toBe(true);
     await pressButton(MESSAGES.en.guided.m3.brainstorm.reload);
+    expect(capsule().props.failed).toBe(false);
     expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
     expect([shows(sessionConflict), shows(readinessCopy.checkingHint)]).toEqual([false, true]);
     expect(shows(MESSAGES.en.guided.m3.session.unsavedDraft)).toBe(true);
@@ -3361,6 +3365,22 @@ describe('startReplannedRevision with line notes', () => {
 
 describe('entering Blueprint from a ready project', () => {
   const { mount, renderWorkbench } = createPhase31Harness();
+  const control = (container: Awaited<ReturnType<typeof mount>>, name: string) =>
+    container.find('button', node => node.className === 'readiness-capsule__' + name)!;
+  test('demo keeps a failed check retryable across parent renders', async () => {
+    const { api, client } = server();
+    for (const read of [api.getGuidedSession, api.getWorkspaceInfo]) read.mockRejectedValue(new Error('offline'));
+    const args = [client, 'en', undefined, undefined, { apiMode: 'demo' }] as const;
+    const container = await mount(...args);
+    for (const rerender of [false, true]) {
+      if (rerender) await renderWorkbench(...args);
+      expect(container.find('div', el => el.className === 'readiness-capsule')!.textContent).toContain(readiness.checkFailed);
+      expect(propsOf(control(container, 'refresh')).disabled).toBe(false);
+    }
+    await clickNode(control(container, 'refresh'));
+    expect(api.getWorkspaceInfo).toHaveBeenCalledTimes(2);
+  });
+
   const { readiness, session, lineup: { firstUse } } = MESSAGES.en.guided.m3;
   const stage = expect.objectContaining({ active_stage: 'blueprint' });
   const folder = { workspace_path: '/repo' };
@@ -3386,9 +3406,7 @@ describe('entering Blueprint from a ready project', () => {
     const onBlueprintPending = vi.fn();
     const container = await mount(client, 'en', undefined, undefined, { draftRecovery: recovery, lockGuidedSessionRef, onBlueprintPending });
     if (first) await click(container, firstUse[action]);
-    const toggle = (control = 'pill') => act(async () => {
-      container.find('button', node => node.className === 'readiness-capsule__' + control)!.dispatchEvent(new Event('click', { bubbles: true }));
-    });
+    const toggle = (name = 'pill') => clickNode(control(container, name));
     const step = () => container.find('*', node => node.className === 'guided-workbench__body')!.getAttribute('data-step');
     const writes = () => api.saveGuidedSession.mock.calls.map(([patch]) => patch);
     const fail = () => act(async () => receipt.reject(new Error('offline')));
@@ -3766,6 +3784,23 @@ describe('entering Blueprint from a ready project', () => {
     expect([step(), drawer(container).open, writes()]).toEqual(['brainstorm', false, savingStage ? [stage] : [folder, stage]]);
   });
 
+  test.each(['first', 'configured'])('a legacy folder reopens with its own consent (%s)', async next => {
+    const { api, client, profiles } = server();
+    api.getLineupProfiles.mockResolvedValueOnce({ profiles: [], last_used: null });
+    client.getGuidedSession = async () => ({ ...await api.getGuidedSession(), workspace: undefined });
+    const container = await mount(client, 'en');
+    if (next === 'first') profiles.last_used = null;
+    const info = { ...workspaceInfo, branch: 'main', path: '/next' };
+    api.getWorkspaceInfo.mockResolvedValue(info);
+    client.browseWorkspace = async () => ({ cancelled: false, path: info.path, workspace: info });
+    await click(container, MESSAGES.en.guided.setup.pickFolder);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(api.getLineupProfiles.mock.invocationCallOrder[1]).toBeLessThan(api.scanCliRegistry.mock.invocationCallOrder[1]);
+    expect(api.scanCliRegistry.mock.calls).toEqual([['/repo'], ['/next']]);
+    if (next === 'first') await click(container, firstUse.accept);
+    expect(api.saveGuidedSession.mock.calls.map(([patch]) => patch)).toEqual([{ workspace_path: '/next' }, stage]);
+  });
+
   test.each([null, '/next'])('a failed stage stays with its project when opening another (saved path %s)', async path => {
     const { api, client, container, workspace, toggle, step, fail } = await enter();
     const next = { path: '/next', generation: 4 };
@@ -3790,6 +3825,26 @@ describe('entering Blueprint from a ready project', () => {
     const kept = [stage, workspace];
     const remember = path === null ? [[{ workspace_path: '/next' }, next]] : [];
     expect(api.saveGuidedSession.mock.calls).toEqual([kept, kept, kept, ...remember, [stage, next]]);
+  });
+
+  test.each(['check', 'retry'])('reset drops the failed %s and enters with the fresh session', async phase => {
+    const { api, client, container, writes, step, fail, toggle, workspace } = await enter();
+    await fail();
+    const failed = () => container.textContent.includes(readiness.checkFailed);
+    api.getWorkspaceInfo.mockRejectedValueOnce(new Error('offline'));
+    await toggle('refresh');
+    expect(failed()).toBe(true);
+    if (phase === 'retry') api.getWorkspaceInfo.mockRejectedValue(new Error('offline'));
+    client.resetGuidedSession = api.getGuidedSession;
+    for (const label of [session.reset, session.confirmReset]) await click(container, label);
+    api.getWorkspaceInfo.mockResolvedValue({ ...workspaceInfo, ...workspace });
+    expect(failed()).toBe(phase === 'retry');
+    if (phase === 'retry') {
+      await toggle('refresh');
+      expect(failed()).toBe(false);
+      if (drawer(container).open) await toggle();
+    }
+    expect([step(), writes()]).toEqual(['brainstorm', [stage, stage]]);
   });
 
   test.each(['reload', 'reset'])('%s after a failed stage enters from the server session', async action => {
