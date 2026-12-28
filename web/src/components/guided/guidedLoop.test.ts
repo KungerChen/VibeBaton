@@ -538,7 +538,7 @@ describe('mounted four-stage loop', () => {
     if (executed) {
       loadBetaDraft();
       server.calls.getGuidedSession.mockImplementation(async () => ({ ...server.saved(), workspace: beta }));
-      await act(async () => { finish({ ok: true, data: { status: 'executed', receipt: beta } }); await confirming; });
+      await act(async () => { finish({ ok: true, data: { status: 'executed', receipt: { ...beta } } }); await confirming; });
       expect(editor().value).toBe('Beta draft');
       expect(server.calls.saveGuidedSession).toHaveBeenCalledTimes(1);
     } else {
