@@ -1060,19 +1060,21 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const [setupOpen, setSetupOpen] = useState(false);
   const [toolChecks, setToolChecks] = useState(0);
   const [recheckFailed, setRecheckFailed] = useState(false);
-  const recheckRound = useRef(0);
+  const recheckRound = useRef<AbortController | null>(null);
   /** Only the newest check reports a failure or reloads the tools; the wizard's own retries can replace it too (undefined). */
-  const recheckSetup = useCallback(async (report: SetupReadinessReport, mode?: 'reload' | 'launch') => {
-    const round = ++recheckRound.current;
-    const fresh = await report.recheck(mode === 'launch' ? mode : undefined);
-    if (!mounted.current || round !== recheckRound.current || fresh === undefined) return;
+  const recheckSetup = useCallback(async (report: SetupReadinessReport | null, mode?: 'reload' | 'launch') => {
+    recheckRound.current?.abort();
+    const round = new AbortController();
+    recheckRound.current = round;
+    const fresh = await report?.recheck(mode === 'launch' ? mode : undefined);
+    if (!mounted.current || round.signal.aborted || fresh === undefined) return;
     setRecheckFailed(fresh === null);
     if (fresh && mode === 'reload') setToolChecks(count => count + 1);
     return fresh;
   }, []);
   const entryChecked = useRef(false);
   function returnToSetup() {
-    recheckRound.current += 1;
+    recheckRound.current?.abort();
     setSetupOpen(false);
     setCarriedDraft(undefined);
     setLineup(null);
@@ -1099,19 +1101,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     checkedVersion.current = providersVersion;
     void recheckSetup(setupReport);
   }, [providersVersion, recheckSetup, setupReport]);
-  useLayoutEffect(() => () => { recheckRound.current += 1; }, []);
-  const [healthQuotas, setHealthQuotas] = useState<ProviderQuotaEntry[]>(() => (
-    apiMode !== 'demo' && typeof client?.cachedQuotas === 'function' ? client.cachedQuotas() : []
-  ));
-  useEffect(() => {
-    if (apiMode === 'demo') {
-      setHealthQuotas([]);
-      return;
-    }
-    if (typeof client?.cachedQuotas === 'function') {
-      setHealthQuotas(client.cachedQuotas());
-    }
-  }, [apiMode, client, workspaceGeneration]);
+  useLayoutEffect(() => () => recheckRound.current?.abort(), [apiMode, client, workspaceGeneration]);
+  const cachedQuotas = useCallback(() => apiMode === 'demo' ? [] : client?.cachedQuotas?.() ?? [], [apiMode, client]);
+  const [healthQuotas, setHealthQuotas] = useState<ProviderQuotaEntry[]>(cachedQuotas);
+  useEffect(() => setHealthQuotas(cachedQuotas()), [cachedQuotas, workspaceGeneration]);
 
   // Only the shown run's own snapshot is shown; another run's snapshot never stands in for it.
   const snapshot = shownRunId && runIdOf(liveSnapshot) === shownRunId ? liveSnapshot : null;
@@ -1239,7 +1232,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
   const waiting = mode !== 'local' || !active || landingPending || workspaceSwitchPending || setupConflict
-    || resetBusy || childBusy || guidedSession.saving || shownRunId ? undefined
+    || resetBusy || childBusy || guidedSession.saving ? undefined
     : session ? setupReport?.waiting : guidedSession.loading && shownStep === 'setup' ? 'session' : undefined;
   const attempt = useMemo(() => ({ waiting }), [waiting, sessionApi, setupReport?.signal, workspaceGeneration]);
   const [slow, setSlow] = useState<typeof attempt>();
@@ -1258,9 +1251,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }
   function refreshSetup(event?: { detail: number }) {
     if ((event?.detail ?? 0) > 1 || (retry && setupReport?.signal?.aborted)) return;
-    if (setupReport) void recheckSetup(setupReport, 'reload');
+    void recheckSetup(setupReport, 'reload');
     if (!retry && apiMode !== 'demo' && typeof client?.refreshQuotas === 'function') {
-      void client.refreshQuotas().then(setHealthQuotas);
+      const signal = recheckRound.current!.signal;
+      void client.refreshQuotas(signal).then(rows => {
+        if (!signal.aborted && mounted.current) setHealthQuotas(rows);
+      });
     }
   }
   // A history visit or resize must retain the next input for a pending reply and the undo snapshot for a preview.
@@ -2309,7 +2305,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
 
   async function resetSession() {
     if (!session || switchingWorkspace.current || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
-    recheckRound.current += 1;
+    recheckRound.current?.abort();
     resetInFlight.current = true;
     // Keep the desktop from this click, including the time spent waiting for an earlier save.
     onBlueprintPending?.(true);
